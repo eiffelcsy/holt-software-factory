@@ -223,8 +223,25 @@ First choice with capacity wins; a pool hit mid-run falls through to the next ag
 
 ### 7.6 Merge queue
 
-Green items land on `main` one at a time, rebased first; a conflict goes back to stage 5 as its own step.
+Green steps land on `main` one at a time, rebased first; a conflict goes back to stage 5 as its own step.
 Checklist and smoke steps use slugs, so parallel branches never renumber.
+
+### 7.7 Git host
+
+- **Branches:** one per step, `h-12/2-ledger-store`, cut from `main`; every run of that step uses it. Its work
+  log is `work/h-12-2-ledger-store.md`. Small branches keep diffs, reviews and reverts small.
+- **Landing**, set by `git.land` in `config.yaml`:
+  - `local`: no host. The foreman rebases, fast-forwards `main` and pushes if a remote exists.
+  - `pr`: the foreman pushes the branch and opens a PR with the step's brief as its body. It merges by rebase
+    once green: `holt check standard` plus the host's required checks. Never squash, so trailers survive.
+- **Host adapter:** `open_pr · update_pr · checks · merge · tag_release · list_issues`. GitHub through `gh`
+  first; GitLab through `glab` later. No adapter means `local`. Hosts are adapters, like agents (§12).
+- **Who pushes:** only the foreman, with the host CLI's own login. Workers commit in their worktree and have no
+  push rights or tokens. Protect `main` so only the foreman and the owner can write to it.
+- **Owner edits** from the UI (direction, item status, answers) are record-only commits the foreman makes on `main`.
+- **Releases** (§9): the foreman tags `vX.Y.Z` on `main` and, with a host, publishes the generated changelog.
+- **Issues:** open host issues are imported as `idea` items marked untrusted (`source: issue/123`), so they reach
+  a build only through the direction review. Shipping the item closes the issue with a link to the release.
 
 ## 8. Verification and review
 
@@ -333,6 +350,7 @@ Otty adopts Holt after H-4, with an importer that splits DEVLOG, BRAINSTORM, CHA
 | H-9 | Health metrics and self-throttling, bloat checks | S–M | H-7 |
 | H-10 | UI, read-only then editing | M–L | H-6 |
 | H-11 | Holt builds Holt: its own roadmap moves into `.factory/items/` | S | H-5 |
+| H-12 | Git host adapter: `pr` landing, host CI as a gate, release publishing, issue import (§7.7) | M | H-6 |
 
 ## 16. Open questions
 
@@ -340,6 +358,9 @@ Otty adopts Holt after H-4, with an importer that splits DEVLOG, BRAINSTORM, CHA
 - Store items in Backlog.md's format to reuse its board, or keep this schema? (It lacks rules, evidence and risk.)
 - Cloud runners (Claude Code cloud, Codex cloud) for stages that don't need the Mac: in H-7 or later?
 - Language for the CLI and foreman: Node, to share the verify kit as-is?
+- Land per step (§7.7) or per item? Per step keeps PRs small; per item gives one PR to read per feature.
+- Do host CI minutes count as a usage pool (§7.3) when they are metered?
+- Bugs: a `kind: bug` item, or ideas from issue import (§7.7) only?
 
 ## Research it builds on
 
