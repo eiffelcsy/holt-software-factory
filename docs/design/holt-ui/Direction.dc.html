@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Direction</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+button,textarea{font-family:inherit}
+button:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.ed{transition:border-color .15s ease, background-color .15s ease}
+.ed:hover{border-color:#403E3C}
+.ed:focus{outline:none;border-color:#66A0C8;background:#242322}
+.b1{background:#CECDC3;color:#1C1B1A;border:1px solid #CECDC3;transition:background-color .15s ease, transform .06s ease}
+.b1:hover{background:#E6E4D9}
+.b1:active{transform:translateY(1px)}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease}
+.b2:hover{border-color:#6F6E69}
+.pl{transition:opacity .2s ease}
+.radar:hover .pl{opacity:.4}
+.radar .pl:hover{opacity:1}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.5">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="direction" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 0 48px; box-sizing: border-box; display: flex; flex-direction: column">
+    <div style="max-width: 1180px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 36px; flex: 1 1 auto">
+      <header style="display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <span class="k">holt / direction.md</span>
+        <span style="font: 11px 'Geist Mono', monospace; color: #878580">11-21</span>
+      </header>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 56px; align-items: flex-start">
+        <div style="flex: 999 1 520px; min-width: 0; max-width: 680px; display: flex; flex-direction: column; gap: 32px">
+          <label style="display: flex; flex-direction: column; gap: 10px"><span class="k">Vision</span>
+            <textarea class="ed" rows="3" style="resize: vertical; font-size: 24px; font-weight: 300; line-height: 1.4; letter-spacing: -0.01em; color: #CECDC3; background: transparent; border: 1px solid transparent; padding: 8px 10px; margin: 0 -11px">Turn my direction into shipped software with any agent. Ask me only what only I can answer.</textarea>
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 10px"><span class="k">Now</span>
+            <textarea class="ed" rows="3" style="resize: vertical; font: 14px/1.8 'Geist Mono', monospace; color: #CECDC3; background: transparent; border: 1px solid transparent; padding: 8px 10px; margin: 0 -11px">01  Needs you, merge queue      H-6
+02  Every pool measured, spent   H-7 H-12
+03  Otty adopts Holt</textarea>
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 10px"><span class="k" style="color: #DA702C">Never · door 1</span>
+            <textarea class="ed" rows="3" style="resize: vertical; font: 14px/1.8 'Geist Mono', monospace; color: #CECDC3; background: transparent; border: 1px solid transparent; padding: 8px 10px; margin: 0 -11px">✕  hosted service
+✕  vendor code in the core
+✕  estimates in time</textarea>
+          </label>
+        </div>
+
+        <section aria-label="Pillars" style="flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 16px; align-items: center">
+          <svg class="radar" viewBox="0 0 320 320" role="img" aria-label="Open items by pillar: autonomy 9, safety 4, lean 5, reporting 3, adoption 2. 2 items fit no pillar." style="width: 100%; max-width: 360px; display: block">
+            <sc-for list="{{ rings }}" as="r" hint-placeholder-count="3"><polygon points="{{ r.p }}" fill="none" stroke="#343331" stroke-width="1"></polygon></sc-for>
+            <sc-for list="{{ axes }}" as="a" hint-placeholder-count="5"><line x1="160" y1="160" x2="{{ a.x }}" y2="{{ a.y }}" stroke="#343331" stroke-width="1"></line></sc-for>
+            <polygon points="{{ shape }}" fill="rgba(206,205,195,0.06)" stroke="#CECDC3" stroke-width="1.25" stroke-linejoin="round"></polygon>
+            <sc-for list="{{ axes }}" as="a" hint-placeholder-count="5">
+              <g class="pl">
+                <rect x="{{ a.dx }}" y="{{ a.dy }}" width="6" height="6" fill="#CECDC3"></rect>
+                <text x="{{ a.lx }}" y="{{ a.ly }}" text-anchor="middle" fill="#CECDC3" style="font: 500 11px 'Geist Mono', monospace; letter-spacing: .06em">{{ a.name }}</text>
+                <text x="{{ a.lx }}" y="{{ a.ny }}" text-anchor="middle" fill="#878580" style="font: 11px 'Geist Mono', monospace">{{ a.n }}</text>
+              </g>
+            </sc-for>
+            <circle cx="160" cy="160" r="2" fill="#DA702C"></circle>
+            <text x="172" y="176" fill="#DA702C" style="font: 11px 'Geist Mono', monospace">2 off</text>
+          </svg>
+        </section>
+      </div>
+
+      <div style="flex: 1 1 auto"></div>
+      <div style="position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px; padding: 14px 0 20px 0; border-top: 1px solid #343331; background: #1C1B1A">
+        <span style="font: 12px 'Geist Mono', monospace; color: #878580">+1 −1</span>
+        <button class="b2" type="button" style="margin-left: auto; min-height: 38px; padding: 0 14px; font-size: 13px; cursor: pointer">Discard</button>
+        <button class="b1" type="button" style="min-height: 38px; padding: 0 18px; font-size: 13px; font-weight: 500; cursor: pointer">Commit</button>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1160}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const P = [['AUTONOMY', 9], ['SAFETY', 4], ['LEAN', 5], ['REPORTING', 3], ['ADOPTION', 2]];
+    const max = 10, R = 110;
+    const at = (i, r) => { const a = -Math.PI / 2 + i * 2 * Math.PI / P.length; return [160 + r * Math.cos(a), 160 + r * Math.sin(a)]; };
+    const f = (n) => n.toFixed(1);
+    const poly = (r) => P.map((_, i) => at(i, r).map(f).join(',')).join(' ');
+    return {
+      rings: [R / 3, 2 * R / 3, R].map((r) => ({ p: poly(r) })),
+      shape: P.map(([, n], i) => at(i, n / max * R).map(f).join(',')).join(' '),
+      axes: P.map(([name, n], i) => {
+        const [x, y] = at(i, R), [dx, dy] = at(i, n / max * R), [lx, ly] = at(i, R + 26);
+        return { name, n, x: f(x), y: f(y), dx: f(dx - 3), dy: f(dy - 3), lx: f(lx), ly: f(ly - 4), ny: f(ly + 11) };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

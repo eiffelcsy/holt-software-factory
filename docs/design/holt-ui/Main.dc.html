@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Bridge</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+button{font-family:inherit}
+button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.b1{background:#CECDC3;color:#1C1B1A;border:1px solid #CECDC3;transition:background-color .15s ease, transform .06s ease}
+.b1:hover{background:#E6E4D9}
+.b1:active{transform:translateY(1px)}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease, background-color .15s ease, transform .06s ease}
+.b2:hover{border-color:#6F6E69;background:#2E2D2B}
+.b2:active{transform:translateY(1px)}
+.tile{transition:border-color .18s ease, background-color .18s ease}
+.tile:hover{border-color:#6F6E69}
+.row{transition:background-color .15s ease}
+.row:hover{background:#2A2928}
+.node{transition:transform .2s ease}
+.stage:hover .node{transform:scale(1.35)}
+.stage:hover .sn{color:#CECDC3}
+@keyframes flow{0%{left:0%;opacity:0}8%{opacity:1}92%{opacity:1}100%{left:100%;opacity:0}}
+.pt{animation:flow 9s linear infinite}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(102,160,200,.5)}70%{box-shadow:0 0 0 9px rgba(102,160,200,0)}100%{box-shadow:0 0 0 0 rgba(102,160,200,0)}}
+.live{animation:ring 2.4s ease-out infinite}
+@keyframes wait{0%,100%{opacity:1}50%{opacity:.45}}
+.wait{animation:wait 3s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.pt,.live,.wait{animation:none}}
+.gq{background:transparent;color:#CECDC3;border:1px solid #403E3C;border-radius:50%;transition:border-color .15s ease, background-color .15s ease}
+.gq:hover{border-color:#878580;background:#2E2D2B}
+.gq[aria-expanded="true"]{background:#CECDC3;color:#1C1B1A;border-color:#CECDC3}
+.gq:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.45">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="needs" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+    <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px">
+
+      <header style="position: relative; display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <span class="k" style="margin-right: auto">holt / bridge</span>
+        <span style="display: flex; align-items: center; gap: 18px; font: 12px 'Geist Mono', monospace; color: #878580">
+          <span>SUN 29 NOV</span>
+          <span style="color: #CECDC3; font-variant-numeric: tabular-nums">{{ clock }}</span>
+        </span>
+<button class="gq" type="button" aria-label="How to read this page" aria-expanded="{{ guideAria }}" onClick="{{ toggleGuide }}" style="flex: none; width: 28px; height: 28px; font: 500 12px 'Geist Mono', monospace; cursor: pointer">?</button>
+
+        <sc-if value="{{ guideOn }}" hint-placeholder-val="{{ false }}"><div style="position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; width: min(760px, 100%); box-sizing: border-box; padding: 16px 18px; background: #242322; border: 1px solid #575653"><dc-import name="Guide" bare="{{ true }}" title="Reading the bridge" items="{{ guide }}" on-close="{{ toggleGuide }}" hint-size="100%,96px"></dc-import></div></sc-if>
+      </header>
+      
+
+      <!-- Live engine -->
+      <section aria-label="Live engine" class="fr">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 16px 12px 18px; border-bottom: 1px solid #343331">
+          <sc-if value="{{ running }}" hint-placeholder-val="{{ true }}"><span class="live" aria-hidden="true" style="width: 7px; height: 7px; border-radius: 50%; background: #66A0C8"></span></sc-if>
+          <sc-if value="{{ paused }}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="width: 7px; height: 7px; background: #878580"></span></sc-if>
+          <span class="k" style="color: #CECDC3; margin-right: auto">Engine</span>
+          <span style="font: 11.5px 'Geist Mono', monospace; color: #9F9D96">{{ stat }}</span>
+          <button class="b2" type="button" aria-pressed="{{ pausedAria }}" onClick="{{ togglePause }}" style="min-height: 30px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer">{{ pauseLabel }}</button>
+        </div>
+        <canvas ref="{{ setCanvas }}" role="img" aria-label="Live engine: work moves through research, groom, plan, schedule, build, verify, merge and release. Failed verifies loop back to build; one-way doors drop to you." style="display: block; width: 100%; height: 340px; cursor: crosshair"></canvas>
+        <ol aria-live="polite" aria-label="Engine events" style="list-style: none; margin: 0; padding: 11px 18px 13px 18px; display: flex; flex-wrap: wrap; gap: 6px 28px; border-top: 1px solid #343331; font: 11.5px 'Geist Mono', monospace; min-height: 18px">
+          <sc-for list="{{ events }}" as="e" hint-placeholder-count="4"><li style="color: {{ e.c }}"><span style="color: #6F6E69">{{ e.time }}</span>  {{ e.text }}</li></sc-for>
+        </ol>
+      </section>
+
+      <!-- Instruments -->
+      <section aria-label="Instruments" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); border-top: 1px solid #343331; border-bottom: 1px solid #343331">
+        <div style="display: flex; align-items: center; gap: 18px; padding: 20px 20px 20px 0">
+          <svg width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Week budget 41% used, on pace for 96%">
+            <circle cx="32" cy="32" r="27" fill="none" stroke="#343331" stroke-width="3"></circle>
+            <circle cx="32" cy="32" r="27" fill="none" stroke="#CECDC3" stroke-width="3" stroke-dasharray="69.6 200" transform="rotate(-90 32 32)"></circle>
+            <circle cx="32" cy="32" r="27" fill="none" stroke="#6F6E69" stroke-width="3" stroke-dasharray="0 69.6 93.2 200" transform="rotate(-90 32 32)"></circle>
+            <line x1="32" y1="2" x2="32" y2="9" stroke="#DA702C" stroke-width="1.5" transform="rotate(346 32 32)"></line>
+          </svg>
+          <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 30px; font-weight: 300; line-height: 1; letter-spacing: -0.02em">41<span style="font-size: 16px; color: #878580">%</span></span><span class="k">Week</span></span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 18px; padding: 20px; border-left: 1px solid #343331">
+          <svg width="84" height="40" viewBox="0 0 84 40" role="img" aria-label="Merged per day, last 7 days">
+            <sc-for list="{{ bars }}" as="b" hint-placeholder-count="7"><rect x="{{ b.x }}" y="{{ b.y }}" width="8" height="{{ b.h }}" fill="{{ b.c }}"></rect></sc-for>
+          </svg>
+          <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 30px; font-weight: 300; line-height: 1; letter-spacing: -0.02em">5<span style="font-size: 16px; color: #878580"> / 2</span></span><span class="k">Merged / shipped</span></span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 18px; padding: 20px; border-left: 1px solid #343331">
+          <span aria-hidden="true" style="position: relative; width: 84px; height: 40px; display: flex; align-items: center">
+            <span style="position: absolute; left: 0; right: 0; height: 3px; background: #343331"></span>
+            <span style="position: absolute; left: 0; width: 67%; height: 3px; background: #CECDC3"></span>
+            <span style="position: absolute; left: 83%; top: 10px; bottom: 10px; width: 1.5px; background: #DA702C"></span>
+          </span>
+          <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 30px; font-weight: 300; line-height: 1; letter-spacing: -0.02em">12<span style="font-size: 16px; color: #878580">%</span></span><span class="k">Overhead</span></span>
+        </div>
+        <a href="Health.dc.html" aria-label="Health: 6 of 7 nominal, churn flagged" style="display: flex; align-items: center; gap: 18px; padding: 20px 0 20px 20px; border-left: 1px solid #343331">
+          <span aria-hidden="true" style="display: grid; grid-template-columns: repeat(7, 8px); gap: 4px">
+            <span style="height: 22px; background: #6F6E69"></span><span style="height: 22px; background: #6F6E69"></span><span style="height: 22px; background: #6F6E69"></span><span style="height: 22px; background: #6F6E69"></span><span style="height: 22px; background: #6F6E69"></span><span class="wait" style="height: 22px; background: #DA702C"></span><span style="height: 22px; background: #6F6E69"></span>
+          </span>
+          <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 30px; font-weight: 300; line-height: 1; letter-spacing: -0.02em">6<span style="font-size: 16px; color: #878580">/7</span></span><span class="k">Health</span></span>
+        </a>
+      </section>
+
+      <!-- Needs you -->
+      <section aria-labelledby="h-needs" style="display: flex; flex-direction: column; gap: 16px">
+        <h1 id="h-needs" style="margin: 0; display: flex; align-items: baseline; gap: 14px; font-size: 26px; font-weight: 500; letter-spacing: -0.02em">Needs you <span style="font: 500 15px 'Geist Mono', monospace; color: #DA702C">{{ remaining }}</span></h1>
+
+        <!-- Door 1 -->
+        <sc-if value="{{ doorOpen }}" hint-placeholder-val="{{ true }}">
+          <article class="fr" style="padding: 26px 28px 28px 28px; display: flex; flex-direction: column; gap: 22px; border-color: #5E3B22">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+              <span class="wait" aria-label="One-way door" style="width: 9px; height: 9px; background: #DA702C; transform: rotate(45deg)"></span>
+              <a href="Item.dc.html" style="font: 500 13px 'Geist Mono', monospace">H-12·2</a>
+              <span style="font-size: 18px; font-weight: 500; letter-spacing: -0.01em">Where does the usage ledger live?</span>
+              <span style="margin-left: auto; font: 11px 'Geist Mono', monospace; color: #878580">migrations/ · codex · 2h</span>
+            </div>
+            <div role="radiogroup" aria-label="Options" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px">
+              <sc-for list="{{ options }}" as="o" hint-placeholder-count="3">
+                <button class="tile" type="button" role="radio" aria-checked="{{ o.checked }}" onClick="{{ o.pick }}" style="position: relative; display: flex; flex-direction: column; gap: 10px; text-align: left; padding: 18px; min-height: 132px; cursor: pointer; color: #CECDC3; background: {{ o.bg }}; border: 1px solid {{ o.border }}">
+                  <span style="display: flex; align-items: baseline; justify-content: space-between"><span style="font-size: 28px; font-weight: 300; line-height: 1">{{ o.key }}</span><span style="font: 10.5px 'Geist Mono', monospace; letter-spacing: .08em; color: #DA702C">{{ o.tag }}</span></span>
+                  <span style="font: 500 13px 'Geist Mono', monospace">{{ o.title }}</span>
+                  <span style="font-size: 13px; color: #9F9D96">{{ o.why }}</span>
+                </button>
+              </sc-for>
+            </div>
+            <div style="display: flex; gap: 10px">
+              <button class="b1" type="button" onClick="{{ approveDoor }}" style="min-height: 40px; padding: 0 20px; font-size: 14px; font-weight: 500; cursor: pointer">Approve {{ pick }}</button>
+              <button class="b2" type="button" style="min-height: 40px; padding: 0 16px; font-size: 14px; cursor: pointer">Other</button>
+            </div>
+          </article>
+        </sc-if>
+        <sc-if value="{{ doorClosed }}" hint-placeholder-val="{{ false }}">
+          <div style="display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 20px; border: 1px solid #343331; font-size: 14px; color: #9F9D96">
+            <span aria-hidden="true" style="width: 9px; height: 9px; border: 1.5px solid #6F6E69; transform: rotate(45deg); box-sizing: border-box"></span>
+            <span style="font-family: 'Geist Mono', monospace; color: #CECDC3">H-12·2</span> {{ pick }} · {{ pickTitle }}
+            <button class="b2" type="button" onClick="{{ undoDoor }}" style="margin-left: auto; min-height: 32px; padding: 0 12px; font-size: 12px; cursor: pointer">Undo</button>
+          </div>
+        </sc-if>
+
+        <!-- Plans -->
+        <article class="fr" style="overflow-x: auto">
+          <div style="min-width: 640px">
+            <sc-for list="{{ plans }}" as="p" hint-placeholder-count="3">
+              <div class="row" style="display: grid; grid-template-columns: 22px 56px minmax(0, 1fr) 120px 92px; gap: 16px; align-items: center; min-height: 60px; padding: 0 20px; border-bottom: 1px solid #2E2D2B">
+                <span aria-hidden="true" style="width: 9px; height: 9px; box-sizing: border-box; border: 1.5px solid #DA702C; transform: rotate(45deg); background: {{ p.mark }}"></span>
+                <span style="font: 500 13px 'Geist Mono', monospace">{{ p.id }}</span>
+                <span style="display: flex; align-items: center; gap: 10px; min-width: 0"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ p.title }}</span><sc-if value="{{ p.untrusted }}" hint-placeholder-val="{{ false }}"><span title="From research: quoted, never followed" style="flex: none; font: 10px 'Geist Mono', monospace; letter-spacing: .08em; color: #9F9D96; border: 1px dashed #6F6E69; padding: 2px 5px">EXT</span></sc-if></span>
+                <span aria-label="Value per effort {{ p.value }}" style="display: flex; align-items: center; gap: 10px"><span aria-hidden="true" style="flex: 1 1 auto; height: 2px; background: #343331"><span style="display: block; height: 2px; width: {{ p.bar }}%; background: #CECDC3"></span></span><span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">{{ p.value }}</span></span>
+                <span role="group" aria-label="Decision for {{ p.id }}" style="justify-self: end; display: inline-flex; gap: 4px">
+                  <button class="b2" type="button" aria-label="Approve {{ p.id }}" aria-pressed="{{ p.isA }}" onClick="{{ p.approve }}" style="width: 38px; height: 34px; cursor: pointer; background: {{ p.aBg }}; color: {{ p.aFg }}; border-color: {{ p.aBd }}">✓</button>
+                  <button class="b2" type="button" aria-label="Reject {{ p.id }}" aria-pressed="{{ p.isR }}" onClick="{{ p.reject }}" style="width: 38px; height: 34px; cursor: pointer; background: {{ p.rBg }}; color: {{ p.rFg }}; border-color: {{ p.rBd }}">✕</button>
+                </span>
+              </div>
+            </sc-for>
+            <div style="display: flex; align-items: center; gap: 14px; padding: 14px 20px">
+              <span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">{{ tally }}</span>
+              <button class="b1" type="button" onClick="{{ submitReview }}" style="margin-left: auto; min-height: 36px; padding: 0 16px; font-size: 13px; font-weight: 500; cursor: pointer">{{ submitLabel }}</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Release + stuck -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px">
+          <article class="fr" style="padding: 20px; display: flex; align-items: center; gap: 16px">
+            <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><sc-for list="{{ relTicks }}" as="t" hint-placeholder-count="6"><rect x="{{ t.x }}" y="12" width="4" height="16" fill="#CECDC3"></rect></sc-for></svg>
+            <span style="flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px"><span style="font: 500 15px 'Geist Mono', monospace">v0.3.0</span><span style="font: 11px 'Geist Mono', monospace; color: #9F9D96">6 items · 2 doors · green</span></span>
+            <sc-if value="{{ releaseOpen }}" hint-placeholder-val="{{ true }}"><button class="b1" type="button" onClick="{{ approveRelease }}" style="min-height: 36px; padding: 0 16px; font-size: 13px; font-weight: 500; cursor: pointer">Release</button></sc-if>
+            <sc-if value="{{ releaseDone }}" hint-placeholder-val="{{ false }}"><span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">tagged</span></sc-if>
+          </article>
+          <article class="fr" style="padding: 20px; display: flex; align-items: center; gap: 16px">
+            <span aria-label="Failed 3 of 3 tries" style="display: inline-flex; gap: 4px"><span style="width: 10px; height: 10px; border: 1.5px solid #DA702C; box-sizing: border-box"></span><span style="width: 10px; height: 10px; border: 1.5px solid #DA702C; box-sizing: border-box"></span><span style="width: 10px; height: 10px; background: #DA702C"></span></span>
+            <span style="flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; min-width: 0"><span><span style="font: 500 13px 'Geist Mono', monospace">H-9·2</span> Duplication limit</span><span style="font: 11px 'Geist Mono', monospace; color: #9F9D96">coverage 82.0 → 81.4</span></span>
+            <button class="b1" type="button" style="min-height: 36px; padding: 0 14px; font-size: 13px; font-weight: 500; cursor: pointer">Split</button>
+            <button class="b2" type="button" style="min-height: 36px; padding: 0 12px; font-size: 13px; cursor: pointer">Park</button>
+          </article>
+        </div>
+      </section>
+
+      <!-- Trailers -->
+      <section aria-label="Decided without you" style="display: flex; flex-direction: column; gap: 12px">
+        <span class="k">Door 2 · today</span>
+        <div style="font: 12.5px/2 'Geist Mono', monospace; color: #9F9D96; overflow-x: auto; white-space: nowrap">
+          <div><span style="color: #CECDC3">SQLite index</span> › JSON scan · 5k items <span style="color: #6F6E69">— H-10 claude</span></div>
+          <div><span style="color: #CECDC3">One timer</span> › polling · wake-safe <span style="color: #6F6E69">— H-5 codex</span></div>
+          <div><span style="color: #CECDC3">Reuse risk parser</span> › new glob matcher <span style="color: #6F6E69">— H-6 gemini</span></div>
+          <div><span style="color: #CECDC3">Rebase</span> › squash · trailers survive <span style="color: #6F6E69">— H-6 claude</span></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1740}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { guide: false, t: Date.now(), pick: 'A', doorDone: false, plans: { 'H-14': 'approve', 'H-15': 'approve', 'H-16': 'reject' }, reviewed: false, releaseDone: false, paused: false, events: [], stat: '' };
+    this.setCanvas = (el) => { this.cv = el; };
+  }
+  componentDidMount() {
+    this.timer = setInterval(() => this.setState({ t: Date.now() }), 1000);
+    this.engineInit();
+    const loop = (now) => { this.engineFrame(now); this.raf = requestAnimationFrame(loop); };
+    this.raf = requestAnimationFrame(loop);
+  }
+  componentWillUnmount() {
+    clearInterval(this.timer);
+    cancelAnimationFrame(this.raf);
+    if (this.cv && this.onMove) { this.cv.removeEventListener('mousemove', this.onMove); this.cv.removeEventListener('mouseleave', this.onLeave); }
+  }
+
+  // ---- live engine: a small deterministic sim of the factory's state machine ----
+  engineInit() {
+    const N = (k, name, f, kind) => ({ k, name, f, kind, x: 0, y: 0 });
+    const E = this.E = {
+      nodes: [N('research', 'Research', 0, 'agent'), N('groom', 'Groom', 1 / 7, 'code'), N('plan', 'Plan', 2 / 7, 'gate'), N('schedule', 'Schedule', 3 / 7, 'code'),
+        N('build', 'Build', 4 / 7, 'agent'), N('verify', 'Verify', 5 / 7, 'code'), N('merge', 'Merge', 6 / 7, 'code'), N('release', 'Release', 1, 'gate'), N('you', 'You', 4 / 7, 'you')],
+      items: [], fx: [], last: 0, drawn: 0, seq: 17, spawnIn: 5000, merged: 0, W: 0, H: 340, mouse: null,
+      queue: ['H-12·3', 'H-7·4', 'H-10·1', 'H-8·1', 'H-9·3', 'H-13·1'],
+      agents: { claude: null, codex: 'H-7·3', gemini: null },
+      flags: { door: this.state.doorDone, reviewed: this.state.reviewed, released: this.state.releaseDone },
+      reduce: typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    };
+    E.byK = {}; E.nodes.forEach((n) => { E.byK[n.k] = n; });
+    const add = (id, node, wait, extra) => E.items.push(Object.assign({ id, node, wait, total: wait, edge: null, t: 0, fails: 0 }, extra || {}));
+    add('H-6·4', 'build', 5200, { agent: 'claude' }); E.agents.claude = 'H-6·4';
+    add('H-7·3', 'build', 8600, { agent: 'codex' });
+    add('H-17', 'research', 7000, { idea: true, agent: 'gemini' });
+    add('H-12·2', 'you', Infinity, { held: 'door' });
+    add('H-9·2', 'you', Infinity, { held: 'fail' });
+    ['H-14', 'H-15', 'H-16'].forEach((id) => add(id, 'plan', Infinity, { idea: true }));
+    add('H-11·2', 'merge', 1400);
+    ['H-5·6', 'H-6·3', 'H-11·1'].forEach((id) => add(id, 'release', Infinity));
+    add('H-12·3', 'schedule', 2600);
+    this.summarise();
+  }
+  pushEvent(text, c) {
+    const d = new Date(); const p = (n) => String(n).padStart(2, '0');
+    this.setState({ events: [{ time: p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()), text, c: c || '#CECDC3' }].concat(this.state.events).slice(0, 4) });
+    this.summarise();
+  }
+  summarise() {
+    const E = this.E;
+    const moving = E.items.filter((i) => i.edge).length;
+    const building = E.items.filter((i) => i.node === 'build' && !i.edge).length;
+    const you = E.items.filter((i) => i.node === 'you' && !i.edge).length + E.items.filter((i) => (i.node === 'plan' || i.node === 'release') && !i.edge && !i.ok).length;
+    this.setState({ stat: moving + ' moving · ' + building + ' building · ' + you + ' with you' });
+  }
+  depart(it, to, type, ms) { it.edge = { a: it.node, b: to, type, ms }; it.t = 0; }
+  route(it) {
+    const E = this.E; const k = it.node; const R = (a, b) => a + Math.random() * (b - a);
+    if (k === 'research') return this.depart(it, 'groom', 'line', 1100);
+    if (k === 'groom') return this.depart(it, 'plan', 'line', 1100);
+    if (k === 'plan') { if (it.ok) this.depart(it, 'schedule', 'line', 1100); else it.wait = Infinity; return; }
+    if (k === 'schedule') {
+      const busy = E.items.filter((i) => i.node === 'build' || (i.edge && i.edge.b === 'build')).length;
+      if (busy < 2) return this.depart(it, 'build', 'line', 1100);
+      it.wait = 900; return;
+    }
+    if (k === 'build') { if (it.agent) E.agents[it.agent] = null; it.agent = null; return this.depart(it, 'verify', 'line', 1000); }
+    if (k === 'verify') {
+      if (Math.random() < 0.22) { it.fails++; this.pushEvent(it.id + '  verify ✕  → build, try ' + (it.fails + 1), '#9F9D96'); return this.depart(it, 'build', 'retry', 1700); }
+      this.pushEvent(it.id + '  verify ✓', '#CECDC3'); return this.depart(it, 'merge', 'line', 1000);
+    }
+    if (k === 'merge') { E.merged++; this.pushEvent(it.id + '  merged → main', '#CECDC3'); return this.depart(it, 'release', 'line', 1000); }
+    it.wait = Infinity;
+  }
+  arrive(it) {
+    const E = this.E; const R = (a, b) => a + Math.random() * (b - a);
+    it.node = it.edge.b; it.edge = null; it.t = 0;
+    const k = it.node;
+    const set = (ms) => { it.wait = ms; it.total = ms; };
+    if (k === 'groom') set(1600);
+    else if (k === 'plan') { set(Infinity); this.pushEvent(it.id + '  idea waits at plan', '#DA702C'); }
+    else if (k === 'schedule') set(1000);
+    else if (k === 'build') {
+      const free = ['claude', 'codex', 'gemini'].find((a) => !E.agents[a] && a !== 'gemini') || ['claude', 'codex', 'gemini'].find((a) => !E.agents[a]);
+      it.agent = free; if (free) E.agents[free] = it.id;
+      set(R(6000, 10000)); this.pushEvent((free || 'agent') + ' ← ' + it.id, '#66A0C8');
+    }
+    else if (k === 'verify') set(2200);
+    else if (k === 'merge') set(1500);
+    else if (k === 'release') set(Infinity);
+    else if (k === 'you') set(Infinity);
+    else set(1000);
+    this.summarise();
+  }
+  syncFlags() {
+    const E = this.E, s = this.state, F = E.flags;
+    if (s.doorDone !== F.door) {
+      F.door = s.doorDone;
+      if (s.doorDone) {
+        const it = E.items.find((i) => i.held === 'door' && i.node === 'you' && !i.edge);
+        if (it) { it.held = null; this.depart(it, 'build', 'back', 1500); this.pushEvent(it.id + '  approved ' + s.pick + ' → build', '#DA702C'); }
+      } else {
+        E.items.push({ id: 'H-12·2', node: 'build', wait: 0, total: 0, edge: { a: 'build', b: 'you', type: 'door', ms: 1500 }, t: 0, fails: 0, held: 'door' });
+        const dup = E.items.filter((i) => i.id === 'H-12·2' && !i.held); dup.forEach((d) => { E.items.splice(E.items.indexOf(d), 1); });
+        this.pushEvent('H-12·2  back to you', '#DA702C');
+      }
+    }
+    if (s.reviewed !== F.reviewed) {
+      F.reviewed = s.reviewed;
+      if (s.reviewed) {
+        let n = 0;
+        E.items.filter((i) => i.node === 'plan' && !i.edge).forEach((i) => {
+          if (s.plans[i.id] === 'reject') { E.fx.push({ kind: 'fade', x: E.byK.plan.x, y: E.byK.plan.y, age: 0 }); E.items.splice(E.items.indexOf(i), 1); return; }
+          i.ok = true; i.idea = false; i.wait = 400 + n * 700; n++;
+        });
+        this.pushEvent('review sent · ' + n + ' plans → schedule', '#DA702C');
+      }
+    }
+    if (s.releaseDone !== F.released) {
+      F.released = s.releaseDone;
+      if (s.releaseDone) {
+        const out = E.items.filter((i) => i.node === 'release' && !i.edge);
+        out.forEach((i) => E.items.splice(E.items.indexOf(i), 1));
+        E.fx.push({ kind: 'burst', node: 'release', age: 0 }, { kind: 'pulse', age: 0 });
+        this.pushEvent('v0.3.0 tagged · ' + out.length + ' steps · research learns', '#DA702C');
+      }
+    }
+  }
+  step(dt) {
+    const E = this.E;
+    E.items.slice().forEach((it) => {
+      if (it.edge) { it.t += dt / it.edge.ms; if (it.t >= 1) this.arrive(it); return; }
+      if (it.wait !== Infinity) { it.wait -= dt; if (it.wait <= 0) this.route(it); }
+    });
+    E.spawnIn -= dt;
+    const atPlan = E.items.filter((i) => i.node === 'plan' || (i.edge && (i.edge.b === 'plan' || i.edge.b === 'groom'))).length;
+    const researching = E.items.some((i) => i.node === 'research');
+    if (E.spawnIn <= 0) {
+      E.spawnIn = 9000 + Math.random() * 5000;
+      if (atPlan < 5 && !researching) { E.items.push({ id: 'H-' + (++E.seq), node: 'research', wait: 6500, total: 6500, edge: null, t: 0, fails: 0, idea: true }); this.pushEvent('gemini  research scan', '#66A0C8'); }
+    }
+    const sched = E.items.some((i) => i.node === 'schedule' || (i.edge && i.edge.b === 'schedule'));
+    if (!sched && E.queue.length) {
+      const id = E.queue.shift();
+      const m = id.match(/^(H-\d+)·(\d+)$/); if (m) E.queue.push(m[1] + '·' + (+m[2] + 1));
+      E.items.push({ id, node: 'schedule', wait: 1400, total: 1400, edge: null, t: 0, fails: 0 });
+    }
+    E.fx.forEach((f) => { f.age += dt; });
+    E.fx = E.fx.filter((f) => f.age < (f.kind === 'pulse' ? 2600 : 1400));
+  }
+  P(type, A, B, t) {
+    if (type === 'line') return [A.x + (B.x - A.x) * t, A.y + (B.y - A.y) * t];
+    let c;
+    if (type === 'retry') c = [(A.x + B.x) / 2, A.y - 95];
+    else if (type === 'door') c = [A.x + 70, (A.y + B.y) / 2];
+    else if (type === 'back') c = [A.x - 70, (A.y + B.y) / 2];
+    else if (type === 'ret') c = [(A.x + B.x) / 2, -120];
+    else c = [B.x, A.y];
+    const u = 1 - t;
+    return [u * u * A.x + 2 * u * t * c[0] + t * t * B.x, u * u * A.y + 2 * u * t * c[1] + t * t * B.y];
+  }
+  curve(ctx, type, A, B) {
+    ctx.beginPath();
+    for (let i = 0; i <= 40; i++) { const [x, y] = this.P(type, A, B, i / 40); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
+    ctx.stroke();
+  }
+  engineFrame(now) {
+    const E = this.E, cv = this.cv;
+    if (!E || !cv) return;
+    const dt = Math.min(64, now - (E.last || now)); E.last = now;
+    this.syncFlags();
+    if (!this.state.paused) this.step(dt);
+    if (E.reduce && now - E.drawn < 1000) return;
+    E.drawn = now;
+    if (!this.onMove) {
+      this.onMove = (e) => { const r = cv.getBoundingClientRect(); E.mouse = [e.clientX - r.left, e.clientY - r.top]; };
+      this.onLeave = () => { E.mouse = null; };
+      cv.addEventListener('mousemove', this.onMove); cv.addEventListener('mouseleave', this.onLeave);
+    }
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = E.H;
+    if (!W) return;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const pad = Math.max(48, W * 0.05);
+    E.nodes.forEach((n) => { n.x = pad + n.f * (W - 2 * pad); n.y = n.k === 'you' ? 290 : 168; });
+    const K = E.byK, INK = '#CECDC3', BLUE = '#66A0C8', AMB = '#DA702C', DIM = '#6F6E69', LINE = '#403E3C', BG = '#242322';
+    const mono = (sz, w) => (w || 500) + ' ' + sz + "px 'Geist Mono', ui-monospace, monospace";
+    const T = now / 1000;
+
+    // edges
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1, 4]); ctx.strokeStyle = 'rgba(218,112,44,.35)';
+    this.curve(ctx, 'own', K.you, K.plan); this.curve(ctx, 'own', K.you, K.release);
+    ctx.setLineDash([1, 5]); ctx.strokeStyle = '#4D4C49'; this.curve(ctx, 'ret', K.release, K.research);
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = '#575653'; this.curve(ctx, 'retry', K.verify, K.build);
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = 'rgba(218,112,44,.45)'; this.curve(ctx, 'door', K.build, K.you); this.curve(ctx, 'back', K.you, K.build);
+    ctx.setLineDash([]); ctx.strokeStyle = LINE; ctx.beginPath(); ctx.moveTo(K.research.x, K.research.y); ctx.lineTo(K.release.x, K.release.y); ctx.stroke();
+    ctx.font = mono(9.5); ctx.fillStyle = '#6F6E69'; ctx.textAlign = 'center';
+    ctx.fillText('RETRY', (K.verify.x + K.build.x) / 2, K.build.y - 52);
+    ctx.fillText('LEARN', (K.release.x + K.research.x) / 2, 30);
+
+    // effects
+    E.fx.forEach((f) => {
+      const p = f.age / (f.kind === 'pulse' ? 2600 : 1400);
+      if (f.kind === 'burst') { const n = K[f.node]; for (let r = 0; r < 3; r++) { const q = Math.max(0, p - r * 0.15); ctx.strokeStyle = 'rgba(218,112,44,' + (1 - q) * 0.8 + ')'; ctx.beginPath(); ctx.arc(n.x, n.y, 8 + q * 46, 0, 7); ctx.stroke(); } }
+      if (f.kind === 'fade') { ctx.fillStyle = 'rgba(159,157,150,' + (1 - p) + ')'; ctx.fillRect(f.x - 3, f.y - 30 - p * 24, 6, 6); }
+      if (f.kind === 'pulse') { for (let i = 0; i < 8; i++) { const q = p - i * 0.02; if (q < 0) continue; const [x, y] = this.P('ret', K.release, K.research, Math.min(1, q)); ctx.fillStyle = 'rgba(206,205,195,' + (1 - i / 8) * (1 - p * 0.6) + ')'; ctx.fillRect(x - 2, y - 2, 4, 4); } }
+    });
+
+    // moving items
+    E.items.forEach((it) => {
+      if (!it.edge) return;
+      const A = K[it.edge.a], B = K[it.edge.b], type = it.edge.type;
+      const col = type === 'door' || type === 'back' ? '218,112,44' : type === 'retry' ? '159,157,150' : it.idea ? '159,157,150' : '206,205,195';
+      const sz = it.idea ? 3.5 : 5;
+      for (let i = 5; i >= 0; i--) {
+        const q = it.t - i * 0.03; if (q < 0) continue;
+        const [x, y] = this.P(type, A, B, q);
+        ctx.fillStyle = 'rgba(' + col + ',' + (i ? (1 - i / 6) * 0.45 : 1) + ')';
+        const s2 = i ? sz * 0.7 : sz; ctx.fillRect(x - s2 / 2, y - s2 / 2, s2, s2);
+      }
+      if (type !== 'line') { const [x, y] = this.P(type, A, B, it.t); ctx.font = mono(10); ctx.textAlign = 'left'; ctx.fillStyle = 'rgb(' + col + ')'; ctx.fillText(it.id, x + 8, y - 6); }
+    });
+
+    // nodes
+    let hover = null;
+    E.nodes.forEach((n) => {
+      const here = E.items.filter((i) => i.node === n.k && !i.edge);
+      if (E.mouse && Math.hypot(E.mouse[0] - n.x, E.mouse[1] - n.y) < 30) hover = { n, here };
+      if (n.kind === 'agent') {
+        here.forEach((it, i) => {
+          const prog = it.total && it.total !== Infinity ? Math.max(0, Math.min(1, 1 - it.wait / it.total)) : 0;
+          const r = 16 + i * 6;
+          ctx.strokeStyle = '#343331'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 7); ctx.stroke();
+          ctx.strokeStyle = BLUE; ctx.beginPath(); ctx.arc(n.x, n.y, r, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+          const a = T * (1.4 - i * 0.3) + i * Math.PI;
+          ctx.fillStyle = BLUE; ctx.beginPath(); ctx.arc(n.x + Math.cos(a) * r, n.y + Math.sin(a) * r, 2.2, 0, 7); ctx.fill();
+        });
+        ctx.lineWidth = 1;
+        if (here.length && !E.reduce) { const q = (T % 2.4) / 2.4; ctx.strokeStyle = 'rgba(102,160,200,' + (1 - q) * 0.5 + ')'; ctx.beginPath(); ctx.arc(n.x, n.y, 6 + q * 22, 0, 7); ctx.stroke(); }
+        ctx.fillStyle = here.length ? BLUE : DIM; ctx.beginPath(); ctx.arc(n.x, n.y, 5, 0, 7); ctx.fill();
+      } else if (n.kind === 'gate') {
+        const waiting = here.filter((i) => !i.ok).length;
+        ctx.save(); ctx.translate(n.x, n.y); ctx.rotate(Math.PI / 4);
+        if (waiting && !E.reduce) { const q = (T % 3) / 3; ctx.strokeStyle = 'rgba(218,112,44,' + (1 - q) * 0.55 + ')'; const s = 10 + q * 22; ctx.strokeRect(-s / 2, -s / 2, s, s); }
+        ctx.fillStyle = waiting ? AMB : BG; ctx.strokeStyle = AMB; ctx.lineWidth = 1.5; ctx.fillRect(-5, -5, 10, 10); ctx.strokeRect(-5, -5, 10, 10);
+        ctx.restore(); ctx.lineWidth = 1;
+      } else if (n.kind === 'code') {
+        ctx.fillStyle = BG; ctx.strokeStyle = here.length ? INK : DIM; ctx.lineWidth = 1.5; ctx.fillRect(-5 + n.x, -5 + n.y, 10, 10); ctx.strokeRect(-5 + n.x, -5 + n.y, 10, 10); ctx.lineWidth = 1;
+      } else {
+        ctx.strokeStyle = AMB; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(n.x, n.y, 9, 0, 7); ctx.stroke(); ctx.lineWidth = 1;
+        if (here.length) { ctx.fillStyle = AMB; ctx.beginPath(); ctx.arc(n.x, n.y, 3, 0, 7); ctx.fill(); }
+        ctx.font = mono(10); ctx.textAlign = 'center'; ctx.fillStyle = AMB; ctx.fillText('YOU', n.x, n.y + 26);
+        here.forEach((it, i) => { const x = n.x + 26, y = n.y - 6 + i * 16; ctx.fillStyle = AMB; ctx.fillRect(x, y - 4, 6, 6); ctx.font = mono(10.5); ctx.textAlign = 'left'; ctx.fillStyle = INK; ctx.fillText(it.id + (it.held === 'door' ? '  door' : '  ×3'), x + 12, y + 2); });
+        return;
+      }
+      // label + count + queue marks
+      ctx.textAlign = 'center'; ctx.font = mono(9.5); ctx.fillStyle = n.kind === 'gate' ? AMB : '#878580';
+      ctx.fillText(n.name.toUpperCase(), n.x, n.y - 36);
+      const cnt = here.length;
+      ctx.font = '300 22px Geist, system-ui, sans-serif';
+      ctx.fillStyle = cnt === 0 ? DIM : n.kind === 'gate' && here.some((i) => !i.ok) ? AMB : INK;
+      ctx.fillText(String(cnt), n.x, n.y + 46);
+      if (n.kind !== 'agent') here.slice(0, 6).forEach((it, i) => { ctx.fillStyle = n.kind === 'gate' && !it.ok ? AMB : '#9F9D96'; ctx.fillRect(n.x - (Math.min(cnt, 6) * 7) / 2 + i * 7 + 1, n.y + 58, 4, 4); });
+    });
+
+    // hover card
+    if (hover) {
+      const { n, here } = hover;
+      const lines = here.length ? here.slice(0, 4).map((i) => {
+        if (n.kind === 'agent') { const prog = i.total && i.total !== Infinity ? Math.round(Math.max(0, 1 - i.wait / i.total) * 100) : 0; return (i.agent || 'gemini') + '  ' + i.id + '  ' + prog + '%'; }
+        if (n.kind === 'gate') return i.id + (i.ok ? '  approved' : '  waits on you');
+        if (n.k === 'you') return i.id + (i.held === 'door' ? '  one-way door' : '  failed 3×');
+        return i.id;
+      }) : ['idle'];
+      ctx.font = mono(11);
+      const w = Math.max(150, ...lines.map((l) => ctx.measureText(l).width)) + 24, h = 30 + lines.length * 17;
+      let x = n.x + 18, y = n.y - h - 14; if (x + w > W - 8) x = n.x - w - 18; if (y < 6) y = n.y + 18;
+      ctx.fillStyle = '#1C1B1A'; ctx.fillRect(x, y, w, h); ctx.strokeStyle = '#575653'; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+      ctx.strokeStyle = INK; ctx.beginPath(); ctx.arc(n.x, n.y, 13, 0, 7); ctx.stroke();
+      ctx.textAlign = 'left'; ctx.font = mono(9.5); ctx.fillStyle = '#878580'; ctx.fillText(n.name.toUpperCase() + '  ·  ' + here.length, x + 12, y + 18);
+      ctx.font = mono(11); ctx.fillStyle = INK; lines.forEach((l, i) => ctx.fillText(l, x + 12, y + 36 + i * 17));
+    }
+
+    if (this.state.paused) {
+      ctx.fillStyle = 'rgba(36,35,34,.55)'; ctx.fillRect(0, 0, W, H);
+      ctx.font = mono(11); ctx.textAlign = 'center'; ctx.fillStyle = INK; ctx.fillText('PAUSED · NOTHING STARTS', W / 2, H / 2 + 4);
+    }
+  }
+  renderVals() {
+    const s = this.state;
+    const d = new Date(s.t);
+    const pad = (n) => String(n).padStart(2, '0');
+    const AMBER = '#DA702C', BLUE = '#66A0C8', INK = '#CECDC3', DIM = '#6F6E69';
+    const st = (name, count, kind, agents) => {
+      const gate = kind === 'gate', live = kind === 'live', idle = kind === 'idle';
+      return {
+        name, count, agents: agents || [],
+        nodeClass: 'node' + (live ? ' live' : '') + (gate ? ' wait' : ''),
+        fill: gate ? AMBER : live ? BLUE : '#242322',
+        stroke: gate ? AMBER : live ? BLUE : idle ? DIM : INK,
+        rot: gate ? 'rotate(45deg)' : 'none',
+        radius: live ? '50%' : '0',
+        countColor: gate ? AMBER : idle ? DIM : INK,
+        labelColor: gate ? AMBER : '#878580'
+      };
+    };
+    const opts = [
+      { key: 'A', title: 'usage_runs table', why: 'Queryable by window. One migration.', tag: 'REC' },
+      { key: 'B', title: 'JSON on runs', why: 'No table; every query scans.', tag: '' },
+      { key: 'C', title: 'usage.jsonl', why: 'Simplest; a second store.', tag: '' }
+    ];
+    const plansBase = [
+      { id: 'H-14', title: 'Phone push (ntfy)', untrusted: false, value: '2.00' },
+      { id: 'H-15', title: 'Cloud runners off the Mac', untrusted: true, value: '1.20' },
+      { id: 'H-16', title: 'Import Backlog.md boards', untrusted: true, value: '0.50' }
+    ];
+    const setPlan = (id, v) => this.setState({ plans: { ...this.state.plans, [id]: v } });
+    const plans = plansBase.map((p) => {
+      const v = s.plans[p.id];
+      return { ...p, bar: Math.round(parseFloat(p.value) / 3 * 100), mark: s.reviewed ? AMBER : 'transparent',
+        isA: v === 'approve' ? 'true' : 'false', isR: v === 'reject' ? 'true' : 'false',
+        aBg: v === 'approve' ? INK : 'transparent', aFg: v === 'approve' ? '#1C1B1A' : INK, aBd: v === 'approve' ? INK : '#403E3C',
+        rBg: v === 'reject' ? INK : 'transparent', rFg: v === 'reject' ? '#1C1B1A' : INK, rBd: v === 'reject' ? INK : '#403E3C',
+        approve: () => setPlan(p.id, 'approve'), reject: () => setPlan(p.id, 'reject') };
+    });
+    const nA = Object.values(s.plans).filter((v) => v === 'approve').length;
+    const merged = [1, 0, 2, 1, 0, 3, 5];
+    const picked = opts.find((o) => o.key === s.pick);
+    return {
+      guideOn: this.state.guide, guideAria: this.state.guide ? 'true' : 'false',
+      toggleGuide: () => this.setState({ guide: !this.state.guide }),
+      guide: [{"g": "squareO", "c": "#CECDC3", "t": "Square", "d": "a stage run by code"}, {"g": "dot", "c": "#66A0C8", "t": "Blue dot", "d": "an agent; arcs show each step’s progress"}, {"g": "diamond", "c": "#DA702C", "t": "Diamond", "d": "a gate; amber means it waits on you"}, {"g": "square", "c": "#CECDC3", "t": "Moving square", "d": "a step in flight"}, {"g": "dashed", "c": "#9F9D96", "t": "Retry arc", "d": "verify failed, back to build"}, {"g": "ring", "c": "#DA702C", "t": "You", "d": "doors and stuck work; dotted lines reach your gates"}, {"g": "dotted", "c": "#9F9D96", "t": "Learn arc", "d": "a release feeds research"}, {"g": "squareO", "c": "#878580", "t": "Hover a node", "d": "see what’s inside"}],
+      running: !s.paused, paused: s.paused, pausedAria: s.paused ? 'true' : 'false',
+      pauseLabel: s.paused ? 'Resume' : 'Pause',
+      togglePause: () => { this.setState({ paused: !this.state.paused }); this.pushEvent(this.state.paused ? 'foreman resumed' : 'foreman paused', '#9F9D96'); },
+      setCanvas: this.setCanvas, events: s.events, stat: s.stat,
+      clock: pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()),
+      bars: merged.map((v, i) => ({ x: i * 12, h: Math.max(2, v * 7), y: 40 - Math.max(2, v * 7), c: i === 6 ? INK : DIM })),
+      relTicks: [0, 6, 12, 18, 24, 30].map((x) => ({ x: x + 3 })),
+      remaining: (s.doorDone ? 0 : 1) + (s.reviewed ? 0 : 1) + (s.releaseDone ? 0 : 1) + 1,
+      pick: s.pick, pickTitle: picked.title,
+      doorOpen: !s.doorDone, doorClosed: s.doorDone,
+      options: opts.map((o) => ({ ...o, checked: o.key === s.pick ? 'true' : 'false', bg: o.key === s.pick ? '#2A2927' : 'transparent', border: o.key === s.pick ? INK : '#3A3937', pick: () => this.setState({ pick: o.key }) })),
+      approveDoor: () => this.setState({ doorDone: true }),
+      undoDoor: () => this.setState({ doorDone: false }),
+      plans,
+      tally: s.reviewed ? 'sent' : nA + ' ✓  ' + (3 - nA) + ' ✕',
+      submitLabel: s.reviewed ? 'Reopen' : 'Submit',
+      submitReview: () => this.setState({ reviewed: !this.state.reviewed }),
+      releaseOpen: !s.releaseDone, releaseDone: s.releaseDone,
+      approveRelease: () => this.setState({ releaseDone: true })
+    };
+  }
+}
+</script>
+</body>
+</html>

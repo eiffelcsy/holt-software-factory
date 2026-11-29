@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Usage</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322;transition:border-color .2s ease}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none;transition:border-color .2s ease}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.dial:hover::before,.dial:hover::after{border-color:#CECDC3}
+.arc{transition:stroke-width .2s ease}
+.dial:hover .arc{stroke-width:12}
+.gq{background:transparent;color:#CECDC3;border:1px solid #403E3C;border-radius:50%;transition:border-color .15s ease, background-color .15s ease}
+.gq:hover{border-color:#878580;background:#2E2D2B}
+.gq[aria-expanded="true"]{background:#CECDC3;color:#1C1B1A;border-color:#CECDC3}
+.gq:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.45">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="usage" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+    <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px">
+      <header style="position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <span class="k" style="margin-right: auto">holt / usage · 24 h</span>
+        <span style="display: flex; align-items: center; gap: 7px; font: 11px 'Geist Mono', monospace; color: #9F9D96"><span aria-hidden="true" style="width: 14px; height: 4px; background: #CECDC3"></span>used</span>
+        <span style="display: flex; align-items: center; gap: 7px; font: 11px 'Geist Mono', monospace; color: #9F9D96"><span aria-hidden="true" style="width: 14px; height: 4px; background: #66A0C8"></span>running</span>
+        <span style="display: flex; align-items: center; gap: 7px; font: 11px 'Geist Mono', monospace; color: #9F9D96"><span aria-hidden="true" style="width: 14px; height: 0; border-top: 2px dotted #CECDC3"></span>booked</span>
+        <span style="display: flex; align-items: center; gap: 7px; font: 11px 'Geist Mono', monospace; color: #9F9D96"><span aria-hidden="true" style="width: 14px; height: 6px; background: #302F2D"></span>your hours</span>
+        <span style="display: flex; align-items: center; gap: 7px; font: 11px 'Geist Mono', monospace; color: #9F9D96"><span aria-hidden="true" style="width: 1.5px; height: 10px; background: #878580"></span>reset</span>
+        <button class="gq" type="button" aria-label="How to read a dial" aria-expanded="{{ guideAria }}" onClick="{{ toggleGuide }}" style="flex: none; width: 28px; height: 28px; font: 500 12px 'Geist Mono', monospace; cursor: pointer">?</button>
+
+        <sc-if value="{{ guideOn }}" hint-placeholder-val="{{ false }}"><div style="position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; width: min(900px, 100%); box-sizing: border-box; background: #242322; border: 1px solid #575653"><section aria-label="How to read a dial" style="display: flex; flex-wrap: wrap; align-items: center; gap: 32px; padding: 22px 24px">
+          <svg viewBox="0 0 260 280" width="236" role="img" aria-label="Example dial with six numbered parts" style="flex: none; display: block">
+            <circle cx="130" cy="130" r="112" fill="none" stroke="#302F2D" stroke-width="1"></circle>
+            <path d="{{ demo.owner }}" fill="none" stroke="#302F2D" stroke-width="26"></path>
+            <circle cx="130" cy="130" r="96" fill="none" stroke="#2A2927" stroke-width="8"></circle>
+            <sc-for list="{{ ticks }}" as="t" hint-placeholder-count="24"><line x1="{{ t.x1 }}" y1="{{ t.y1 }}" x2="{{ t.x2 }}" y2="{{ t.y2 }}" stroke="{{ t.c }}" stroke-width="1"></line></sc-for>
+            <sc-for list="{{ hours }}" as="h" hint-placeholder-count="4"><text x="{{ h.x }}" y="{{ h.y }}" text-anchor="middle" dominant-baseline="middle" fill="#878580" style="font: 10px 'Geist Mono', monospace">{{ h.t }}</text></sc-for>
+            <sc-for list="{{ demo.resets }}" as="x" hint-placeholder-count="2"><line x1="{{ x.x1 }}" y1="{{ x.y1 }}" x2="{{ x.x2 }}" y2="{{ x.y2 }}" stroke="#878580" stroke-width="1.5"></line></sc-for>
+            <sc-for list="{{ demo.arcs }}" as="a" hint-placeholder-count="3"><path d="{{ a.d }}" fill="none" stroke="{{ a.c }}" stroke-width="8" stroke-dasharray="{{ a.dash }}"></path></sc-for>
+            <line x1="130" y1="130" x2="{{ demo.hx }}" y2="{{ demo.hy }}" stroke="#66A0C8" stroke-width="1.25"></line>
+            <circle cx="130" cy="130" r="3" fill="#66A0C8"></circle>
+            <text x="130" y="172" text-anchor="middle" fill="#CECDC3" style="font: 300 30px Geist, sans-serif">44<tspan fill="#878580" style="font-size: 14px">%</tspan></text>
+            <rect x="34" y="254" width="88" height="6" fill="#CECDC3"></rect>
+            <line x1="124" y1="257" x2="166" y2="257" stroke="#CECDC3" stroke-width="6" stroke-dasharray="2 2"></line>
+            <rect x="168" y="254" width="27" height="6" fill="#343331"></rect>
+            <rect x="196.5" y="254.5" width="59" height="5" fill="none" stroke="#DA702C" stroke-width="1"></rect>
+            <sc-for list="{{ demo.badges }}" as="b" hint-placeholder-count="6">
+              <circle cx="{{ b.x }}" cy="{{ b.y }}" r="9" fill="#CECDC3" stroke="#242322" stroke-width="2"></circle>
+              <text x="{{ b.x }}" y="{{ b.ty }}" text-anchor="middle" fill="#1C1B1A" style="font: 600 10px 'Geist Mono', monospace">{{ b.n }}</text>
+            </sc-for>
+          </svg>
+          <div style="flex: 1 1 420px; min-width: 0">
+            <dc-import name="Guide" title="Reading a dial" items="{{ guide }}" bare="{{ true }}" on-close="{{ toggleGuide }}" hint-size="100%,120px"></dc-import>
+          </div>
+        </section></div></sc-if>
+      </header>
+
+      
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px">
+        <sc-for list="{{ pools }}" as="p" hint-placeholder-count="3">
+          <section class="fr dial" aria-label="{{ p.name }}" style="padding: 22px 22px 26px 22px; display: flex; flex-direction: column; gap: 18px">
+            <div style="display: flex; align-items: baseline; justify-content: space-between">
+              <span style="font: 500 13px 'Geist Mono', monospace">{{ p.name }}</span>
+              <span style="font: 11px 'Geist Mono', monospace; color: #878580">{{ p.agents }}</span>
+            </div>
+            <svg viewBox="0 0 260 260" role="img" aria-label="{{ p.aria }}" style="width: 100%; max-width: 300px; align-self: center; display: block">
+              <circle cx="130" cy="130" r="112" fill="none" stroke="#302F2D" stroke-width="1"></circle>
+              <sc-if value="{{ p.hasOwner }}" hint-placeholder-val="{{ true }}"><path d="{{ p.ownerD }}" fill="none" stroke="#302F2D" stroke-width="26"></path></sc-if>
+              <circle cx="130" cy="130" r="96" fill="none" stroke="#2A2927" stroke-width="8"></circle>
+              <sc-for list="{{ ticks }}" as="t" hint-placeholder-count="24"><line x1="{{ t.x1 }}" y1="{{ t.y1 }}" x2="{{ t.x2 }}" y2="{{ t.y2 }}" stroke="{{ t.c }}" stroke-width="1"></line></sc-for>
+              <sc-for list="{{ hours }}" as="h" hint-placeholder-count="4"><text x="{{ h.x }}" y="{{ h.y }}" text-anchor="middle" dominant-baseline="middle" fill="#878580" style="font: 10px 'Geist Mono', monospace">{{ h.t }}</text></sc-for>
+              <sc-for list="{{ p.resets }}" as="x" hint-placeholder-count="4"><line x1="{{ x.x1 }}" y1="{{ x.y1 }}" x2="{{ x.x2 }}" y2="{{ x.y2 }}" stroke="#878580" stroke-width="1.5"></line></sc-for>
+              <sc-for list="{{ p.arcs }}" as="a" hint-placeholder-count="4"><path class="arc" d="{{ a.d }}" fill="none" stroke="{{ a.c }}" stroke-width="8" stroke-dasharray="{{ a.dash }}"></path></sc-for>
+              <line x1="130" y1="130" x2="{{ hand.x }}" y2="{{ hand.y }}" stroke="#66A0C8" stroke-width="1.25"></line>
+              <circle cx="130" cy="130" r="3" fill="#66A0C8"></circle>
+              <text x="130" y="172" text-anchor="middle" fill="#CECDC3" style="font: 300 34px Geist, sans-serif; letter-spacing: -0.02em">{{ p.used }}<tspan fill="#878580" style="font-size: 16px">%</tspan></text>
+              <text x="130" y="194" text-anchor="middle" fill="#878580" style="font: 500 9.5px 'Geist Mono', monospace; letter-spacing: .1em">WEEK</text>
+            </svg>
+            <div aria-label="{{ p.weekAria }}" style="display: flex; height: 6px; gap: 2px">
+              <span style="flex: 0 0 {{ p.used }}%; background: #CECDC3"></span>
+              <span style="flex: 0 0 {{ p.booked }}%; background: repeating-linear-gradient(90deg, #CECDC3 0 2px, transparent 2px 4px)"></span>
+              <span style="flex: 1 1 auto; background: #2A2927"></span>
+              <span style="flex: 0 0 {{ p.reserve }}%; border: {{ p.resBorder }}; box-sizing: border-box"></span>
+            </div>
+            <div style="display: flex; justify-content: space-between; font: 11px 'Geist Mono', monospace; color: #878580"><span>{{ p.resetIn }}</span><span style="color: {{ p.resColor }}">{{ p.resLabel }}</span></div>
+          </section>
+        </sc-for>
+      </div>
+
+      <section class="fr" aria-label="api-key" style="display: grid; grid-template-columns: 160px minmax(0, 1fr) 120px; gap: 24px; align-items: center; padding: 18px 22px">
+        <span style="font: 500 13px 'Geist Mono', monospace">api-key</span>
+        <span aria-hidden="true" style="position: relative; height: 6px; background: #2A2927"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 37%; background: #CECDC3"></span></span>
+        <span style="text-align: right; font: 13px 'Geist Mono', monospace">$18.40 <span style="color: #878580">/ 50</span></span>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1240}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { guide: false, t: Date.now() }; }
+  componentDidMount() { this.timer = setInterval(() => this.setState({ t: Date.now() }), 30000); }
+  componentWillUnmount() { clearInterval(this.timer); }
+  renderVals() {
+    const cx = 130, cy = 130;
+    const pt = (h, r) => { const a = (h / 24) * 2 * Math.PI - Math.PI / 2; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; };
+    const f = (n) => n.toFixed(1);
+    const arc = (h1, h2, r) => {
+      const span = ((h2 - h1) + 24) % 24;
+      const [x1, y1] = pt(h1, r), [x2, y2] = pt(h1 + span, r);
+      return 'M' + f(x1) + ' ' + f(y1) + ' A' + r + ' ' + r + ' 0 ' + (span > 12 ? 1 : 0) + ' 1 ' + f(x2) + ' ' + f(y2);
+    };
+    const radial = (h, r1, r2) => { const [x1, y1] = pt(h, r1), [x2, y2] = pt(h, r2); return { x1: f(x1), y1: f(y1), x2: f(x2), y2: f(y2) }; };
+    const INK = '#CECDC3', BLUE = '#66A0C8';
+    const A = (h1, h2, kind) => ({ d: arc(h1, h2, 96), c: kind === 'run' ? BLUE : INK, dash: kind === 'book' ? '2 3' : 'none' });
+    const d = new Date(this.state.t);
+    const nowH = d.getHours() + d.getMinutes() / 60;
+    const [hx, hy] = pt(nowH, 118);
+    const pool = (name, agents, used, booked, reserve, owner, resets, arcs, resLabel) => {
+      const next = resets.map((r) => ((r - nowH) + 24) % 24).sort((a, b) => a - b)[0];
+      return {
+        name, agents, used, booked, reserve, resLabel,
+        resColor: reserve ? '#DA702C' : '#878580',
+        resBorder: reserve ? '1px solid #DA702C' : '0',
+        hasOwner: !!owner, ownerD: owner ? arc(owner[0], owner[1], 96) : '',
+        resets: resets.map((h) => radial(h, 84, 108)),
+        arcs: arcs.map((a) => A(a[0], a[1], a[2])),
+        resetIn: 'reset ' + Math.floor(next) + 'h ' + String(Math.round((next % 1) * 60)).padStart(2, '0') + 'm',
+        aria: name + ': ' + used + '% of the week used',
+        weekAria: used + '% used, ' + booked + '% booked, ' + reserve + '% reserved for you'
+      };
+    };
+    const badge = (n, x, y) => ({ n, x: f(x), y: f(y), ty: f(y + 3.5) });
+    const at = (h, r) => pt(h, r);
+    const demo = {
+      owner: arc(9, 19, 96),
+      arcs: [A(6.5, 8.6, 'used'), A(15.7, 16.4, 'run'), A(21, 23.5, 'book')],
+      resets: [10.67, 20.67].map((h) => radial(h, 84, 108)),
+      hx: f(pt(16.4, 118)[0]), hy: f(pt(16.4, 118)[1]),
+      badges: [badge('1', ...at(12.5, 108)), badge('2', ...at(7.5, 74)), badge('3', ...at(20.67, 121)), badge('4', ...at(16.4, 60)), badge('5', 130, 194), badge('6', 18, 257)]
+    };
+    return {
+      demo,
+      guideOn: this.state.guide, guideAria: this.state.guide ? 'true' : 'false',
+      toggleGuide: () => this.setState({ guide: !this.state.guide }),
+      guide: [{"n": "1", "t": "Your hours", "d": "the wide band; your reserve is held here"}, {"n": "2", "t": "The ring", "d": "solid = used · blue = running · dotted = booked"}, {"n": "3", "t": "Tick", "d": "a usage window resets; anything left is lost"}, {"n": "4", "t": "Blue hand", "d": "now; it moves through the day"}, {"n": "5", "t": "Centre", "d": "share of this pool’s week already used"}, {"n": "6", "t": "Bar", "d": "the week: used · booked · free · amber = your reserve"}],
+      hand: { x: f(hx), y: f(hy) },
+      ticks: Array.from({ length: 24 }, (_, h) => Object.assign(radial(h, 106, h % 6 === 0 ? 116 : 110), { c: h % 6 === 0 ? '#6F6E69' : '#403E3C' })),
+      hours: [0, 6, 12, 18].map((h) => { const [x, y] = pt(h, 126); return { x: f(x), y: f(y), t: String(h).padStart(2, '0') }; }),
+      pools: [
+        pool('claude-sub', 'claude', 44, 22, 30, [9, 19], [10.67, 15.67, 20.67, 1.67], [[6.5, 8.6, 'used'], [11, 12.5, 'used'], [15.7, 16.4, 'run'], [21, 23.5, 'book'], [1, 4.6, 'book']], 'reserve 30%'),
+        pool('chatgpt-sub', 'codex', 38, 30, 20, null, [12, 17, 22, 3], [[13, 14.2, 'used'], [15.98, 16.4, 'run'], [19, 21.4, 'book'], [22.1, 2.8, 'book']], 'reserve 20%'),
+        pool('google-sub', 'gemini', 21, 10, 0, null, [0], [[9, 9.6, 'used'], [16.1, 16.4, 'run'], [2, 3, 'book']], 'daily')
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

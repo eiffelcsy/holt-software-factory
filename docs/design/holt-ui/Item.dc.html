@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — H-12 Usage pools</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+button{font-family:inherit}
+button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease, background-color .15s ease}
+.b2:hover{border-color:#6F6E69;background:#2E2D2B}
+.st{transition:background-color .15s ease}
+.st:hover{background:#2A2928}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(102,160,200,.5)}70%{box-shadow:0 0 0 8px rgba(102,160,200,0)}100%{box-shadow:0 0 0 0 rgba(102,160,200,0)}}
+.live{animation:ring 2.4s ease-out infinite}
+@keyframes wait{0%,100%{opacity:1}50%{opacity:.45}}
+.wait{animation:wait 3s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.live,.wait{animation:none}}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.5">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="board" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+    <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px">
+      <header style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <nav aria-label="Breadcrumb" class="k"><a href="Board.dc.html" style="color: #878580">holt / board</a> / H-12</nav>
+        <span style="display: flex; gap: 6px">
+          <button class="b2" type="button" style="min-height: 32px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer">EDIT</button>
+          <button class="b2" type="button" style="min-height: 32px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer">PARK</button>
+        </span>
+      </header>
+
+      <section style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 24px 48px">
+        <h1 style="margin: 0; flex: 1 1 420px; display: flex; flex-direction: column; gap: 10px"><span style="font: 500 14px 'Geist Mono', monospace; color: #878580">H-12</span><span style="font-size: 44px; font-weight: 300; line-height: 1.05; letter-spacing: -0.03em">Usage pools</span></h1>
+        <dl style="margin: 0; display: grid; grid-template-columns: repeat(4, auto); gap: 8px 36px">
+          <div style="display: flex; flex-direction: column-reverse; gap: 8px"><dt class="k">Impact</dt><dd style="margin: 0; font-size: 26px; font-weight: 300; line-height: 1">H</dd></div>
+          <div style="display: flex; flex-direction: column-reverse; gap: 8px"><dt class="k">Effort</dt><dd style="margin: 0; font-size: 26px; font-weight: 300; line-height: 1">M</dd></div>
+          <div style="display: flex; flex-direction: column-reverse; gap: 8px"><dt class="k">Value</dt><dd style="margin: 0; font-size: 26px; font-weight: 300; line-height: 1">1.50</dd></div>
+          <div style="display: flex; flex-direction: column-reverse; gap: 8px"><dt class="k">Risk</dt><dd style="margin: 0; display: flex; gap: 3px; height: 26px; align-items: center" aria-label="normal"><span style="width: 14px; height: 6px; background: #CECDC3"></span><span style="width: 14px; height: 6px; background: #CECDC3"></span><span style="width: 14px; height: 6px; background: #403E3C"></span></dd></div>
+        </dl>
+      </section>
+
+      <ol aria-label="Lifecycle" style="list-style: none; margin: 0; padding: 0; position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr))">
+        <span aria-hidden="true" style="position: absolute; top: 4px; left: 0; right: 0; height: 1px; background: #403E3C"></span>
+        <span aria-hidden="true" style="position: absolute; top: 4px; left: 0; width: 58%; height: 1px; background: #CECDC3"></span>
+        <li style="position: relative; display: flex; flex-direction: column; gap: 12px"><span style="width: 9px; height: 9px; background: #CECDC3"></span><span class="k">idea 11-02</span></li>
+        <li style="position: relative; display: flex; flex-direction: column; gap: 12px"><span style="width: 9px; height: 9px; background: #CECDC3"></span><span class="k">considering</span></li>
+        <li style="position: relative; display: flex; flex-direction: column; gap: 12px"><span style="width: 9px; height: 9px; background: #CECDC3"></span><span class="k">planned 11-21</span></li>
+        <li style="position: relative; display: flex; flex-direction: column; gap: 12px"><span class="live" style="width: 9px; height: 9px; border-radius: 50%; background: #66A0C8"></span><span class="k" style="color: #CECDC3">building</span></li>
+        <li style="position: relative; display: flex; flex-direction: column; gap: 12px"><span style="width: 9px; height: 9px; border: 1.5px solid #403E3C; box-sizing: border-box; background: #1C1B1A"></span><span class="k" style="color: #7E7C77">built</span></li>
+        <li style="position: relative; display: flex; flex-direction: column; gap: 12px"><span style="width: 9px; height: 9px; border: 1.5px solid #403E3C; box-sizing: border-box; background: #1C1B1A"></span><span class="k" style="color: #7E7C77">shipped</span></li>
+      </ol>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start">
+        <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 36px">
+          <p style="margin: 0; max-width: 640px; font-size: 17px; line-height: 1.6; color: #C3C1B8">No vendor reports what's left, so the foreman keeps its own ledger and learns each window's real size from where limits hit.</p>
+
+          <section aria-label="Steps" style="position: relative; display: flex; flex-direction: column">
+            <span aria-hidden="true" style="position: absolute; left: 24px; top: 28px; bottom: 28px; width: 1px; background: #403E3C"></span>
+            <sc-for list="{{ steps }}" as="s" hint-placeholder-count="4">
+              <a class="st" href="{{ s.href }}" style="position: relative; display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px 120px; align-items: center; min-height: 56px; padding-right: 12px">
+                <span style="display: flex; justify-content: center"><span class="{{ s.cls }}" aria-hidden="true" style="width: 9px; height: 9px; box-sizing: border-box; background: {{ s.fill }}; border: 1.5px solid {{ s.stroke }}; transform: {{ s.rot }}"></span></span>
+                <span style="display: flex; align-items: baseline; gap: 12px"><span style="font: 12px 'Geist Mono', monospace; color: #878580">{{ s.n }}</span><span style="font-size: 15px; color: {{ s.fg }}">{{ s.title }}</span></span>
+                <span style="font: 12px 'Geist Mono', monospace; color: #878580">{{ s.eff }}</span>
+                <span style="text-align: right; font: 11.5px 'Geist Mono', monospace; color: {{ s.metaColor }}">{{ s.meta }}</span>
+              </a>
+            </sc-for>
+          </section>
+
+          <section aria-label="Done when" style="display: flex; flex-direction: column; gap: 4px">
+            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 10px"><span class="k">Done when</span><span aria-label="1 of 3 proven" style="display: flex; gap: 3px"><span style="width: 18px; height: 3px; background: #CECDC3"></span><span style="width: 18px; height: 3px; background: #403E3C"></span><span style="width: 18px; height: 3px; background: #403E3C"></span></span></div>
+            <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331"><span aria-label="proven">✓</span><span>Tokens per run recorded for claude and codex</span><span></span><span style="font: 11.5px 'Geist Mono', monospace; color: #878580">usage.test.ts › parses stream-json usage</span></div>
+            <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331; color: #9F9D96"><span aria-label="open" style="width: 10px; height: 10px; margin-top: 6px; border: 1.5px solid #6F6E69; box-sizing: border-box"></span><span>Nothing starts on an empty pool before its reset</span></div>
+            <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331; border-bottom: 1px solid #343331; color: #9F9D96"><span aria-label="open" style="width: 10px; height: 10px; margin-top: 6px; border: 1.5px solid #6F6E69; box-sizing: border-box"></span><span>Reserve held in owner hours, released at reset</span></div>
+          </section>
+
+          <section aria-label="Decisions" style="font: 12.5px/2 'Geist Mono', monospace; color: #9F9D96; overflow-x: auto; white-space: nowrap">
+            <div><span style="color: #6F6E69">a41c9e2</span>  <span style="color: #CECDC3">stream events</span> › final summary · survives a crash · door 2</div>
+            <div><span style="color: #6F6E69">·······</span>  <span style="color: #DA702C">ledger store · door 1 · you</span></div>
+          </section>
+        </div>
+
+        <aside style="flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+          <section class="fr" aria-label="Brief" style="padding: 22px; display: flex; flex-direction: column; gap: 18px">
+            <span class="k">Brief</span>
+            <span style="font-size: 16px; line-height: 1.45">Tokens counted for two of three agents. Store waits on you.</span>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border-top: 1px solid #343331; padding-top: 16px">
+              <span style="display: flex; flex-direction: column; gap: 8px"><span aria-label="quick, standard passed; full not run" style="display: flex; gap: 3px"><span style="width: 10px; height: 10px; background: #CECDC3"></span><span style="width: 10px; height: 10px; background: #CECDC3"></span><span style="width: 10px; height: 10px; border: 1.5px solid #403E3C; box-sizing: border-box"></span></span><span class="k">Checks</span></span>
+              <span style="display: flex; flex-direction: column; gap: 6px"><span style="font: 13px 'Geist Mono', monospace">+184 −12</span><span class="k">5 files</span></span>
+              <span style="display: flex; flex-direction: column; gap: 6px"><span aria-label="62% of the S line budget" style="position: relative; height: 13px; display: flex; align-items: center"><span style="position: absolute; left: 0; right: 0; height: 2px; background: #403E3C"></span><span style="position: absolute; left: 0; width: 62%; height: 2px; background: #CECDC3"></span></span><span class="k">Size</span></span>
+            </div>
+            <a href="Item.dc.html" style="font: 12px 'Geist Mono', monospace; color: #66A0C8">diff ↗</a>
+          </section>
+
+          <section aria-label="Work log" style="display: flex; flex-direction: column; gap: 12px">
+            <span style="display: flex; justify-content: space-between"><span class="k">Work log</span><span style="font: 11px 'Geist Mono', monospace; color: #878580">codex · 22:14</span></span>
+            <div style="font: 12.5px/1.9 'Geist Mono', monospace; color: #9F9D96; border-left: 1px solid #403E3C; padding-left: 14px">
+              <div><span style="color: #6F6E69">done</span>  claude, codex counts</div>
+              <div><span style="color: #6F6E69">next</span>  gemini stats, limit parser</div>
+              <div><span style="color: #6F6E69">open</span>  <span style="color: #DA702C">ledger store</span></div>
+            </div>
+          </section>
+
+          <span style="font: 11px 'Geist Mono', monospace; color: #7E7C77">research/2026-11-02 · .factory/items/H-12.md</span>
+        </aside>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const S = (n, title, eff, kind, meta) => ({
+      n, title, eff, meta,
+      href: kind === 'door' ? 'Main.dc.html' : 'Item.dc.html',
+      cls: kind === 'door' ? 'wait' : '',
+      fill: kind === 'done' ? '#CECDC3' : kind === 'door' ? '#DA702C' : '#1C1B1A',
+      stroke: kind === 'done' ? '#CECDC3' : kind === 'door' ? '#DA702C' : '#6F6E69',
+      rot: kind === 'door' ? 'rotate(45deg)' : 'none',
+      fg: kind === 'todo' ? '#9F9D96' : '#CECDC3',
+      metaColor: kind === 'door' ? '#DA702C' : '#878580'
+    });
+    return {
+      steps: [
+        S('01', 'Count tokens from headless output', 'S', 'done', 'claude · 11-27'),
+        S('02', 'Ledger store and migration', 'M', 'door', 'you →'),
+        S('03', 'Limit-hit parser, reset times', 'S', 'todo', '19:00 codex'),
+        S('04', 'Spread the week, fill off-hours', 'M', 'todo', 'after 02 03')
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

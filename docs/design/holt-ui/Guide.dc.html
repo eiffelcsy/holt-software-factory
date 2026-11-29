@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — how to read</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+.gx{transition:border-color .15s ease, color .15s ease}
+.gx:hover{border-color:#6F6E69;color:#E6E4D9}
+.gx:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.gi{transition:background-color .15s ease}
+.gi:hover{background:#2E2D2B}
+</style>
+</helmet>
+<aside aria-label="How to read this page" style="position: relative; box-sizing: border-box; width: 100%; display: flex; align-items: flex-start; gap: 24px; padding: {{ pad }}; background: {{ bg }}; border: {{ bd }}; font-family: Geist, system-ui, sans-serif; color: #CECDC3">
+  <span style="flex: none; display: flex; align-items: center; gap: 8px; padding-top: 6px; font: 500 10.5px/1 'Geist Mono', monospace; letter-spacing: .09em; text-transform: uppercase; color: #878580">
+    <span aria-hidden="true" style="display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid #6F6E69; border-radius: 50%; font-size: 10px; letter-spacing: 0">?</span>{{ title }}
+  </span>
+  <ul style="flex: 1 1 auto; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px 18px">
+    <sc-for list="{{ rows }}" as="r" hint-placeholder-count="6">
+      <li class="gi" style="display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 28px; padding: 0 6px; font-size: 13px; line-height: 1.35">
+        <span aria-hidden="true" style="display: flex; align-items: center; justify-content: center; height: 16px">
+          <sc-if value="{{ r.isNum }}" hint-placeholder-val="{{ false }}"><span style="display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #CECDC3; color: #1C1B1A; font: 600 10px 'Geist Mono', monospace">{{ r.n }}</span></sc-if>
+          <sc-if value="{{ r.isGlyph }}" hint-placeholder-val="{{ true }}"><span style="width: {{ r.w }}; height: {{ r.h }}; box-sizing: border-box; background: {{ r.bg }}; border: {{ r.bd }}; border-top: {{ r.bt }}; border-radius: {{ r.rad }}; transform: {{ r.rot }}"></span></sc-if>
+        </span>
+        <span><span style="color: #E6E4D9">{{ r.t }}</span> <span style="color: #9F9D96">{{ r.d }}</span></span>
+      </li>
+    </sc-for>
+  </ul>
+  <sc-if value="{{ closable }}" hint-placeholder-val="{{ true }}">
+    <button class="gx" type="button" onClick="{{ onClose }}" aria-label="Hide guide" style="flex: none; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: #9F9D96; border: 1px solid #403E3C; font: 14px 'Geist Mono', monospace; cursor: pointer">×</button>
+  </sc-if>
+</aside>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"title":{"editor":"text","default":"How to read"},"items":{"editor":null},"onClose":{"editor":null},"bare":{"editor":"boolean","default":false},"$preview":{"width":1120,"height":120}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const G = {
+      diamond: (c) => ({ w: '9px', h: '9px', bg: c, bd: '0', rot: 'rotate(45deg)' }),
+      diamondO: (c) => ({ w: '9px', h: '9px', bg: 'transparent', bd: '1.5px solid ' + c, rot: 'rotate(45deg)' }),
+      dot: (c) => ({ w: '9px', h: '9px', bg: c, bd: '0', rad: '50%' }),
+      square: (c) => ({ w: '9px', h: '9px', bg: c, bd: '0' }),
+      squareO: (c) => ({ w: '9px', h: '9px', bg: 'transparent', bd: '1.5px solid ' + c }),
+      bar: (c) => ({ w: '16px', h: '4px', bg: c, bd: '0' }),
+      band: (c) => ({ w: '16px', h: '9px', bg: c, bd: '0' }),
+      dotted: (c) => ({ w: '16px', h: '0', bg: 'transparent', bd: '0', bt: '2px dotted ' + c }),
+      dashed: (c) => ({ w: '16px', h: '0', bg: 'transparent', bd: '0', bt: '1.5px dashed ' + c }),
+      tick: (c) => ({ w: '1.5px', h: '12px', bg: c, bd: '0' }),
+      ring: (c) => ({ w: '12px', h: '12px', bg: 'transparent', bd: '2px solid ' + c, rad: '50%' }),
+      half: (c) => ({ w: '11px', h: '11px', bg: 'conic-gradient(' + c + ' 0 50%, transparent 0)', bd: '1.5px solid ' + c, rad: '50%' }),
+      tag: (c) => ({ w: '18px', h: '11px', bg: 'transparent', bd: '1px dashed ' + c })
+    };
+    const items = this.props.items ?? [
+      { g: 'diamond', c: '#DA702C', t: 'Amber diamond', d: 'waits on you' },
+      { g: 'dot', c: '#66A0C8', t: 'Blue dot', d: 'an agent is running' },
+      { g: 'squareO', c: '#CECDC3', t: 'Square', d: 'a stage run by code' }
+    ];
+    return {
+      title: this.props.title ?? 'How to read',
+      pad: this.props.bare ? '0' : '16px 18px', bg: this.props.bare ? 'transparent' : '#242322', bd: this.props.bare ? '0' : '1px dashed #575653',
+      closable: !!this.props.onClose,
+      onClose: this.props.onClose,
+      rows: items.map((it) => {
+        if (it.n) return { isNum: true, isGlyph: false, n: it.n, t: it.t, d: it.d || '' };
+        const s = (G[it.g] || G.square)(it.c || '#CECDC3');
+        return { isNum: false, isGlyph: true, t: it.t, d: it.d || '', w: s.w, h: s.h, bg: s.bg, bd: s.bd, bt: s.bt || s.bd, rad: s.rad || '0', rot: s.rot || 'none' };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

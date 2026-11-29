@@ -1,0 +1,140 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-11-29T15:00:00Z"
+  },
+  "title": "Holt UI",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 1740,
+      "title": "Bridge · live engine",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Board.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1440,
+      "h": 1500,
+      "title": "Board · map + stages",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Item.dc.html": {
+      "x": 3040,
+      "y": 0,
+      "w": 1440,
+      "h": 1640,
+      "title": "Item · H-12",
+      "expand": "fill"
+    },
+    "Direction.dc.html": {
+      "x": 4560,
+      "y": 0,
+      "w": 1440,
+      "h": 1160,
+      "title": "Direction",
+      "expand": "fill"
+    },
+    "Now.dc.html": {
+      "x": 0,
+      "y": 2060,
+      "w": 1440,
+      "h": 1080,
+      "title": "Runs · live",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Usage.dc.html": {
+      "x": 1520,
+      "y": 2060,
+      "w": 1440,
+      "h": 1240,
+      "title": "Usage · 24 h dials",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Health.dc.html": {
+      "x": 3040,
+      "y": 2060,
+      "w": 1440,
+      "h": 1180,
+      "title": "Health",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Phone.dc.html": {
+      "x": 0,
+      "y": 3720,
+      "w": 390,
+      "h": 844,
+      "title": "Phone · mini engine, push answer"
+    },
+    "Foundations.dc.html": {
+      "x": 470,
+      "y": 3720,
+      "w": 1440,
+      "h": 1100,
+      "title": "Foundations"
+    },
+    "Nav.dc.html": {
+      "x": 1990,
+      "y": 3720,
+      "w": 232,
+      "h": 960,
+      "title": "Nav (component)"
+    },
+    "Guide.dc.html": {
+      "x": 2302,
+      "y": 3720,
+      "w": 1120,
+      "h": 120,
+      "title": "Guide (component)"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Board.dc.html",
+    "Item.dc.html",
+    "Direction.dc.html",
+    "Now.dc.html",
+    "Usage.dc.html",
+    "Health.dc.html",
+    "Phone.dc.html",
+    "Foundations.dc.html",
+    "Nav.dc.html",
+    "Guide.dc.html"
+  ],
+  "notes": {
+    "t1": {
+      "x": 0,
+      "y": -300,
+      "text": "Holt — the bridge: decide, then get out of the way",
+      "kind": "title1",
+      "maxW": 6000
+    },
+    "t2": {
+      "x": 0,
+      "y": 1800,
+      "text": "The factory floor: runs, usage, health",
+      "kind": "title1",
+      "maxW": 4480
+    },
+    "t3": {
+      "x": 0,
+      "y": 3420,
+      "text": "Phone, system, components",
+      "kind": "title1",
+      "maxW": 3422
+    }
+  },
+  "designSystems": []
+}
