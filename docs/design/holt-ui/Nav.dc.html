@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt navigation</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+.hn{transition:background-color .15s ease, color .15s ease}
+.hn:hover{background:#2E2D2B}
+.hn:hover .hn-i{color:#CECDC3}
+.hn:focus-visible,.hb:focus-visible{outline:1.5px solid #66A0C8;outline-offset:-2px}
+.hb{transition:border-color .15s ease, background-color .15s ease}
+.hb:hover{border-color:#6F6E69;background:#2E2D2B}
+.hb:active{background:#302F2D}
+@keyframes hnp{0%{box-shadow:0 0 0 0 rgba(102,160,200,.45)}70%{box-shadow:0 0 0 7px rgba(102,160,200,0)}100%{box-shadow:0 0 0 0 rgba(102,160,200,0)}}
+.hn-live{animation:hnp 2.6s ease-out infinite}
+@media (prefers-reduced-motion: reduce){.hn-live{animation:none}}
+</style>
+</helmet>
+<nav aria-label="Holt" style="box-sizing: border-box; width: 100%; min-height: 100%; padding: 24px 0 24px 0; display: flex; flex-direction: column; gap: 36px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; background: #1C1B1A; border-right: 1px solid #343331">
+  <div style="display: flex; align-items: center; gap: 12px; padding: 0 22px">
+    <svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Holt"><path d="M2 20 V11 a9 9 0 0 1 18 0 V20" fill="none" stroke="#CECDC3" stroke-width="1.5"></path><path d="M7 20 V12 a4 4 0 0 1 8 0 V20" fill="none" stroke="#CECDC3" stroke-width="1.5"></path><line x1="0" y1="20.25" x2="22" y2="20.25" stroke="#CECDC3" stroke-width="1.5"></line></svg>
+    <button class="hb" type="button" aria-label="Switch project, current: holt" style="font: 500 13px 'Geist Mono', monospace; color: #CECDC3; background: transparent; border: 1px solid #3A3937; padding: 5px 9px; cursor: pointer; letter-spacing: .02em">holt <span aria-hidden="true" style="color: #878580">⌄</span></button>
+  </div>
+
+  <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">
+    <sc-for list="{{ items }}" as="item" hint-placeholder-count="6">
+      <li>
+        <a class="hn" href="{{ item.href }}" aria-current="{{ item.current }}" style="position: relative; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; min-height: 40px; padding: 0 22px; font-size: 14px; background: {{ item.bg }}; color: {{ item.fg }}">
+          <span aria-hidden="true" style="position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; background: {{ item.bar }}"></span>
+          <span class="hn-i" aria-hidden="true" style="font: 11px 'Geist Mono', monospace; color: {{ item.ix }}">{{ item.n }}</span>
+          <span style="font-weight: {{ item.weight }}">{{ item.label }}</span>
+          <span style="font: 500 12px 'Geist Mono', monospace; color: {{ item.countColor }}">{{ item.count }}</span>
+        </a>
+      </li>
+    </sc-for>
+  </ul>
+
+  <div style="flex: 1 1 auto"></div>
+
+  <div style="display: flex; align-items: center; gap: 12px; padding: 16px 22px 0 22px; border-top: 1px solid #343331">
+    <span class="hn-live" aria-hidden="true" style="width: 7px; height: 7px; border-radius: 50%; background: #66A0C8"></span>
+    <span style="flex: 1 1 auto; display: flex; flex-direction: column">
+      <span style="font-size: 13px">Foreman</span>
+      <span style="font: 11px 'Geist Mono', monospace; color: #878580">next 19:00</span>
+    </span>
+    <button class="hb" type="button" aria-label="Pause everything" style="width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid #403E3C; cursor: pointer; color: #CECDC3"><svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><rect x="1" y="1" width="2.5" height="10" fill="currentColor"></rect><rect x="6.5" y="1" width="2.5" height="10" fill="currentColor"></rect></svg></button>
+  </div>
+</nav>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"active":{"editor":"enum","options":["needs","now","board","usage","health","direction"],"default":"needs"},"$preview":{"width":232,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const active = this.props.active ?? 'needs';
+    const base = [
+      { key: 'needs', label: 'Bridge', href: 'Main.dc.html', count: '4', countColor: '#DA702C' },
+      { key: 'now', label: 'Runs', href: 'Now.dc.html', count: '3', countColor: '#66A0C8' },
+      { key: 'board', label: 'Board', href: 'Board.dc.html', count: '23', countColor: '#878580' },
+      { key: 'usage', label: 'Usage', href: 'Usage.dc.html', count: '41%', countColor: '#878580' },
+      { key: 'health', label: 'Health', href: 'Health.dc.html', count: '6/7', countColor: '#878580' },
+      { key: 'direction', label: 'Direction', href: 'Direction.dc.html', count: '', countColor: '#878580' }
+    ];
+    return {
+      items: base.map((it, i) => {
+        const on = it.key === active;
+        return { ...it, n: '0' + (i + 1), current: on ? 'page' : 'false', bg: on ? '#2A2928' : 'transparent', fg: on ? '#E6E4D9' : '#B7B5AC', weight: on ? '500' : '400', bar: on ? '#CECDC3' : 'transparent', ix: on ? '#CECDC3' : '#7E7C77' };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

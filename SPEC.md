@@ -294,6 +294,8 @@ Budgets and thresholds are config, tuned from measured runs; the starting number
 
 ## 13. UI
 
+Design: [docs/design/README.md](docs/design/README.md) (tokens, components, screens, live engine).
+
 `holt ui`, a local web app over the files, `state.db` and `gh`:
 - **Board:** items by status, sorted by value per effort, an "unblocked" filter.
 - **Item:** spec, steps, done_when with evidence, decisions, brief.
@@ -331,7 +333,7 @@ Otty adopts Holt after H-4, with an importer that splits DEVLOG, BRAINSTORM, CHA
 | H-7 | All pools, reserve, routing, cross-vendor review, review pruning | M | H-5 |
 | H-8 | Research and groom stages against direction.md | M | H-6 |
 | H-9 | Health metrics and self-throttling, bloat checks | S–M | H-7 |
-| H-10 | UI, read-only then editing | M–L | H-6 |
+| H-10 | UI, read-only then editing, per [docs/design](docs/design/README.md) | M–L | H-6 |
 | H-11 | Holt builds Holt: its own roadmap moves into `.factory/items/` | S | H-5 |
 
 ## 16. Open questions

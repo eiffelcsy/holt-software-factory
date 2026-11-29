@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Foundations</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+button{font-family:inherit}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(102,160,200,.5)}70%{box-shadow:0 0 0 8px rgba(102,160,200,0)}100%{box-shadow:0 0 0 0 rgba(102,160,200,0)}}
+.live{animation:ring 2.4s ease-out infinite}
+@keyframes wait{0%,100%{opacity:1}50%{opacity:.45}}
+.wait{animation:wait 3s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.live,.wait{animation:none}}
+</style>
+</helmet>
+<div style="width: 1440px; height: 1100px; box-sizing: border-box; padding: 64px 72px; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.45; display: flex; flex-direction: column; gap: 56px">
+
+  <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; padding-bottom: 28px; border-bottom: 1px solid #403E3C">
+    <span style="font-size: 56px; font-weight: 300; letter-spacing: -0.035em; line-height: 1">Instrument, not dashboard.</span>
+    <span style="display: flex; gap: 40px">
+      <span style="display: flex; flex-direction: column; gap: 10px; align-items: flex-start"><span class="wait" style="width: 11px; height: 11px; background: #DA702C; transform: rotate(45deg)"></span><span class="k" style="color: #DA702C">waits on you</span></span>
+      <span style="display: flex; flex-direction: column; gap: 10px; align-items: flex-start"><span class="live" style="width: 10px; height: 10px; border-radius: 50%; background: #66A0C8"></span><span class="k" style="color: #66A0C8">machine at work</span></span>
+      <span style="display: flex; flex-direction: column; gap: 10px; align-items: flex-start"><span style="width: 10px; height: 10px; background: #CECDC3"></span><span class="k">everything else</span></span>
+    </span>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 72px">
+    <section style="display: flex; flex-direction: column; gap: 18px">
+      <span class="k">Colour · Flexoki dark, by Steph Ango · contrast on base</span>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: #343331; border: 1px solid #343331">
+        <div style="background: #1C1B1A; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">base</span><span style="font: 11px 'Geist Mono', monospace; color: #878580">#1C1B1A</span></div>
+        <div style="background: #242322; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">frame</span><span style="font: 11px 'Geist Mono', monospace; color: #878580">#242322</span></div>
+        <div style="background: #343331; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">rule</span><span style="font: 11px 'Geist Mono', monospace; color: #9F9D96">#343331</span></div>
+        <div style="background: #6F6E69; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">tick</span><span style="font: 11px 'Geist Mono', monospace; color: #1C1B1A">#6F6E69</span></div>
+        <div style="background: #CECDC3; color: #1C1B1A; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">signal</span><span style="font: 11px 'Geist Mono', monospace">10.6 : 1</span></div>
+        <div style="background: #9F9D96; color: #1C1B1A; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">quiet</span><span style="font: 11px 'Geist Mono', monospace">6.3 : 1</span></div>
+        <div style="background: #DA702C; color: #1C1B1A; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">amber</span><span style="font: 11px 'Geist Mono', monospace">5.2 : 1</span></div>
+        <div style="background: #66A0C8; color: #1C1B1A; padding: 14px; display: flex; flex-direction: column; gap: 30px"><span style="font: 12px 'Geist Mono', monospace">pulse</span><span style="font: 11px 'Geist Mono', monospace">6.2 : 1</span></div>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 18px">
+      <span class="k">Type · Geist 300 for magnitude, Mono for identity</span>
+      <div style="display: flex; align-items: baseline; gap: 28px; border-bottom: 1px solid #343331; padding-bottom: 18px">
+        <span style="font-size: 72px; font-weight: 300; line-height: 1; letter-spacing: -0.04em">41<span style="font-size: 32px; color: #878580">%</span></span>
+        <span style="font-size: 30px; font-weight: 300; letter-spacing: -0.02em">Usage pools</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 28px">
+        <span style="font-size: 15px">Body 14–15</span>
+        <span style="font: 500 13px 'Geist Mono', monospace">H-12·2</span>
+        <span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">stream › summary · door 2</span>
+        <span class="k">Label 10.5 · rare</span>
+      </div>
+    </section>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 72px">
+    <section style="display: flex; flex-direction: column; gap: 18px">
+      <span class="k">Status fills as it moves</span>
+      <div style="display: flex; align-items: center; justify-content: space-between">
+        <span title="idea" style="width: 13px; height: 13px; border-radius: 50%; box-sizing: border-box; border: 1.5px dotted #878580"></span>
+        <span title="considering" style="width: 13px; height: 13px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid #CECDC3"></span>
+        <span title="planned" style="width: 13px; height: 13px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid #CECDC3; background: conic-gradient(#CECDC3 0 25%, transparent 0)"></span>
+        <span class="live" title="building" style="width: 13px; height: 13px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid #66A0C8; background: conic-gradient(#66A0C8 0 50%, transparent 0)"></span>
+        <span title="built" style="width: 13px; height: 13px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid #CECDC3; background: conic-gradient(#CECDC3 0 75%, transparent 0)"></span>
+        <span title="shipped" style="width: 13px; height: 13px; border-radius: 50%; background: #6F6E69"></span>
+        <span title="parked" style="width: 13px; height: 13px; border-radius: 50%; box-sizing: border-box; border: 1.5px dashed #6F6E69"></span>
+      </div>
+      <div style="display: flex; justify-content: space-between; font: 10px 'Geist Mono', monospace; color: #878580"><span>idea</span><span>consid.</span><span>planned</span><span>build</span><span>built</span><span>ship</span><span>park</span></div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 18px">
+      <span class="k">Shape is role</span>
+      <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 14px 12px; align-items: center">
+        <span style="width: 9px; height: 9px; background: #DA702C; transform: rotate(45deg)"></span><span>Gate · owner decides</span>
+        <span style="width: 9px; height: 9px; border-radius: 50%; background: #66A0C8"></span><span>Agent · running</span>
+        <span style="width: 9px; height: 9px; border: 1.5px solid #CECDC3; box-sizing: border-box"></span><span>Stage · code</span>
+        <span style="font: 10px 'Geist Mono', monospace; letter-spacing: .08em; color: #9F9D96; border: 1px dashed #6F6E69; padding: 1px 4px">EXT</span><span>Untrusted, quoted</span>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 18px">
+      <span class="k">Frame and touch</span>
+      <div class="fr" style="height: 74px; display: flex; align-items: center; justify-content: center; gap: 8px">
+        <button type="button" style="min-height: 40px; padding: 0 18px; background: #CECDC3; color: #1C1B1A; border: 0; font-size: 14px; font-weight: 500">Approve</button>
+        <button type="button" style="min-height: 40px; padding: 0 16px; background: transparent; color: #CECDC3; border: 1px solid #403E3C; font-size: 14px">Other</button>
+        <button type="button" style="min-height: 40px; padding: 0 16px; background: transparent; color: #CECDC3; border: 1px solid #403E3C; font-size: 14px; outline: 1.5px solid #66A0C8; outline-offset: 2px">Focus</button>
+      </div>
+      <span style="font: 11px 'Geist Mono', monospace; color: #878580">corner ticks · 1px press · ticks light on hover · motion off when reduced</span>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

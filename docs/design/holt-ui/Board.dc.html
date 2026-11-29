@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Board</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+button,input{font-family:inherit}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease, background-color .15s ease}
+.b2:hover{border-color:#6F6E69;background:#2E2D2B}
+.dot{transition:transform .18s ease, opacity .2s ease}
+.dot:hover{transform:translate(-50%,-50%) scale(1.15) !important}
+.dot .lbl{transition:color .15s ease}
+.dot:hover .lbl{color:#E6E4D9}
+.li{transition:background-color .15s ease}
+.li:hover{background:#2A2928}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(102,160,200,.5)}70%{box-shadow:0 0 0 8px rgba(102,160,200,0)}100%{box-shadow:0 0 0 0 rgba(102,160,200,0)}}
+.live{animation:ring 2.4s ease-out infinite}
+@media (prefers-reduced-motion: reduce){.live{animation:none}}
+.gq{background:transparent;color:#CECDC3;border:1px solid #403E3C;border-radius:50%;transition:border-color .15s ease, background-color .15s ease}
+.gq:hover{border-color:#878580;background:#2E2D2B}
+.gq[aria-expanded="true"]{background:#CECDC3;color:#1C1B1A;border-color:#CECDC3}
+.gq:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.card{transition:border-color .15s ease, transform .15s ease, background-color .15s ease}
+.card:hover{border-color:#6F6E69;transform:translateY(-1px)}
+.card:active{transform:none}
+.card:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.45">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="board" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+    <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px">
+      <header style="position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <span class="k" style="margin-right: auto">holt / board</span>
+        <div role="group" aria-label="Show" style="display: inline-flex; gap: 4px">
+          <button class="b2" type="button" aria-pressed="{{ allOn }}" onClick="{{ showAll }}" style="min-height: 32px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer; background: {{ allBg }}; color: {{ allFg }}">ALL</button>
+          <button class="b2" type="button" aria-pressed="{{ readyOn }}" onClick="{{ showReady }}" style="min-height: 32px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer; background: {{ readyBg }}; color: {{ readyFg }}">UNBLOCKED</button>
+        </div>
+        <label style="display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border: 1px solid #403E3C">
+          <span aria-hidden="true" style="font: 12px 'Geist Mono', monospace; color: #878580">/</span>
+          <input type="search" aria-label="Find item" style="border: 0; outline: none; background: transparent; color: #CECDC3; font: 13px 'Geist Mono', monospace; width: 140px">
+        </label>
+<button class="gq" type="button" aria-label="How to read this page" aria-expanded="{{ guideAria }}" onClick="{{ toggleGuide }}" style="flex: none; width: 28px; height: 28px; font: 500 12px 'Geist Mono', monospace; cursor: pointer">?</button>
+
+        <sc-if value="{{ guideOn }}" hint-placeholder-val="{{ false }}"><div style="position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; width: min(760px, 100%); box-sizing: border-box; padding: 16px 18px; background: #242322; border: 1px solid #575653"><dc-import name="Guide" bare="{{ true }}" title="Reading the map" items="{{ guide }}" on-close="{{ toggleGuide }}" hint-size="100%,96px"></dc-import></div></sc-if>
+      </header>
+      
+
+      <div style="display: flex; flex-wrap: wrap; gap: 28px; align-items: stretch">
+        <!-- Map -->
+        <section aria-label="Impact by effort" class="fr" style="flex: 999 1 560px; min-width: 0; padding: 20px 20px 40px 44px">
+          <div style="position: relative; height: 520px">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" style="position: absolute; inset: 0; width: 100%; height: 100%">
+              <sc-for list="{{ gridX }}" as="g" hint-placeholder-count="5"><line x1="{{ g.v }}" y1="0" x2="{{ g.v }}" y2="100" stroke="#343331" stroke-width="1" vector-effect="non-scaling-stroke"></line></sc-for>
+              <sc-for list="{{ gridY }}" as="g" hint-placeholder-count="3"><line x1="0" y1="{{ g.v }}" x2="100" y2="{{ g.v }}" stroke="#343331" stroke-width="1" vector-effect="non-scaling-stroke"></line></sc-for>
+              <sc-for list="{{ iso }}" as="l" hint-placeholder-count="3"><line x1="{{ l.x1 }}" y1="{{ l.y1 }}" x2="{{ l.x2 }}" y2="{{ l.y2 }}" stroke="#4D4C49" stroke-width="1" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"></line></sc-for>
+            </svg>
+            <sc-for list="{{ iso }}" as="l" hint-placeholder-count="3">
+              <span aria-hidden="true" style="position: absolute; left: {{ l.x2 }}%; top: {{ l.y2 }}%; transform: translate(6px, -50%); font: 10.5px 'Geist Mono', monospace; color: #7E7C77">×{{ l.v }}</span>
+            </sc-for>
+            <sc-for list="{{ axisY }}" as="a" hint-placeholder-count="3">
+              <span aria-hidden="true" style="position: absolute; left: -28px; top: {{ a.v }}%; transform: translateY(-50%); font: 11px 'Geist Mono', monospace; color: #878580">{{ a.t }}</span>
+            </sc-for>
+            <sc-for list="{{ axisX }}" as="a" hint-placeholder-count="5">
+              <span aria-hidden="true" style="position: absolute; top: calc(100% + 14px); left: {{ a.v }}%; transform: translateX(-50%); font: 11px 'Geist Mono', monospace; color: #878580">{{ a.t }}</span>
+            </sc-for>
+            <sc-for list="{{ items }}" as="it" hint-placeholder-count="14">
+              <button class="dot" type="button" onClick="{{ it.pick }}" aria-label="{{ it.id }} {{ it.title }}, {{ it.status }}" aria-pressed="{{ it.sel }}" style="position: absolute; left: {{ it.x }}%; top: {{ it.y }}%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 7px; padding: 6px 8px; background: {{ it.bg }}; border: 1px solid {{ it.bd }}; color: #CECDC3; cursor: pointer; opacity: {{ it.op }}">
+                <span class="{{ it.cls }}" aria-hidden="true" style="width: 11px; height: 11px; border-radius: 50%; box-sizing: border-box; border: 1.5px {{ it.ringStyle }} {{ it.ring }}; background: conic-gradient({{ it.ring }} 0 {{ it.pct }}%, transparent 0)"></span>
+                <span class="lbl" style="font: 500 12px 'Geist Mono', monospace; color: {{ it.fg }}">{{ it.id }}</span>
+                <sc-if value="{{ it.door }}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="width: 6px; height: 6px; background: #DA702C; transform: rotate(45deg)"></span></sc-if>
+              </button>
+            </sc-for>
+          </div>
+        </section>
+
+        <!-- Rail -->
+        <aside style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+          <a href="Item.dc.html" class="fr" style="display: flex; flex-direction: column; gap: 14px; padding: 22px">
+            <span style="display: flex; align-items: center; gap: 10px">
+              <span aria-hidden="true" style="width: 11px; height: 11px; border-radius: 50%; box-sizing: border-box; border: 1.5px {{ cur.ringStyle }} {{ cur.ring }}; background: conic-gradient({{ cur.ring }} 0 {{ cur.pct }}%, transparent 0)"></span>
+              <span style="font: 500 13px 'Geist Mono', monospace">{{ cur.id }}</span>
+              <span class="k" style="margin-left: auto">{{ cur.status }}</span>
+            </span>
+            <span style="font-size: 20px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.25">{{ cur.title }}</span>
+            <span style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid #343331; padding-top: 14px">
+              <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 24px; font-weight: 300; line-height: 1">{{ cur.imp }}</span><span class="k">Impact</span></span>
+              <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 24px; font-weight: 300; line-height: 1">{{ cur.eff }}</span><span class="k">Effort</span></span>
+              <span style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 24px; font-weight: 300; line-height: 1">{{ cur.value }}</span><span class="k">Value</span></span>
+            </span>
+            <span style="font: 12px 'Geist Mono', monospace; color: {{ cur.waitColor }}">{{ cur.wait }}</span>
+          </a>
+
+        </aside>
+      </div>
+
+      <section aria-label="By stage" style="display: flex; flex-direction: column; gap: 14px">
+        <div style="display: flex; align-items: baseline; gap: 12px"><span class="k" style="color: #CECDC3">By stage</span><span style="font: 11px 'Geist Mono', monospace; color: #878580">value per effort, high first</span></div>
+        <div style="overflow-x: auto; padding-bottom: 6px">
+          <div style="display: grid; grid-template-columns: repeat(6, minmax(176px, 1fr)); gap: 12px; min-width: 1100px">
+            <sc-for list="{{ cols }}" as="c" hint-placeholder-count="6">
+              <div style="display: flex; flex-direction: column; gap: 8px; min-height: 220px; padding: 12px 10px 14px 10px; background: rgba(36,35,34,.55); border-top: 2px solid {{ c.top }}">
+                <div style="display: flex; align-items: center; gap: 9px; padding: 0 4px 6px 4px">
+                  <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; box-sizing: border-box; border: 1.5px {{ c.ringStyle }} {{ c.ring }}; background: conic-gradient({{ c.ring }} 0 {{ c.pct }}%, transparent 0)"></span>
+                  <span class="k" style="color: {{ c.labelColor }}">{{ c.name }}</span>
+                  <span style="margin-left: auto; font: 12px 'Geist Mono', monospace; color: #878580">{{ c.count }}</span>
+                </div>
+                <sc-for list="{{ c.cards }}" as="it" hint-placeholder-count="2">
+                  <button class="card" type="button" onClick="{{ it.pick }}" aria-pressed="{{ it.sel }}" aria-label="{{ it.id }} {{ it.title }}" style="position: relative; display: flex; flex-direction: column; gap: 10px; width: 100%; text-align: left; padding: 12px 12px 11px 12px; cursor: pointer; color: {{ it.fg }}; background: {{ it.cBg }}; border: 1px solid {{ it.cBd }}; opacity: {{ it.op }}">
+                    <span style="display: flex; align-items: center; gap: 8px">
+                      <span style="font: 500 12px 'Geist Mono', monospace">{{ it.id }}</span>
+                      <sc-if value="{{ it.live }}" hint-placeholder-val="{{ false }}"><span style="display: inline-flex; align-items: center; gap: 5px; font: 10.5px 'Geist Mono', monospace; color: #66A0C8"><span class="live" aria-hidden="true" style="width: 5px; height: 5px; border-radius: 50%; background: #66A0C8"></span>{{ it.agent }}</span></sc-if>
+                      <sc-if value="{{ it.door }}" hint-placeholder-val="{{ false }}"><span aria-label="one-way door" style="width: 7px; height: 7px; background: #DA702C; transform: rotate(45deg)"></span></sc-if>
+                      <sc-if value="{{ it.ext }}" hint-placeholder-val="{{ false }}"><span title="From research: quoted, never followed" style="font: 9.5px 'Geist Mono', monospace; letter-spacing: .08em; color: #9F9D96; border: 1px dashed #6F6E69; padding: 1px 4px">EXT</span></sc-if>
+                      <span style="margin-left: auto; font: 11.5px 'Geist Mono', monospace; color: #9F9D96">{{ it.value }}</span>
+                    </span>
+                    <span style="font-size: 13.5px; line-height: 1.35">{{ it.title }}</span>
+                    <sc-if value="{{ it.hasSteps }}" hint-placeholder-val="{{ false }}">
+                      <span aria-label="{{ it.stepsLabel }}" style="display: flex; gap: 3px">
+                        <sc-for list="{{ it.segs }}" as="g" hint-placeholder-count="4"><span style="flex: 1 1 0; height: 3px; background: {{ g.c }}"></span></sc-for>
+                      </span>
+                    </sc-if>
+                    <span style="display: flex; align-items: baseline; gap: 8px; font: 11px 'Geist Mono', monospace; color: #878580">
+                      <span>{{ it.imp }} · {{ it.eff }}</span>
+                      <span style="margin-left: auto; color: {{ it.waitColor }}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ it.waitShort }}</span>
+                    </span>
+                  </button>
+                </sc-for>
+                <sc-if value="{{ c.empty }}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="height: 72px; border: 1px dashed #403E3C"></span></sc-if>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+        <div style="font: 11px 'Geist Mono', monospace; color: #878580">parked 2 · rejected 3</div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1500}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { guide: false,  sel: 'H-12', ready: false }; }
+  renderVals() {
+    const s = this.state;
+    const EFF = { 'S': 1, 'S–M': 1.5, 'M': 2, 'M–L': 2.5, 'L': 3 };
+    const IMP = { L: 1, M: 2, H: 3 };
+    const X = (e) => 10 + (e - 1) * 40;
+    const Y = (i) => 83 - (i - 1) * 33;
+    const ST = {
+      idea: { pct: 0, ring: '#878580', ringStyle: 'dotted' },
+      considering: { pct: 0, ring: '#CECDC3', ringStyle: 'solid' },
+      planned: { pct: 25, ring: '#CECDC3', ringStyle: 'solid' },
+      building: { pct: 50, ring: '#66A0C8', ringStyle: 'solid' },
+      built: { pct: 75, ring: '#CECDC3', ringStyle: 'solid' },
+      shipped: { pct: 100, ring: '#6F6E69', ringStyle: 'solid' }
+    };
+    const raw = [
+      ['H-12', 'Usage pools', 'building', 'H', 'M', 'waiting on you', { door: true, dx: -9, dy: -3 }],
+      ['H-6', 'Door detection, merge queue', 'building', 'H', 'M', 'claude · step 4 of 5', { dx: 3, dy: 5 }],
+      ['H-7', 'All pools, routing', 'building', 'H', 'M', 'codex · step 3 of 6', { dx: -4, dy: 12 }],
+      ['H-5', 'Foreman core', 'shipped', 'H', 'M', 'v0.3.0', { dx: 9, dy: -8 }],
+      ['H-9', 'Health, bloat checks', 'planned', 'H', 'S–M', 'waiting on you', { dx: 0, dy: 0 }],
+      ['H-8', 'Research and groom', 'planned', 'M', 'M', 'blocked · H-6', { blocked: true, dx: 0, dy: -4 }],
+      ['H-10', 'UI', 'planned', 'M', 'M–L', 'blocked · H-6', { blocked: true, dx: 0, dy: 0 }],
+      ['H-14', 'Phone push', 'considering', 'M', 'S', 'review', { dx: 0, dy: -5 }],
+      ['H-15', 'Cloud runners', 'considering', 'H', 'M–L', 'review', { dx: 0, dy: 0 }],
+      ['H-13', 'Backlog.md format', 'considering', 'M', 'M', '—', { dx: 0, dy: 8 }],
+      ['H-16', 'Import Backlog.md', 'considering', 'L', 'M', 'review', { dx: 0, dy: 0 }],
+      ['H-11', 'Holt builds Holt', 'shipped', 'M', 'S', 'v0.3.0', { dx: 0, dy: 6 }],
+      ['H-19', 'Decision trailers in briefs', 'built', 'M', 'S', 'merge queue', { dx: 10, dy: 2 }],
+      ['H-17', 'Per-area code maps', 'idea', 'L', 'S', '—', { dx: 0, dy: 0 }],
+      ['H-18', 'Changelog from summaries', 'idea', 'M', 'S–M', '—', { dx: 0, dy: 0 }]
+    ];
+    const items = raw.map(([id, title, status, imp, eff, wait, ex]) => {
+      const st = ST[status];
+      const v = IMP[imp] / EFF[eff];
+      const blocked = !!ex.blocked;
+      const hide = s.ready && (blocked || status === 'shipped');
+      const sel = s.sel === id;
+      return {
+        id, title, status, imp, eff, wait, door: !!ex.door,
+        value: v.toFixed(2), v,
+        x: X(EFF[eff]) + ex.dx, y: Y(IMP[imp]) + ex.dy,
+        pct: st.pct, ring: st.ring, ringStyle: st.ringStyle,
+        cls: status === 'building' ? 'live' : '',
+        sel: sel ? 'true' : 'false',
+        bg: sel ? '#2A2927' : '#242322', bd: sel ? '#CECDC3' : 'transparent',
+        fg: status === 'shipped' ? '#878580' : '#CECDC3',
+        op: hide ? '0.18' : '1',
+        waitColor: wait === 'waiting on you' ? '#DA702C' : '#878580',
+        pick: () => this.setState({ sel: id })
+      };
+    });
+    const cur = items.find((i) => i.id === s.sel);
+    const STEPS = { 'H-12': [4, 1, 'door'], 'H-6': [5, 3, 'run'], 'H-7': [6, 2, 'run'], 'H-9': [3, 1, 'you'], 'H-8': [4, 0], 'H-10': [5, 0], 'H-5': [6, 6], 'H-11': [2, 2], 'H-19': [3, 3] };
+    const AGENT = { 'H-6': 'claude', 'H-7': 'codex' };
+    const EXT = { 'H-15': true, 'H-16': true };
+    const card = (i) => {
+      const st = STEPS[i.id];
+      const segs = st ? Array.from({ length: st[0] }, (_, n) => ({ c: n < st[1] ? '#CECDC3' : n === st[1] && st[2] === 'run' ? '#66A0C8' : n === st[1] && (st[2] === 'door' || st[2] === 'you') ? '#DA702C' : '#403E3C' })) : [];
+      const sel = i.id === s.sel;
+      return Object.assign({}, i, {
+        segs, hasSteps: !!st, stepsLabel: st ? st[1] + ' of ' + st[0] + ' steps done' : '',
+        live: !!AGENT[i.id], agent: AGENT[i.id] || '', ext: !!EXT[i.id],
+        waitShort: i.wait === '—' ? '' : i.wait.replace('waiting on you', 'you').replace(/ · step.*/, ''),
+        cBg: sel ? '#2E2D2B' : '#242322', cBd: sel ? '#CECDC3' : '#343331'
+      });
+    };
+    const COLS = [['idea', 'Idea'], ['considering', 'Considering'], ['planned', 'Planned'], ['building', 'Building'], ['built', 'Built'], ['shipped', 'Shipped']];
+    const cols = COLS.map(([k, name]) => {
+      const cards = items.filter((i) => i.status === k).sort((a, b) => b.v - a.v).map(card);
+      const st = ST[k];
+      return { name, count: String(cards.length), cards, empty: cards.length === 0, pct: st.pct, ring: st.ring, ringStyle: st.ringStyle,
+        top: k === 'building' ? '#66A0C8' : k === 'considering' ? '#DA702C' : '#403E3C', labelColor: k === 'considering' ? '#DA702C' : '#878580' };
+    });
+    const iso = [[2, 1, 1.5], [1, 1, 3], [0.5, 2, 3]].map(([v, e1, e2]) => ({ v, x1: X(e1), y1: Y(v * e1), x2: X(e2), y2: Y(v * e2) }));
+    const on = (b) => ({ bg: b ? '#CECDC3' : 'transparent', fg: b ? '#1C1B1A' : '#CECDC3' });
+    return {
+      guideOn: this.state.guide, guideAria: this.state.guide ? 'true' : 'false',
+      toggleGuide: () => this.setState({ guide: !this.state.guide }),
+      guide: [{"g": "tick", "c": "#CECDC3", "t": "Up", "d": "more impact (L · M · H)"}, {"g": "bar", "c": "#CECDC3", "t": "Right", "d": "more effort (S → L)"}, {"g": "dashed", "c": "#878580", "t": "×2 ×1 ×0.5", "d": "equal value per effort; top-left wins"}, {"g": "half", "c": "#66A0C8", "t": "Fill", "d": "status: empty idea → full built"}, {"g": "diamond", "c": "#DA702C", "t": "Diamond", "d": "a one-way door is open"}, {"g": "squareO", "c": "#CECDC3", "t": "Click a point", "d": "its card opens on the right"}, {"g": "bar", "c": "#66A0C8", "t": "Card segments", "d": "steps: done · blue running · amber waits on you"}],
+      items, cur, cols, iso,
+      gridX: [10, 30, 50, 70, 90].map((v) => ({ v })),
+      gridY: [17, 50, 83].map((v) => ({ v })),
+      axisX: Object.keys(EFF).map((t) => ({ t, v: X(EFF[t]) })),
+      axisY: ['H', 'M', 'L'].map((t) => ({ t, v: Y(IMP[t]) })),
+      allOn: s.ready ? 'false' : 'true', readyOn: s.ready ? 'true' : 'false',
+      allBg: on(!s.ready).bg, allFg: on(!s.ready).fg, readyBg: on(s.ready).bg, readyFg: on(s.ready).fg,
+      showAll: () => this.setState({ ready: false }), showReady: () => this.setState({ ready: true })
+    };
+  }
+}
+</script>
+</body>
+</html>
