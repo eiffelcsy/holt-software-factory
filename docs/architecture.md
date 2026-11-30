@@ -69,7 +69,7 @@ that changes shared state, and the leaves directly for read-only work (`check`, 
 Cargo.toml                 workspace
 crates/holt/               the binary and library (this file's paths)
 crates/adapters/           H-4: separate binaries holt-agent-claude, -codex, -gemini, holt-host-github, holt-notify-macos
-crates/holt/assets/        H-2/H-3: templates embedded with include_str! (config.yaml, skills, AGENTS.md)
+crates/holt/assets/        H-2/H-3: templates embedded with include_str! (config.yaml, skills, AGENTS.md); otty/ for its importer
 app/                       H-10: Tauri app (src-tauri + a Vite/TypeScript frontend, no UI framework)
 docs/                      spec companions; design in docs/design/
 .github/workflows/ci.yml   fmt, clippy -D warnings, test on macOS and Linux
