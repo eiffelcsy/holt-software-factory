@@ -479,7 +479,9 @@ project's menu for that project; a paused project shows as paused on every view.
 | the S/M/L scale, value-per-effort scoring, statuses | |
 | Claude memories (preferences and lessons) → `knowledge/` | |
 
-Otty adopts Holt after H-4, with an importer that splits DEVLOG, BRAINSTORM, CHANGELOG and RULES into records.
+Otty adopts Holt after H-4, with an importer that splits DEVLOG, BRAINSTORM, CHANGELOG and RULES into records
+(`holt import otty .` on a clean `main`, review the diff, `holt sync-agents`, install `holt` in Otty's CI). Holt
+keeps what it needs from Otty in `crates/holt/assets/otty/` and test fixtures, so nothing later reads Otty's repo.
 Its other docs get a header (§4.6): DESIGN and REQUIREMENTS are `reference`; AUTONOMY and EFFICIENCY are
 `research`, with the lines that steer moved to direction.md; UX_REVIEW, FIRST_RUN and LAUNCH_READINESS are
 `review`, emptied into items once by the owner or one plan run, then deleted.

@@ -1,0 +1,91 @@
+# Otty's Holt config, translated from its verify.config.mjs (D-48). Written by `holt import otty`.
+base: origin/main
+id_prefix: D
+
+checks:
+  default: standard
+  # The stop hook runs this: fast enough to run every time an agent says it's done.
+  quick:
+    - { name: lint, run: "holt check findings lint" }
+    # About 2 s. A refactor that leaves an export with no users otherwise passes here and fails only in CI.
+    - { name: dead code, run: "npm run knip --silent" }
+    - { name: typecheck, run: "npm run typecheck --silent" }
+    - { name: "unit tests (changed)", run: "npx vitest run --changed --passWithNoTests" }
+  # What CI's `ci` job runs. "Done" for anything that isn't visible in the app.
+  standard:
+    - { name: lint, run: "holt check findings lint" }
+    - { name: dead code, run: "npm run knip --silent" }
+    - { name: typecheck, run: "npm run typecheck --silent" }
+    - { name: "unit tests, with coverage floors", run: "npm run coverage --silent" }
+    - { name: build, run: "npm run build --silent" }
+    - { name: no smoke code in the release build, run: "node tools/smoke/check-release.mjs" }
+  # Before a PR that touches anything the app shows. Smoke runs the specs the change needs (tools/smoke/affected.mjs).
+  full:
+    - { extends: standard }
+    - { name: screenshots, run: "npm run screens --silent" }
+    - { name: "smoke, the specs this change needs (builds, then runs)", run: "npm run smoke --silent -- --changed" }
+
+# Floors, lines and branches, that only go up. Groups are folder prefixes; files are the safety modules, held on
+# their own so a drop there can't hide in a folder's average.
+coverage:
+  report: coverage/coverage-summary.json
+  groups: [src/main/, src/shared/, src/renderer/]
+  files:
+    - src/main/toolSafety.ts
+    - src/main/knownUrls.ts
+    - src/main/web.ts
+    - src/main/pageReader.ts
+    - src/main/memory/guard.ts
+    - src/main/act/risk.ts
+    - src/main/act/open.ts
+    - src/shared/secrets.ts
+    - src/shared/cap.ts
+    - src/shared/repeat.ts
+    - src/renderer/src/draw/sanitize.ts
+
+# Type-aware oxlint; the baseline (.factory/baselines/findings-lint.json) only shrinks.
+findings:
+  - { name: lint, run: "node_modules/.bin/oxlint --type-aware -f checkstyle", format: checkstyle }
+
+# A change takes the class of its riskiest file; guarded beats low, anything in neither is normal. Guarded gets the
+# security review and never auto-merges. tools/verify/** and verify.config.mjs became the .factory entries.
+risk:
+  guarded:
+    - src/main/toolSafety.ts
+    - src/main/act/**
+    - src/main/web.ts
+    - src/main/pageReader.ts
+    - src/main/knownUrls.ts
+    - src/shared/secrets.ts
+    - src/main/memory/guard.ts
+    - src/main/store/db.ts
+    - src/preload/**
+    - csp.config.ts
+    - src/main/prompts.ts
+    - src/main/hints.ts
+    - tools/smoke/app/**
+    - .factory/config.yaml
+    - .factory/baselines/**
+    - .claude/settings.json
+    - .claude/skills/**
+    - .agents/skills/**
+    - .github/workflows/**
+  low: [docs/**, "**/__tests__/**", tools/**, "**/*.md"]
+
+# What else a change needs, by the files it touches.
+routes:
+  - when: [src/main/prompts.ts, src/main/hints.ts, src/main/tools.ts, src/main/loop.ts, src/main/language.ts, src/main/providers/**, src/shared/slides.ts]
+    say: "A prompt, hint, tool or provider changed: run `npm run eval` (needs OTTY_EVAL_KEY) and compare with `npm run eval:compare` against tools/eval/baselines/."
+  - when: [src/**]
+    unless: ["**/__tests__/**"]
+    say: "App code changed: run the `full` level (the smoke harness) before the PR, and add a smoke spec or a ✋ step for anything new the app shows."
+  - when: [src/renderer/**/*.tsx, src/renderer/**/*.css]
+    say: "The UI changed: run `npm run screens` (every preview scene, light and dark) and read any diff image in tools/ui-preview/screens/results/. A wanted change is `npm run screens:update` after CI has run, in a PR of its own."
+  - when: [src/renderer/src/styles.css, src/renderer/src/components/Otter.tsx, src/renderer/src/bubble/**]
+    say: "Something that runs while idle may have changed: re-measure NFR-3 with OTTY_METRICS=1 (under 0.5% of a core)."
+  - when: [src/main/store/db.ts]
+    say: "The schema file changed: a released migration must never be edited, only a new one added."
+  - when: [src/**]
+    unless: ["**/__tests__/**"]
+    unless_changed: [docs/**, .factory/**, README.md]
+    say: "App code changed but no docs did: update the item, the smoke checklist (.factory/checks/smoke.md), README and REQUIREMENTS, or say in the report why none applies."
