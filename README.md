@@ -3,34 +3,40 @@
 A lean, agent-agnostic software factory: it researches, plans, schedules, builds and verifies software with any
 coding agent, spends your usage limits well, and reports decisions to you instead of code.
 
-Status: H-1 and H-2 built: check commands, typed records, project initialization, item lifecycle, ready-step
-ordering, generated views, record validation, and Otty/memory imports. The foreman and app are not built yet.
-Next: H-3, generated agent instructions and portable skills.
-
-Build and test with Rust (Cargo):
+A native macOS preview is ready for a local trial. It has live Bridge, Board, Item, Runs, Usage, Direction,
+Docs and Setup screens backed by the foreman's owner-only Unix socket.
 
 ```sh
-cargo build --release
+scripts/build-app.sh
+python3 scripts/start-trial.py
+```
+
+The launcher opens `dist/Holt.app` with an isolated, paused demo repo in `trial/demo` and state in `trial/state`.
+It makes no model calls. In Bridge, review and approve the direction, then Start project to run the prepared
+one-step task with your signed-in Codex CLI. See [the trial guide](docs/trial.md).
+
+Implemented: H-1/H-2 checks and records, H-3 generated agent instructions and skills, work-log enforcement,
+external adapter protocol, and a local foreman build/verify/merge workflow with owner approvals and release tags.
+H-4/H-5/H-6/H-10 have a usable preview slice, not full milestone acceptance. Cross-agent acceptance, automatic
+research/planning, advanced pacing, health actions, host PRs, device runners and signed distribution remain open.
+
+Core build and validation:
+
+```sh
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --workspace
+node --experimental-vm-modules --test app/tests/main.test.mjs
+cargo build --release --workspace
 ```
 
-The binary is `target/release/holt`. In a project Git repository:
+The daemon tests create real Unix sockets; run them outside a sandbox that blocks local sockets. Native client
+checks use `cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings`. Its separate
+workspace keeps desktop dependencies out of the portable core's CI.
 
-```sh
-holt init
-holt new "An idea"
-holt move H-1 considering
-holt ready --json
-holt views --check
-holt check quick
-```
-
-IDs use the project's configured prefix, defaulting to the first letter of its folder name; `new` allocates on
-`main` only. Init preserves existing config and instructions. Review commands marked `# guessed` before running
-checks: they execute the project's tools. Records live in `.factory/`; editing them directly requires `holt views`
-to refresh the generated roadmap, brainstorm and changelog. Machine registration and approval gates land later.
+The CLI is `target/release/holt`; run `holt --help`. Standalone unregistered projects can use init/new/move;
+registered projects route new/move through the foreman. Plans are git records in `.factory/`; generated views
+refresh with `holt views`. Machine state defaults to `~/.holt`, overridable with `HOLT_HOME` for an isolated trial.
 
 Read [SPEC.md](SPEC.md), [docs/architecture.md](docs/architecture.md) and
 [docs/implementation.md](docs/implementation.md) for the remaining milestones.

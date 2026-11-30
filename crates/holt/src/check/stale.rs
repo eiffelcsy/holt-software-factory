@@ -46,7 +46,26 @@ pub fn run(repo: &Path, config: &ProjectConfig) -> Result<()> {
         repo,
         &["ls-files", "--cached", "--others", "--exclude-standard"],
     )?;
-    let files: Vec<_> = files.lines().filter(|p| repo.join(p).is_file()).collect();
+    let mut files: Vec<String> = files
+        .lines()
+        .filter(|p| repo.join(p).is_file() || repo.join(p).is_symlink())
+        .map(String::from)
+        .collect();
+    // Generated skill links point inside the repo. Check their governed paths against the same files.
+    let canonical_repo = repo.canonicalize()?;
+    let listed = files.clone();
+    for name in &listed {
+        let path = repo.join(name);
+        if path.is_symlink() {
+            if let Ok(target) = path.canonicalize() {
+                if target.is_dir() && target.starts_with(&canonical_repo) {
+                    for file in records::markdown_files(&target)? {
+                        files.push(format!("{name}/{}", file.strip_prefix(&target)?.display()));
+                    }
+                }
+            }
+        }
+    }
     let matches = |pattern: &str| -> Result<()> {
         let g = super::glob_set(&[pattern.to_string()])?;
         ensure!(
@@ -139,7 +158,11 @@ pub fn run(repo: &Path, config: &ProjectConfig) -> Result<()> {
             );
         }
     }
-    crate::views::run(repo, true)
+    crate::views::run(repo, true)?;
+    if repo.join(".agents/skills/build-step/SKILL.md").exists() {
+        crate::sync_agents::run(repo, true)?;
+    }
+    Ok(())
 }
 /// Detect effort/time estimates without adding a regex dependency. Ordinary schedule durations are allowed.
 pub fn no_time_estimate(text: &str) -> Result<()> {

@@ -250,6 +250,20 @@ fn import_splits_ottys_docs_into_records() {
     std::fs::create_dir_all(p.join("src/renderer")).unwrap();
     std::fs::write(p.join("src/renderer/index.ts"), "// fixture\n").unwrap();
     holt::check::stale::run(p, &config).unwrap();
+    // Replace only the synthetic link-placeholder directory with the generated link.
+    std::fs::remove_dir_all(p.join(".claude/skills")).unwrap();
+    std::fs::write(p.join(".claude/settings.json"), "{}\n").unwrap();
+    holt::sync_agents::run(p, false).unwrap();
+    holt::check::stale::run(p, &config).unwrap();
+    let scoped = holt::records::markdown_files(&p.join("src"))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.file_name().is_some_and(|n| n == "AGENTS.md"))
+        .unwrap();
+    let saved = std::fs::read_to_string(&scoped).unwrap();
+    std::fs::write(&scoped, format!("{saved}drift\n")).unwrap();
+    assert!(holt::check::stale::run(p, &config).is_err());
+    holt::sync_agents::run(p, false).unwrap();
     let roadmap = read(p, ".factory/views/roadmap.md");
     assert!(roadmap.contains("D-87") && roadmap.contains("Long work stays in its chat"));
     assert!(read(p, ".factory/views/brainstorm.md").contains("Tiny first step"));

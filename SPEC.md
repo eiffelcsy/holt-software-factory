@@ -510,6 +510,16 @@ How to build each item, in build order: [docs/implementation.md](docs/implementa
 H-2 built (2026-11-30): typed records, preserving field edits, project initialization, views, ready ordering and
 record/path/drift checks. H-1 config-only projects remain supported. Next: H-3.
 
+H-3 built: generated scoped instructions, root reference include, hooks and portable skills, with drift checks.
+Implementation in progress: H-4 work-log enforcement and
+external agent adapters; then H-5/H-6 local foreman and owner gates toward an interactive trial.
+
+Local trial slice: deliver the H-5/H-6 local build/verify/merge and owner gates with an early H-10 native client
+before advanced scheduling. The preview supports owner-written one-step plans; it does not claim H-4 real
+cross-agent acceptance, H-7/H-8/H-9/H-11/H-12/H-13 completion. Native assets are plain modules embedded by
+Tauri (no frontend bundler is needed yet). Remote pushes, signing and updates remain disabled for the trial.
+When an agent sandbox protects git metadata, the foreman records the verified worker output as its step commit.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

@@ -295,3 +295,106 @@ fn ready_order_uses_value_then_depth_then_committed_age() {
         ["H-8", "H-2", "H-3", "H-1"]
     );
 }
+
+#[test]
+fn generated_instructions_are_scoped_checked_and_preserve_owner_settings() {
+    let d = repo();
+    let p = d.path();
+    ok(p, &["init"]);
+    write(p, "src/area/a.rs", "// test\n");
+    write(
+        p,
+        ".factory/rules/r.md",
+        "---\nslug: r\npaths: [src/area/**]\nenforced_by: [test]\n---\nUse the area helper.\n",
+    );
+    write(
+        p,
+        "docs/reference.md",
+        "---\nkind: reference\npaths: [src/area/**]\n---\nDetails.\n",
+    );
+    write(
+        p,
+        ".claude/settings.json",
+        r#"{"permissions":{"allow":["Bash(cargo test)"]},"hooks":{"PostToolUse":[]}}"#,
+    );
+    ok(p, &["sync-agents"]);
+    ok(p, &["sync-agents", "--check"]);
+    ok(p, &["check", "quick"]);
+    let generated = std::fs::read_to_string(p.join("src/area/AGENTS.md")).unwrap();
+    assert!(generated.contains("Use the area helper") && generated.contains("docs/reference.md"));
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(p.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings["permissions"]["allow"][0], "Bash(cargo test)");
+    assert!(settings["hooks"]["PostToolUse"].is_array());
+    write(p, "src/area/AGENTS.md", &(generated.clone() + "drift\n"));
+    assert!(!cli(p, &["check", "quick"]).status.success());
+    ok(p, &["sync-agents"]);
+    std::fs::remove_file(p.join(".factory/rules/r.md")).unwrap();
+    std::fs::remove_file(p.join("docs/reference.md")).unwrap();
+    ok(p, &["sync-agents"]);
+    assert!(!p.join("src/area/AGENTS.md").exists());
+    write(
+        p,
+        ".factory/rules/r.md",
+        "---\nslug: r\npaths: [src/area/**]\nenforced_by: [test]\n---\nUse helper.\n",
+    );
+    write(p, "src/area/AGENTS.md", "Handwritten\n");
+    assert!(!cli(p, &["sync-agents"]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(p.join("src/area/AGENTS.md")).unwrap(),
+        "Handwritten\n"
+    );
+}
+
+#[test]
+fn root_scoped_references_preserve_canonical_instructions() {
+    let d = repo();
+    let p = d.path();
+    ok(p, &["init"]);
+    write(p, "AGENTS.md", "# Owner instructions\nKeep this.\n");
+    write(
+        p,
+        "docs/root.md",
+        "---\nkind: reference\npaths: ['**']\n---\nRoot reference.\n",
+    );
+    ok(p, &["sync-agents"]);
+    ok(p, &["sync-agents", "--check"]);
+    let root = std::fs::read_to_string(p.join("AGENTS.md")).unwrap();
+    assert!(root.starts_with("# Owner instructions\nKeep this.\n"));
+    assert!(root.contains(".factory/root-instructions.md"));
+}
+
+#[test]
+fn step_branches_need_fresh_complete_work_logs_even_when_clean() {
+    let d = repo();
+    let p = d.path();
+    ok(p, &["init"]);
+    git(p, &["add", "."]);
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    );
+    git(p, &["switch", "-c", "h-1/1-example"]);
+    assert_eq!(cli(p, &["check", "quick"]).status.code(), Some(2));
+    assert_eq!(cli(p, &["check", "--stop"]).status.code(), Some(2));
+    let path = ".factory/work/h-1-1-example.md";
+    write(p,path,"---\nitem: H-1\nstep: 1\nagent: test\nupdated: 2000-01-01T00:00Z\n---\nDone: initial\nNext: test\nOpen: none\n");
+    assert_eq!(cli(p, &["check", "quick"]).status.code(), Some(2));
+    let text = std::fs::read_to_string(p.join(path))
+        .unwrap()
+        .replace("2000-01-01", "2099-01-01");
+    write(p, path, &text);
+    ok(p, &["check", "quick"]);
+    ok(p, &["log", "h-1/1-example"]);
+    write(p, path, &text.replace("Open: none\n", ""));
+    assert_eq!(cli(p, &["check", "quick"]).status.code(), Some(2));
+}

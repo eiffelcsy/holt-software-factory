@@ -1,1 +1,626 @@
-//! The foreman's local API: JSON lines on a Unix socket only the owner can open (SPEC §12). H-5.
+//! Owner-only JSON-lines Unix socket. CLI, MCP and native app share this API.
+use crate::{
+    config::{self, MachineConfig},
+    foreman::{self, Foreman},
+    git,
+    records::{
+        self, frontmatter,
+        item::{Kind, Status},
+    },
+    state::now,
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{OpenOptionsExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+pub struct Bound {
+    listener: UnixListener,
+    _lock: File,
+}
+pub fn bind(home: &Path) -> Result<Bound> {
+    std::fs::create_dir_all(home)?;
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(home.join("foreman.lock"))?;
+    ensure!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        "foreman already running"
+    );
+    let socket = home.join("holt.sock");
+    if socket.exists() {
+        std::fs::remove_file(&socket)?;
+    }
+    let listener = UnixListener::bind(&socket)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(Bound {
+        listener,
+        _lock: lock,
+    })
+}
+fn peer_is_owner(stream: &UnixStream) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let mut uid = 0;
+        let mut gid = 0;
+        unsafe {
+            libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut _ as *mut libc::c_void,
+                &mut len,
+            ) == 0
+                && cred.uid == libc::geteuid()
+        }
+    }
+}
+pub fn serve(bound: Bound, core: Arc<Foreman>) -> Result<()> {
+    for stream in bound.listener.incoming() {
+        let stream = stream?;
+        if !peer_is_owner(&stream) {
+            continue;
+        }
+        let core = core.clone();
+        std::thread::spawn(move || {
+            let _ = connection(stream, core);
+        });
+    }
+    Ok(())
+}
+fn connection(mut stream: UnixStream, core: Arc<Foreman>) -> Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream.try_clone()?);
+    // Requests are bounded so a broken client cannot exhaust the daemon.
+    use std::io::Read;
+    reader.by_ref().take(2 * 1024 * 1024).read_line(&mut line)?;
+    ensure!(line.ends_with('\n'), "request too large or incomplete");
+    let req: Value = serde_json::from_str(&line)?;
+    let id = req["id"].clone();
+    if req["method"] == "subscribe" {
+        let mut cursor = req["params"]["after"].as_i64().unwrap_or(0);
+        loop {
+            let events = events(&core, cursor)?;
+            for event in events.as_array().into_iter().flatten() {
+                cursor = event["id"].as_i64().unwrap_or(cursor);
+                writeln!(stream, "{}", json!({"event":event}))?;
+                stream.flush()?;
+            }
+            let lock = core
+                .wake
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("wake lock"))?;
+            let _ = core
+                .wake
+                .1
+                .wait_timeout(lock, std::time::Duration::from_secs(30));
+            writeln!(stream, "{}", json!({"heartbeat":true}))?;
+            stream.flush()?;
+        }
+    }
+    let result = dispatch(
+        &core,
+        req["method"].as_str().context("method required")?,
+        &req["params"],
+    );
+    let response = match result {
+        Ok(result) => json!({"id":id,"ok":true,"result":result}),
+        Err(e) => json!({"id":id,"ok":false,"error":format!("{e:#}")}),
+    };
+    writeln!(stream, "{response}")?;
+    Ok(())
+}
+pub fn call(method: &str, params: Value) -> Result<Value> {
+    call_at(&config::home()?, method, params)
+}
+pub fn call_at(home: &Path, method: &str, params: Value) -> Result<Value> {
+    let mut stream = UnixStream::connect(home.join("holt.sock"))
+        .context("start the foreman: holt foreman install")?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
+    writeln!(
+        stream,
+        "{}",
+        json!({"id":1,"method":method,"params":params})
+    )?;
+    let mut text = String::new();
+    BufReader::new(stream).read_line(&mut text)?;
+    let response: Value = serde_json::from_str(&text)?;
+    ensure!(
+        response["ok"] == true,
+        "{}",
+        response["error"].as_str().unwrap_or("API error")
+    );
+    Ok(response["result"].clone())
+}
+fn required<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key].as_str().with_context(|| format!("{key} required"))
+}
+fn events(core: &Foreman, after: i64) -> Result<Value> {
+    let store = core.store()?;
+    let mut q = store
+        .db
+        .prepare("SELECT id,at,project,kind,detail FROM event WHERE id>?1 ORDER BY id LIMIT 200")?;
+    let rows=q.query_map([after],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"project":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"detail":r.get::<_,Option<String>>(4)?})))?;
+    Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+}
+fn project(core: &Foreman, p: &Value) -> Result<(String, PathBuf)> {
+    let name = required(p, "project")?.to_string();
+    let path = core.store()?.project_path(&name)?;
+    Ok((name, path))
+}
+fn clean_main(repo: &Path) -> Result<()> {
+    ensure!(
+        git::git(repo, &["branch", "--show-current"])?.trim() == "main",
+        "project must be on main"
+    );
+    ensure!(
+        git::git(repo, &["status", "--porcelain"])?
+            .trim()
+            .is_empty(),
+        "commit or stash owner changes first"
+    );
+    Ok(())
+}
+pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
+    match method {
+        "status" => {
+            let store = core.store()?;
+            Ok(
+                json!({"running":true,"home":core.home,"projects":store.projects()?,"runs":store.runs(true)?}),
+            )
+        }
+        "projects" => core.store()?.projects(),
+        "runs" => Ok(serde_json::to_value(
+            core.store()?.runs(p["active"].as_bool().unwrap_or(false))?,
+        )?),
+        "events" => events(core, p["after"].as_i64().unwrap_or(0)),
+        "digest" => Ok(json!(foreman::report::digest(core)?)),
+        "machine_config" => Ok(serde_json::to_value(MachineConfig::load(&core.home)?)?),
+        "write_machine_config" => {
+            let config: MachineConfig = serde_json::from_value(p.clone())?;
+            config.save(&core.home)?;
+            MachineConfig::load(&core.home)?;
+            core.notify();
+            Ok(json!(true))
+        }
+        "agents_status" => {
+            let config = MachineConfig::load(&core.home)?;
+            let mut out = serde_json::Map::new();
+            for (name, agent) in config.agents {
+                out.insert(
+                    name,
+                    crate::adapter::call::<_, Value>(&agent.adapter, "status", &json!({}))
+                        .unwrap_or_else(|e| json!({"installed":false,"error":e.to_string()})),
+                );
+            }
+            Ok(Value::Object(out))
+        }
+        "add_project" => {
+            let path = git::root(Path::new(required(p, "path")?))?.canonicalize()?;
+            let name = p["name"]
+                .as_str()
+                .unwrap_or(
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .context("project name")?,
+                )
+                .to_string();
+            ensure!(
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+                "project name must use letters, numbers, - or _"
+            );
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            clean_main(&path)?;
+            records::init::run(&path)?;
+            foreman::run::commit(
+                &path,
+                "Initialize Holt project",
+                &[
+                    ".factory",
+                    ".agents",
+                    ".claude",
+                    "AGENTS.md",
+                    "CLAUDE.md",
+                    "GEMINI.md",
+                ],
+            )?;
+            core.store()?.db.execute("INSERT INTO project(name,path) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET path=excluded.path",params![name,path.to_str()])?;
+            core.store()?.ask(
+                &name,
+                "direction",
+                None,
+                None,
+                &json!({"draft":std::fs::read_to_string(path.join(".factory/direction.md"))?}),
+            )?;
+            let mut machine = MachineConfig::load(&core.home)?;
+            machine.projects.insert(
+                name.clone(),
+                config::Project {
+                    path: path.clone(),
+                    share: 1.,
+                },
+            );
+            machine.save(&core.home)?;
+            core.store()?
+                .event(Some(&name), "project", "project registered, paused")?;
+            core.notify();
+            Ok(json!({"name":name,"path":path,"paused":true}))
+        }
+        "items" => {
+            let (_, path) = project(core, p)?;
+            Ok(json!(records::item::load(&path)?
+                .into_iter()
+                .map(|(_, i)| i)
+                .collect::<Vec<_>>()))
+        }
+        "item" => {
+            let (_, path) = project(core, p)?;
+            let id = required(p, "id")?;
+            let (file, item) = records::item::load(&path)?
+                .into_iter()
+                .find(|(_, i)| i.id == id)
+                .context("unknown item")?;
+            Ok(json!({"record":item,"text":std::fs::read_to_string(file)?}))
+        }
+        "ready" => {
+            let (_, path) = project(core, p)?;
+            Ok(serde_json::to_value(records::ready::list(&path)?)?)
+        }
+        "report" => {
+            let (_, path) = project(core, p)?;
+            Ok(json!(foreman::report::item(&path, required(p, "id")?)?))
+        }
+        "direction" => {
+            let (_, path) = project(core, p)?;
+            Ok(json!(std::fs::read_to_string(
+                path.join(".factory/direction.md")
+            )?))
+        }
+        "docs" => {
+            let (_, path) = project(core, p)?;
+            let mut docs = Vec::new();
+            for doc in records::markdown_files(&path.join("docs"))? {
+                docs.push(
+                    json!({"path":doc.strip_prefix(&path)?,"text":std::fs::read_to_string(&doc)?}),
+                );
+            }
+            Ok(json!(docs))
+        }
+        "new_item" | "move_item" | "write_direction" | "write_doc" | "write_item" => {
+            let (name, path) = project(core, p)?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            clean_main(&path)?;
+            match method {
+                "new_item" => {
+                    let kind: Kind =
+                        serde_json::from_value(p.get("kind").cloned().unwrap_or(json!("idea")))?;
+                    records::item::new(
+                        &path,
+                        required(p, "title")?.into(),
+                        kind,
+                        p["source"].as_str().unwrap_or("owner").into(),
+                    )?;
+                    if let Some(body) = p["body"].as_str() {
+                        let rows = records::item::load(&path)?;
+                        if let Some((file, _)) = rows
+                            .iter()
+                            .filter(|(_, i)| i.title == p["title"].as_str().unwrap_or(""))
+                            .max_by_key(|(_, i)| {
+                                i.id.rsplit('-')
+                                    .next()
+                                    .and_then(|n| n.parse::<u32>().ok())
+                                    .unwrap_or(0)
+                            })
+                        {
+                            let mut text = std::fs::read_to_string(file)?;
+                            text.push_str(body);
+                            text.push('\n');
+                            records::write_atomic(file, &text)?;
+                        }
+                    }
+                }
+                "move_item" => records::item::move_item(
+                    &path,
+                    required(p, "id")?,
+                    serde_json::from_value(p["status"].clone())?,
+                    p["reason"].as_str().map(String::from),
+                )?,
+                "write_direction" => {
+                    let text = required(p, "text")?;
+                    records::direction::Direction::parse(text)?;
+                    records::write_atomic(&path.join(".factory/direction.md"), text)?;
+                    core.store()?.db.execute(
+                        "UPDATE project SET approved_direction=NULL,paused=1 WHERE name=?1",
+                        [&name],
+                    )?;
+                    core.store()?
+                        .ask(&name, "direction", None, None, &json!({"draft":text}))?;
+                }
+                "write_doc" => {
+                    let relative = Path::new(required(p, "path")?);
+                    ensure!(
+                        relative.starts_with("docs")
+                            && relative.extension().is_some_and(|e| e == "md"),
+                        "doc path must be docs/*.md"
+                    );
+                    ensure!(
+                        !relative
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                        "path escapes repo"
+                    );
+                    let mut ancestor = path.join(relative);
+                    while !ancestor.exists() {
+                        ancestor = ancestor.parent().context("invalid doc path")?.to_path_buf();
+                    }
+                    ensure!(
+                        ancestor.canonicalize()?.starts_with(path.canonicalize()?),
+                        "doc symlink escapes project"
+                    );
+                    let text = required(p, "text")?;
+                    let header: records::doc::DocHeader = frontmatter::parse(text)?;
+                    header.validate()?;
+                    records::write_atomic(&path.join(relative), text)?;
+                    crate::sync_agents::run(&path, false)?;
+                }
+                "write_item" => {
+                    let id = required(p, "id")?;
+                    let text = required(p, "text")?;
+                    let item = records::item::Item::parse(text)?;
+                    ensure!(item.id == id, "item ID cannot change");
+                    ensure!(
+                        item.source == "owner",
+                        "only owner records can be directly edited"
+                    );
+                    let target = records::item::load(&path)?
+                        .into_iter()
+                        .find(|(_, i)| i.id == id)
+                        .context("unknown item")?
+                        .0;
+                    records::write_atomic(&target, text)?;
+                    crate::views::run(&path, false)?;
+                }
+                _ => unreachable!(),
+            }
+            foreman::run::commit(
+                &path,
+                &format!("Owner: {method}"),
+                &[
+                    ".factory",
+                    "docs",
+                    "AGENTS.md",
+                    "CLAUDE.md",
+                    "GEMINI.md",
+                    ".agents",
+                    ".claude",
+                ],
+            )?;
+            core.store()?.event(Some(&name), method, "owner edit")?;
+            core.notify();
+            Ok(json!(true))
+        }
+        "pause" | "resume" => {
+            let projects = core.store()?.projects()?;
+            for value in projects.as_array().into_iter().flatten() {
+                let name = value["name"].as_str().context("project name")?;
+                if p["project"].as_str().is_some_and(|s| s != name) {
+                    continue;
+                }
+                if method == "resume" {
+                    let path = core.store()?.project_path(name)?;
+                    let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
+                    let approved: Option<String> = core.store()?.db.query_row(
+                        "SELECT approved_direction FROM project WHERE name=?1",
+                        [name],
+                        |r| r.get(0),
+                    )?;
+                    ensure!(
+                        approved.as_deref() == Some(&text),
+                        "approve direction before starting {name}"
+                    );
+                    foreman::run::check(&path, "standard")?;
+                }
+                let until = p["until"].as_str();
+                if let Some(t) = until {
+                    let _: jiff::Timestamp = t.parse()?;
+                }
+                core.store()?.db.execute(
+                    "UPDATE project SET paused=?2,paused_until=?3 WHERE name=?1",
+                    params![name, method == "pause", until],
+                )?;
+                if method == "resume" {
+                    let interrupted: Vec<_> = core
+                        .store()?
+                        .runs(true)?
+                        .into_iter()
+                        .filter(|r| r.project == name && r.status == "interrupted")
+                        .map(|r| r.id)
+                        .collect();
+                    for id in interrupted {
+                        core.change(id, "queued", "owner resumed")?;
+                    }
+                }
+                core.store()?.event(Some(name), method, "")?;
+            }
+            core.notify();
+            Ok(json!(true))
+        }
+        "stop_run" => {
+            let id = p["id"].as_i64().context("run id")?;
+            let run = core
+                .store()?
+                .runs(true)?
+                .into_iter()
+                .find(|r| r.id == id)
+                .context("active run missing")?;
+            core.store()?
+                .db
+                .execute("UPDATE project SET paused=1 WHERE name=?1", [&run.project])?;
+            if let Some(pid) = run.pid {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                }
+            }
+            core.change(id, "interrupted", "owner stopped run and paused project")?;
+            Ok(json!(true))
+        }
+        "needs_you" => {
+            let store = core.store()?;
+            let mut q=store.db.prepare("SELECT id,project,kind,item,step,payload,created FROM needs_you WHERE answered_at IS NULL ORDER BY id")?;
+            let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"project":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"item":r.get::<_,Option<String>>(3)?,"step":r.get::<_,Option<u32>>(4)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(5)?).unwrap_or(Value::Null),"created":r.get::<_,String>(6)?})))?;
+            Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+        }
+        "answer" => answer(core, p),
+        "usage" => {
+            let store = core.store()?;
+            let mut q = store.db.prepare(
+                "SELECT account,sum(units),sum(input),sum(output) FROM usage GROUP BY account",
+            )?;
+            let rows=q.query_map([],|r|Ok(json!({"account":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"input":r.get::<_,i64>(2)?,"output":r.get::<_,i64>(3)?})))?;
+            Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+        }
+        _ => anyhow::bail!("unknown method {method}"),
+    }
+}
+fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
+    let id = p["id"].as_i64().context("answer id")?;
+    let answer = required(p, "answer")?;
+    let (name,kind,item,step,payload):(String,String,Option<String>,Option<u32>,String)=core.store()?.db.query_row("SELECT project,kind,item,step,payload FROM needs_you WHERE id=?1 AND answered_at IS NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let payload: Value = serde_json::from_str(&payload)?;
+    let path = core.store()?.project_path(&name)?;
+    match kind.as_str() {
+        "direction" => {
+            ensure!(
+                answer == "approve",
+                "edit direction and approve, or leave it pending"
+            );
+            let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
+            ensure!(
+                text == payload["draft"].as_str().unwrap_or(""),
+                "direction changed; review current draft"
+            );
+            core.store()?.db.execute(
+                "UPDATE project SET approved_direction=?2 WHERE name=?1",
+                params![name, text],
+            )?;
+        }
+        "irreversible" | "review" => {
+            ensure!(answer == "approve", "only approve resumes this change");
+        }
+        "failed" => {
+            ensure!(
+                matches!(answer, "retry" | "park" | "take"),
+                "choose retry, park or take"
+            );
+        }
+        "release" => {
+            ensure!(
+                matches!(answer, "approve" | "hold"),
+                "choose approve or hold"
+            );
+            if answer == "hold" {
+                return Ok(json!(true));
+            }
+            let version = p["version"]
+                .as_str()
+                .context("release version required, e.g. v0.1.0")?;
+            ensure!(
+                version.starts_with('v')
+                    && version[1..].split('.').count() == 3
+                    && version[1..].split('.').all(|n| n.parse::<u32>().is_ok()),
+                "version must be vX.Y.Z"
+            );
+            ensure!(
+                git::git(&path, &["tag", "--list", version])?
+                    .trim()
+                    .is_empty(),
+                "tag already exists"
+            );
+            let id = item.as_deref().context("release item")?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            clean_main(&path)?;
+            records::item::move_item(&path, id, Status::Shipped, None)?;
+            foreman::run::commit(&path, &format!("Release {id}"), &[".factory"])?;
+            git::git(&path, &["tag", version])?;
+        }
+        _ => anyhow::bail!("unsupported answer kind {kind}"),
+    }
+    let saved = if kind == "irreversible" && payload["findings"].is_array() {
+        json!({"approved":payload["findings"].as_array().unwrap().iter().filter_map(|f|f["fingerprint"].as_str()).collect::<Vec<_>>()} ).to_string()
+    } else {
+        answer.to_string()
+    };
+    core.store()?.db.execute(
+        "UPDATE needs_you SET answer=?2,answered_at=?3 WHERE id=?1",
+        params![id, saved, now()],
+    )?;
+    if let Some(run_id) = payload["run"].as_i64() {
+        let status: String =
+            core.store()?
+                .db
+                .query_row("SELECT status FROM run WHERE id=?1", [run_id], |r| r.get(0))?;
+        if status == "waiting_owner" {
+            core.change(run_id, "passed", "owner approved")?;
+            let core = core.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = foreman::merge::merge(&core, run_id) {
+                    let _ = foreman::run::fail(&core, run_id, &e.to_string(), 3);
+                }
+                core.notify();
+            });
+        } else if kind == "failed" && answer == "retry" {
+            core.change(run_id, "cancelled", "retry requested")?;
+            core.store()?.enqueue(
+                &name,
+                item.as_deref().context("item")?,
+                step.context("step")?,
+            )?;
+        }
+    }
+    core.store()?.event(Some(&name), "answer", answer)?;
+    core.notify();
+    Ok(json!(true))
+}
+
+/// Offline record editing remains available for unregistered repositories only.
+pub fn managed_project(repo: &Path) -> Result<Option<String>> {
+    let machine = MachineConfig::load(&config::home()?)?;
+    let canonical = repo.canonicalize()?;
+    Ok(machine
+        .projects
+        .into_iter()
+        .find(|(_, p)| p.path.canonicalize().ok().as_ref() == Some(&canonical))
+        .map(|(name, _)| name))
+}

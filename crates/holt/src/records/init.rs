@@ -125,6 +125,7 @@ pub fn run(repo: &Path) -> Result<()> {
         }
     }
     crate::views::run(repo, false)?;
+    crate::sync_agents::run(repo, false)?;
     println!("Initialized {}", repo.display());
     Ok(())
 }

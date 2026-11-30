@@ -17,6 +17,8 @@ pub struct ProjectConfig {
     /// Item id prefix (H-2); default: the repo name's first letter.
     pub id_prefix: Option<String>,
     #[serde(default)]
+    pub route: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     pub irreversible: Irreversible,
     /// Check levels by name, plus `default: <level>`.
     #[serde(default)]
@@ -201,4 +203,129 @@ pub struct Irreversible {
     pub paths: Vec<String>,
     #[serde(default)]
     pub manifests: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct MachineConfig {
+    pub agents: BTreeMap<String, Agent>,
+    pub accounts: BTreeMap<String, Account>,
+    pub projects: BTreeMap<String, Project>,
+    pub limits: Limits,
+}
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    pub adapter: String,
+    #[serde(default)]
+    pub accounts: Vec<String>,
+}
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Account {
+    pub windows: Vec<String>,
+    pub reserve: f64,
+    pub owner_hours: Option<String>,
+    pub monthly_cap_usd: Option<f64>,
+    pub guess: BTreeMap<String, f64>,
+}
+impl Default for Account {
+    fn default() -> Self {
+        Self {
+            windows: vec!["5h".into(), "7d".into()],
+            reserve: 0.3,
+            owner_hours: None,
+            monthly_cap_usd: None,
+            guess: BTreeMap::from([("5h".into(), 2_000_000.), ("7d".into(), 20_000_000.)]),
+        }
+    }
+}
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub path: std::path::PathBuf,
+    #[serde(default = "one")]
+    pub share: f64,
+}
+fn one() -> f64 {
+    1.
+}
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    pub max_parallel_runs: usize,
+    pub verify_tries: u32,
+    pub run_max_tokens: u64,
+    pub run_timeout_seconds: u64,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_parallel_runs: 2,
+            verify_tries: 3,
+            run_max_tokens: 3_000_000,
+            run_timeout_seconds: 3600,
+        }
+    }
+}
+pub fn home() -> Result<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("HOLT_HOME") {
+        return Ok(path.into());
+    }
+    Ok(
+        std::path::PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
+            .join(".holt"),
+    )
+}
+impl MachineConfig {
+    pub fn load(home: &Path) -> Result<Self> {
+        let p = home.join("config.yaml");
+        if !p.exists() {
+            return Ok(Self::default());
+        }
+        let c: Self = serde_yaml_ng::from_str(&std::fs::read_to_string(p)?)?;
+        c.validate()?;
+        Ok(c)
+    }
+    pub fn validate(&self) -> Result<()> {
+        let c = self;
+        anyhow::ensure!(
+            c.limits.max_parallel_runs > 0
+                && c.limits.run_max_tokens > 0
+                && c.limits.run_timeout_seconds > 0,
+            "limits must be positive"
+        );
+        for (name, a) in &c.agents {
+            for account in &a.accounts {
+                anyhow::ensure!(
+                    c.accounts.contains_key(account),
+                    "agent {name}: unknown account {account}"
+                );
+            }
+        }
+        for a in c.accounts.values() {
+            for w in &a.windows {
+                crate::foreman::pace::seconds(w)?;
+            }
+            anyhow::ensure!(
+                a.guess.values().all(|n| n.is_finite() && *n > 0.),
+                "account guesses must be positive"
+            );
+            anyhow::ensure!(
+                (0.0..=1.0).contains(&a.reserve),
+                "reserve must be between 0 and 1"
+            );
+        }
+        for p in c.projects.values() {
+            anyhow::ensure!(
+                p.share.is_finite() && p.share > 0.,
+                "project shares must be positive"
+            );
+        }
+        Ok(())
+    }
+    pub fn save(&self, home: &Path) -> Result<()> {
+        self.validate()?;
+        crate::records::write_atomic(&home.join("config.yaml"), &serde_yaml_ng::to_string(self)?)
+    }
 }

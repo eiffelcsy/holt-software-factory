@@ -185,6 +185,9 @@ last on age. Imported release labels group the changelog until release tags land
 
 ## H-3 · `AGENTS.md`, `sync-agents`, skills, knowledge · S
 
+**Built (2026-11-30).** Includes drift checks, collision protection, obsolete generated-file cleanup, preserved
+agent permissions, root-scoped references and the imported-fixture acceptance test.
+
 **Goal.** One source of agent instructions, generated for every agent.
 
 **`holt sync-agents [--check]`** writes, and with `--check` (part of `holt check`) verifies unchanged:
@@ -224,6 +227,10 @@ project → lesson, reference → reference.
 
 ## H-4 · Work log, stop check, adapters, a real agent switch · S
 
+**Preview slice (2026-11-30).** Work-log enforcement, untracked-content stop hashes, external protocol and three
+adapter executables are implemented. Parser tests use documented synthetic events, not claimed real-run
+recordings. Claude and Gemini are not installed on this machine; real cross-agent switch acceptance remains open.
+
 **Goal.** A step started by one agent is finished by another on the same branch, using only the work log.
 
 **Work log check** (`records/worklog.rs`, run in `--stop` mode and in `quick`): on a step branch
@@ -261,6 +268,11 @@ assembly; Codex resumes from the work log and finishes; `holt check standard` gr
 ---
 
 ## H-5 · Foreman core · M
+
+**Preview slice (2026-11-30).** SQLite transition log, owner-only socket, service setup, isolated worker runs,
+usage accounting, timeouts, retries, local merge, reports and MCP are implemented. The real-daemon fake-worker
+acceptance test passes. Full pacing calibration, daily sittings/digests, restart/orphan handling and overnight
+real-agent acceptance remain open. The isolated trial is paused until the owner starts it.
 
 **Goal.** A daemon that builds approved steps overnight with one account, merges them locally, and writes reports
 and a digest. This is the core; later milestones add to its tables and loop.
@@ -416,6 +428,10 @@ the direction. From here, each later milestone is built by the foreman with the 
 
 ## H-6 · Irreversible changes, Needs you, merge gates, owner work, audits, releases · M
 
+**Preview slice (2026-11-30).** Path/dependency gates, immediate owner queue, guarded-change owner review and
+explicit local release tagging are available and tested. Manifest-name parsing currently covers npm/Cargo;
+other manifest changes conservatively ask. Sittings, audits and full owner-take/split workflows remain open.
+
 **Detection** (`check/irreversible.rs`): for the diff `main…branch`:
 - any changed file matching `irreversible.paths` (config) → one finding per glob;
 - each changed manifest in `irreversible.manifests`: built-in parsers diff the dependency sets of the old and new
@@ -557,6 +573,11 @@ revert/missed up → raise review level and turn auto-merge off for that risk; v
 ---
 
 ## H-10 · The app (Tauri) · M–L
+
+**Preview slice (2026-11-30).** Native macOS window, live socket-event bridge, Board/Item/Bridge/Runs/Usage,
+Direction/Docs editing and Setup are available. Run `scripts/build-app.sh` then `scripts/start-trial.py`.
+Plain ES modules are embedded by Tauri without a bundler. Menu-bar UI, complete forms, bundled fonts, health
+charts, signing/notarization and updates remain open. This is a trial, not H-10 acceptance.
 
 **Layout.** `app/src-tauri` (Rust, depends on `holt` lib for `api::client` and types) and `app/src` (Vite +
 TypeScript, no UI framework). One module per screen in `docs/design/holt-ui/` — `main.ts`, `board.ts`, `item.ts`,

@@ -11,15 +11,6 @@ use std::process::ExitCode;
 
 /// CLI commands (SPEC §12) not built yet, and the roadmap item that builds each (docs/implementation.md).
 const LATER: &[(&str, &str)] = &[
-    ("log", "H-4"),
-    ("sync-agents", "H-3"),
-    ("decisions", "H-5"),
-    ("report", "H-5"),
-    ("foreman", "H-5"),
-    ("pause", "H-5"),
-    ("resume", "H-5"),
-    ("start", "H-5"),
-    ("mcp", "H-5"),
     ("take", "H-6"),
     ("give", "H-6"),
     ("merge", "H-6"),
@@ -31,6 +22,37 @@ const LATER: &[(&str, &str)] = &[
 #[derive(Parser)]
 #[command(name = "holt", about = "A lean, agent-agnostic software factory")]
 enum Cli {
+    /// Manage the local foreman service.
+    #[command(subcommand)]
+    Foreman(ForemanCmd),
+    /// Pause new work, optionally until an RFC3339 time.
+    Pause {
+        project: Option<String>,
+        #[arg(long)]
+        until: Option<String>,
+    },
+    /// Start or resume approved work.
+    #[command(alias = "start")]
+    Resume { project: Option<String> },
+    /// Read decision trailers.
+    Decisions,
+    /// Report a local project item.
+    Report { id: String },
+    /// Serve MCP tools over stdio.
+    Mcp,
+    /// Call the local API (JSON parameters).
+    Api {
+        method: String,
+        #[arg(default_value = "{}")]
+        params: String,
+    },
+    /// Read the work log and commits for a step branch.
+    Log { branch: String },
+    /// Generate scoped agent instructions, skills and hooks.
+    SyncAgents {
+        #[arg(long)]
+        check: bool,
+    },
     /// Initialize project records and detect checks.
     Init,
     /// Create an item (IDs are allocated on main).
@@ -76,6 +98,19 @@ enum Cli {
     /// Bring records in from another process.
     #[command(subcommand)]
     Import(ImportCmd),
+}
+
+#[derive(Subcommand)]
+enum ForemanCmd {
+    Run,
+    Install,
+    Uninstall,
+    Status,
+    Add {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -139,6 +174,71 @@ fn repo_here() -> anyhow::Result<PathBuf> {
 
 fn run(cli: Cli) -> anyhow::Result<u8> {
     match cli {
+        Cli::Foreman(cmd) => {
+            match cmd {
+                ForemanCmd::Run => holt::foreman::run(&holt::config::home()?)?,
+                ForemanCmd::Install => holt::foreman::service::install(&holt::config::home()?)?,
+                ForemanCmd::Uninstall => holt::foreman::service::uninstall()?,
+                ForemanCmd::Status => {
+                    println!("{}", holt::api::call("status", serde_json::json!({}))?)
+                }
+                ForemanCmd::Add { path, name } => println!(
+                    "{}",
+                    holt::api::call(
+                        "add_project",
+                        serde_json::json!({"path":std::fs::canonicalize(path)?,"name":name})
+                    )?
+                ),
+            }
+            Ok(0)
+        }
+        Cli::Pause { project, until } => {
+            println!(
+                "{}",
+                holt::api::call(
+                    "pause",
+                    serde_json::json!({"project":project,"until":until})
+                )?
+            );
+            Ok(0)
+        }
+        Cli::Resume { project } => {
+            println!(
+                "{}",
+                holt::api::call("resume", serde_json::json!({"project":project}))?
+            );
+            Ok(0)
+        }
+        Cli::Decisions => {
+            print!("{}", holt::foreman::report::decisions(&repo_here()?)?);
+            Ok(0)
+        }
+        Cli::Report { id } => {
+            print!("{}", holt::foreman::report::item(&repo_here()?, &id)?);
+            Ok(0)
+        }
+        Cli::Mcp => {
+            holt::mcp::run()?;
+            Ok(0)
+        }
+        Cli::Api { method, params } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&holt::api::call(
+                    &method,
+                    serde_json::from_str(&params)?
+                )?)?
+            );
+            Ok(0)
+        }
+        Cli::Log { branch } => {
+            print!("{}", holt::records::worklog::log(&repo_here()?, &branch)?);
+            Ok(0)
+        }
+        Cli::SyncAgents { check } => {
+            holt::sync_agents::run(&repo_here()?, check)?;
+            Ok(0)
+        }
         Cli::Init => {
             holt::records::init::run(&repo_here()?)?;
             Ok(0)
@@ -148,11 +248,27 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             kind,
             source,
         } => {
-            holt::records::item::new(&repo_here()?, title, kind, source)?;
+            let repo = repo_here()?;
+            if let Some(project) = holt::api::managed_project(&repo)? {
+                holt::api::call(
+                    "new_item",
+                    serde_json::json!({"project":project,"title":title,"kind":kind,"source":source}),
+                )?;
+            } else {
+                holt::records::item::new(&repo, title, kind, source)?;
+            }
             Ok(0)
         }
         Cli::Move { id, status, reason } => {
-            holt::records::item::move_item(&repo_here()?, &id, status, reason)?;
+            let repo = repo_here()?;
+            if let Some(project) = holt::api::managed_project(&repo)? {
+                holt::api::call(
+                    "move_item",
+                    serde_json::json!({"project":project,"id":id,"status":status,"reason":reason}),
+                )?;
+            } else {
+                holt::records::item::move_item(&repo, &id, status, reason)?;
+            }
             Ok(0)
         }
         Cli::Views { check } => {
