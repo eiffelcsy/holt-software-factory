@@ -30,6 +30,11 @@ fn otty() -> tempfile::TempDir {
             &std::fs::read_to_string(format!("{FIX}/{f}.md")).unwrap(),
         );
     }
+    // The excerpts omit the effort rule's coverage row; supply its H-2 enforcement.
+    let rules = p.join("docs/RULES.md");
+    let mut text = std::fs::read_to_string(&rules).unwrap();
+    text.push_str("| Estimates are effort | holt check: no time estimates in records or docs. |\n");
+    std::fs::write(rules, text).unwrap();
     w(
         "CLAUDE.md",
         &std::fs::read_to_string(format!("{FIX}/CLAUDE.md")).unwrap(),
@@ -222,6 +227,33 @@ fn import_splits_ottys_docs_into_records() {
     ] {
         assert!(!p.join(gone).exists(), "{gone} still there");
     }
+
+    // The excerpt fixture omits most app files. Supply the paths its real config governs,
+    // and resolve the importer's explicit unclassified-doc warning before validation.
+    std::fs::write(
+        p.join("docs/STRAY.md"),
+        "---\nkind: research\n---\n# Stray\n",
+    )
+    .unwrap();
+    let config = holt::config::ProjectConfig::load(p).unwrap();
+    for pattern in config.risk.guarded.iter().chain(&config.risk.low) {
+        let sample = pattern
+            .replace("**/", "fixture/")
+            .replace("**", "fixture")
+            .replace('*', "fixture");
+        let path = p.join(sample);
+        if !path.exists() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "// fixture\n").unwrap();
+        }
+    }
+    std::fs::create_dir_all(p.join("src/renderer")).unwrap();
+    std::fs::write(p.join("src/renderer/index.ts"), "// fixture\n").unwrap();
+    holt::check::stale::run(p, &config).unwrap();
+    let roadmap = read(p, ".factory/views/roadmap.md");
+    assert!(roadmap.contains("D-87") && roadmap.contains("Long work stays in its chat"));
+    assert!(read(p, ".factory/views/brainstorm.md").contains("Tiny first step"));
+    assert!(read(p, ".factory/views/changelog.md").contains("0.6.0 (2026-11-26)"));
 
     // A second run refuses: the tree is no longer clean.
     let o = Command::new(env!("CARGO_BIN_EXE_holt"))

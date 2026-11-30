@@ -17,6 +17,9 @@ pub fn run(
     level: Option<&str>,
     routes_only: bool,
 ) -> Result<u8> {
+    if !routes_only {
+        super::stale::run(repo, config)?;
+    }
     let mut results = Vec::new();
     if !routes_only {
         let steps = match config.level(level.unwrap_or(config.default_level())) {

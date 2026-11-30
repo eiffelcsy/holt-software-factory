@@ -79,3 +79,16 @@ mod tests {
         assert!(memory("---\ntype: other\n---\nx").is_err());
     }
 }
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Preference,
+    Lesson,
+    Reference,
+}
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Knowledge {
+    pub r#type: Kind,
+}

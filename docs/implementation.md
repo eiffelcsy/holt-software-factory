@@ -171,6 +171,13 @@ names; and no time estimate in items or docs, by Otty's regex
 `\b[SML](–[ML])?\s*\([^)]*\b\d+(–\d+)?\s*(days?|weeks?|hours?)\b|\b(\d+(–\d+)?|one|two|three|half)[- ](day|week|hour)\s+(\w+\s+)?(check|spike|task|job|build|effort)\b`
 (case-insensitive). The effort scale itself is the `Effort` enum.
 
+**Built (2026-11-30).** Typed headers, preserving scalar/flow-step edits, init detection, new/move/ready/views,
+record graph/path/doc checks and deterministic views. H-1 config-only projects remain supported. Acceptance
+coverage lives in `tests/records.rs` and `tests/import_otty.rs`; the latter supplies missing application paths
+and the omitted effort-rule enforcement row in its excerpt fixture before checking the imported records.
+Ready order is descending value, ascending dependency depth, then oldest first commit; uncommitted items sort
+last on age. Imported release labels group the changelog until release tags land in H-6.
+
 **Done when.** `holt init` on an empty repo then `holt check quick` is green; the fixture repo in
 `tests/import_otty.rs`, after import, passes the record checks and its views list the imported ideas and plans.
 

@@ -507,6 +507,9 @@ How to build each item, in build order: [docs/implementation.md](docs/implementa
 | H-12 | Git host adapter: `pr` merging, host CI as a gate, release publishing, issue import (§7.7) | M | H-6 |
 | H-13 | Runner labels, `needs`, device locks (§7.4) | S–M | H-5 |
 
+H-2 built (2026-11-30): typed records, preserving field edits, project initialization, views, ready ordering and
+record/path/drift checks. H-1 config-only projects remain supported. Next: H-3.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

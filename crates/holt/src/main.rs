@@ -11,10 +11,6 @@ use std::process::ExitCode;
 
 /// CLI commands (SPEC §12) not built yet, and the roadmap item that builds each (docs/implementation.md).
 const LATER: &[(&str, &str)] = &[
-    ("init", "H-2"),
-    ("new", "H-2"),
-    ("move", "H-2"),
-    ("ready", "H-2"),
     ("log", "H-4"),
     ("sync-agents", "H-3"),
     ("decisions", "H-5"),
@@ -35,6 +31,34 @@ const LATER: &[(&str, &str)] = &[
 #[derive(Parser)]
 #[command(name = "holt", about = "A lean, agent-agnostic software factory")]
 enum Cli {
+    /// Initialize project records and detect checks.
+    Init,
+    /// Create an item (IDs are allocated on main).
+    New {
+        title: String,
+        #[arg(long, value_enum, default_value = "idea")]
+        kind: holt::records::item::Kind,
+        #[arg(long, default_value = "owner")]
+        source: String,
+    },
+    /// Move an item through its lifecycle.
+    Move {
+        id: String,
+        #[arg(value_enum)]
+        status: holt::records::item::Status,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// List unblocked, planned steps in scheduling order.
+    Ready {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Regenerate roadmap, brainstorm and changelog.
+    Views {
+        #[arg(long)]
+        check: bool,
+    },
     /// Run a check level (default: the config's `default`), or one of the checks below.
     #[command(args_conflicts_with_subcommands = true)]
     Check {
@@ -115,6 +139,37 @@ fn repo_here() -> anyhow::Result<PathBuf> {
 
 fn run(cli: Cli) -> anyhow::Result<u8> {
     match cli {
+        Cli::Init => {
+            holt::records::init::run(&repo_here()?)?;
+            Ok(0)
+        }
+        Cli::New {
+            title,
+            kind,
+            source,
+        } => {
+            holt::records::item::new(&repo_here()?, title, kind, source)?;
+            Ok(0)
+        }
+        Cli::Move { id, status, reason } => {
+            holt::records::item::move_item(&repo_here()?, &id, status, reason)?;
+            Ok(0)
+        }
+        Cli::Views { check } => {
+            holt::views::run(&repo_here()?, check)?;
+            Ok(0)
+        }
+        Cli::Ready { json } => {
+            let ready = holt::records::ready::list(&repo_here()?)?;
+            if json {
+                println!("{}", serde_json::to_string(&ready)?);
+            } else {
+                for r in ready {
+                    println!("{}/{}  {:.2}  {}", r.item, r.step, r.value, r.title);
+                }
+            }
+            Ok(0)
+        }
         Cli::Check { stop: true, .. } => levels::stop(&repo_here()?),
         Cli::Check {
             sub, level, routes, ..

@@ -16,6 +16,8 @@ pub struct ProjectConfig {
     pub base: String,
     /// Item id prefix (H-2); default: the repo name's first letter.
     pub id_prefix: Option<String>,
+    #[serde(default)]
+    pub irreversible: Irreversible,
     /// Check levels by name, plus `default: <level>`.
     #[serde(default)]
     pub checks: BTreeMap<String, Level>,
@@ -190,4 +192,13 @@ mod tests {
         assert!(c.level("a").is_err());
         assert!(c.level("nope").is_err());
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Irreversible {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub manifests: Vec<String>,
 }

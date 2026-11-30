@@ -1,1 +1,245 @@
-//! `items/H-n.md`: idea or plan, statuses, steps, value per effort (SPEC §4.1). H-2.
+//! Typed items and the lifecycle shared by the CLI, checks and generated views.
+use super::{frontmatter, write_atomic};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Effort {
+    S,
+    #[serde(rename = "S–M", alias = "S-M")]
+    SM,
+    M,
+    #[serde(rename = "M–L", alias = "M-L")]
+    ML,
+    L,
+}
+impl Effort {
+    pub fn weight(self) -> f64 {
+        match self {
+            Self::S => 1.,
+            Self::SM => 1.5,
+            Self::M => 2.,
+            Self::ML => 2.5,
+            Self::L => 3.,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Impact {
+    H,
+    M,
+    L,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Idea,
+    Plan,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Idea,
+    Considering,
+    Planned,
+    Building,
+    Built,
+    Shipped,
+    Parked,
+    Rejected,
+}
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idea => "idea",
+            Self::Considering => "considering",
+            Self::Planned => "planned",
+            Self::Building => "building",
+            Self::Built => "built",
+            Self::Shipped => "shipped",
+            Self::Parked => "parked",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+pub fn can_move(from: Status, to: Status) -> bool {
+    use Status::*;
+    matches!(
+        (from, to),
+        (Idea, Considering)
+            | (Considering, Planned)
+            | (Planned, Building)
+            | (Building, Built)
+            | (Built, Shipped)
+            | (Building, Planned)
+            | (Built, Building)
+            | (Parked, Idea)
+            | (Parked, Considering)
+            | (Parked, Planned)
+    ) || (matches!(to, Parked | Rejected) && !matches!(from, Shipped | Rejected) && from != to)
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub n: u32,
+    pub title: String,
+    pub effort: Effort,
+    pub status: Status,
+    pub irreversible: Option<String>,
+    #[serde(default)]
+    pub owner: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub kind: Kind,
+    pub status: Status,
+    pub impact: Impact,
+    pub effort: Effort,
+    pub pillar: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    pub source: String,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub done_when: Vec<String>,
+    #[serde(default)]
+    pub steps: Vec<Step>,
+}
+impl Item {
+    pub fn parse(text: &str) -> Result<Self> {
+        let item: Self = frontmatter::parse(text)?;
+        item.validate()?;
+        Ok(item)
+    }
+    pub fn validate(&self) -> Result<()> {
+        let (prefix, number) = self
+            .id
+            .rsplit_once('-')
+            .context("id must be PREFIX-number")?;
+        ensure!(
+            !prefix.is_empty()
+                && prefix.chars().all(|c| c.is_ascii_uppercase())
+                && number.parse::<u32>().is_ok_and(|n| n > 0),
+            "invalid id {}",
+            self.id
+        );
+        ensure!(
+            !self.title.trim().is_empty() && !self.source.trim().is_empty(),
+            "title and source are required"
+        );
+        ensure!(
+            !matches!(self.status, Status::Parked | Status::Rejected)
+                || self.reason.as_ref().is_some_and(|s| !s.trim().is_empty()),
+            "{} needs a reason",
+            self.id
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for s in &self.steps {
+            ensure!(
+                s.n > 0 && seen.insert(s.n) && !s.title.trim().is_empty(),
+                "{} has invalid/duplicate steps",
+                self.id
+            );
+        }
+        Ok(())
+    }
+    pub fn value_per_effort(&self) -> f64 {
+        (match self.impact {
+            Impact::H => 3.,
+            Impact::M => 2.,
+            Impact::L => 1.,
+        }) / self.effort.weight()
+    }
+}
+pub fn load(repo: &Path) -> Result<Vec<(PathBuf, Item)>> {
+    super::markdown_files(&repo.join(".factory/items"))?
+        .into_iter()
+        .map(|p| {
+            let item = Item::parse(&std::fs::read_to_string(&p)?)
+                .with_context(|| p.display().to_string())?;
+            Ok((p, item))
+        })
+        .collect()
+}
+pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<()> {
+    ensure!(
+        crate::git::git(repo, &["branch", "--show-current"])?.trim() == "main",
+        "ids are allocated on main"
+    );
+    let config = crate::config::ProjectConfig::load(repo)?;
+    let prefix = config.id_prefix.unwrap_or_else(|| {
+        repo.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .next()
+            .unwrap_or('H')
+            .to_ascii_uppercase()
+            .to_string()
+    });
+    let n = load(repo)?
+        .iter()
+        .filter_map(|(_, i)| {
+            i.id.strip_prefix(&format!("{prefix}-"))
+                .and_then(|n| n.parse::<u32>().ok())
+        })
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .context("item ids exhausted")?;
+    let i = Item {
+        id: format!("{prefix}-{n}"),
+        title,
+        kind,
+        status: if kind == Kind::Idea {
+            Status::Idea
+        } else {
+            Status::Planned
+        },
+        impact: Impact::M,
+        effort: Effort::M,
+        pillar: None,
+        depends_on: vec![],
+        source,
+        reason: None,
+        done_when: vec![],
+        steps: vec![],
+    };
+    i.validate()?;
+    write_atomic(
+        &repo.join(format!(".factory/items/{}.md", i.id)),
+        &format!("---\n{}---\n", serde_yaml_ng::to_string(&i)?),
+    )?;
+    crate::views::run(repo, false)?;
+    println!("{}", i.id);
+    Ok(())
+}
+pub fn move_item(repo: &Path, id: &str, status: Status, reason: Option<String>) -> Result<()> {
+    let (path, mut i) = load(repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == id)
+        .context("unknown item")?;
+    ensure!(
+        can_move(i.status, status),
+        "illegal transition {} → {}",
+        i.status.as_str(),
+        status.as_str()
+    );
+    i.status = status;
+    if reason.is_some() {
+        i.reason = reason.clone();
+    }
+    i.validate()?;
+    let mut text =
+        frontmatter::set_field(&std::fs::read_to_string(&path)?, "status", status.as_str())?;
+    if let Some(r) = reason {
+        text = frontmatter::set_field(&text, "reason", &serde_json::to_string(&r)?)?;
+    }
+    write_atomic(&path, &text)?;
+    crate::views::run(repo, false)?;
+    Ok(())
+}
