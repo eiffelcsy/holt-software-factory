@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Holt — H-12 Usage pools</title>
+<title>Holt — H-12 Usage accounts</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -37,9 +37,9 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
     <dc-import name="Nav" active="board" hint-size="232px,960px"></dc-import>
   </div>
 
-  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+  <main style="flex: 999 1 560px; min-width: 0; padding: 10px 48px 72px 48px; box-sizing: border-box">
     <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px">
-      <header style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+      <header data-tauri-drag-region style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #343331">
         <nav aria-label="Breadcrumb" class="k"><a href="Board.dc.html" style="color: #878580">holt / board</a> / H-12</nav>
         <span style="display: flex; gap: 6px">
           <button class="b2" type="button" style="min-height: 32px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer">EDIT</button>
@@ -48,7 +48,7 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
       </header>
 
       <section style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 24px 48px">
-        <h1 style="margin: 0; flex: 1 1 420px; display: flex; flex-direction: column; gap: 10px"><span style="font: 500 14px 'Geist Mono', monospace; color: #878580">H-12</span><span style="font-size: 44px; font-weight: 300; line-height: 1.05; letter-spacing: -0.03em">Usage pools</span></h1>
+        <h1 style="margin: 0; flex: 1 1 420px; display: flex; flex-direction: column; gap: 10px"><span style="font: 500 14px 'Geist Mono', monospace; color: #878580">H-12</span><span style="font-size: 44px; font-weight: 300; line-height: 1.05; letter-spacing: -0.03em">Usage accounts</span></h1>
         <dl style="margin: 0; display: grid; grid-template-columns: repeat(4, auto); gap: 8px 36px">
           <div style="display: flex; flex-direction: column-reverse; gap: 8px"><dt class="k">Impact</dt><dd style="margin: 0; font-size: 26px; font-weight: 300; line-height: 1">H</dd></div>
           <div style="display: flex; flex-direction: column-reverse; gap: 8px"><dt class="k">Effort</dt><dd style="margin: 0; font-size: 26px; font-weight: 300; line-height: 1">M</dd></div>
@@ -70,7 +70,7 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
 
       <div style="display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start">
         <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 36px">
-          <p style="margin: 0; max-width: 640px; font-size: 17px; line-height: 1.6; color: #C3C1B8">No vendor reports what's left, so the foreman keeps its own ledger and learns each window's real size from where limits hit.</p>
+          <p style="margin: 0; max-width: 640px; font-size: 17px; line-height: 1.6; color: #C3C1B8">No vendor reports what's left, so the foreman keeps its own usage log and learns each window's real size from where limits hit.</p>
 
           <section aria-label="Steps" style="position: relative; display: flex; flex-direction: column">
             <span aria-hidden="true" style="position: absolute; left: 24px; top: 28px; bottom: 28px; width: 1px; background: #403E3C"></span>
@@ -87,19 +87,19 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
           <section aria-label="Done when" style="display: flex; flex-direction: column; gap: 4px">
             <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 10px"><span class="k">Done when</span><span aria-label="1 of 3 proven" style="display: flex; gap: 3px"><span style="width: 18px; height: 3px; background: #CECDC3"></span><span style="width: 18px; height: 3px; background: #403E3C"></span><span style="width: 18px; height: 3px; background: #403E3C"></span></span></div>
             <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331"><span aria-label="proven">✓</span><span>Tokens per run recorded for claude and codex</span><span></span><span style="font: 11.5px 'Geist Mono', monospace; color: #878580">usage.test.ts › parses stream-json usage</span></div>
-            <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331; color: #9F9D96"><span aria-label="open" style="width: 10px; height: 10px; margin-top: 6px; border: 1.5px solid #6F6E69; box-sizing: border-box"></span><span>Nothing starts on an empty pool before its reset</span></div>
+            <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331; color: #9F9D96"><span aria-label="open" style="width: 10px; height: 10px; margin-top: 6px; border: 1.5px solid #6F6E69; box-sizing: border-box"></span><span>Nothing starts on an empty account before its reset</span></div>
             <div style="display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid #343331; border-bottom: 1px solid #343331; color: #9F9D96"><span aria-label="open" style="width: 10px; height: 10px; margin-top: 6px; border: 1.5px solid #6F6E69; box-sizing: border-box"></span><span>Reserve held in owner hours, released at reset</span></div>
           </section>
 
           <section aria-label="Decisions" style="font: 12.5px/2 'Geist Mono', monospace; color: #9F9D96; overflow-x: auto; white-space: nowrap">
-            <div><span style="color: #6F6E69">a41c9e2</span>  <span style="color: #CECDC3">stream events</span> › final summary · survives a crash · door 2</div>
-            <div><span style="color: #6F6E69">·······</span>  <span style="color: #DA702C">ledger store · door 1 · you</span></div>
+            <div><span style="color: #6F6E69">a41c9e2</span>  <span style="color: #CECDC3">stream events</span> › final summary · survives a crash · reversible</div>
+            <div><span style="color: #6F6E69">·······</span>  <span style="color: #DA702C">usage log store · irreversible · you</span></div>
           </section>
         </div>
 
         <aside style="flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
-          <section class="fr" aria-label="Brief" style="padding: 22px; display: flex; flex-direction: column; gap: 18px">
-            <span class="k">Brief</span>
+          <section class="fr" aria-label="Report" style="padding: 22px; display: flex; flex-direction: column; gap: 18px">
+            <span class="k">Report</span>
             <span style="font-size: 16px; line-height: 1.45">Tokens counted for two of three agents. Store waits on you.</span>
             <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border-top: 1px solid #343331; padding-top: 16px">
               <span style="display: flex; flex-direction: column; gap: 8px"><span aria-label="quick, standard passed; full not run" style="display: flex; gap: 3px"><span style="width: 10px; height: 10px; background: #CECDC3"></span><span style="width: 10px; height: 10px; background: #CECDC3"></span><span style="width: 10px; height: 10px; border: 1.5px solid #403E3C; box-sizing: border-box"></span></span><span class="k">Checks</span></span>
@@ -114,7 +114,7 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
             <div style="font: 12.5px/1.9 'Geist Mono', monospace; color: #9F9D96; border-left: 1px solid #403E3C; padding-left: 14px">
               <div><span style="color: #6F6E69">done</span>  claude, codex counts</div>
               <div><span style="color: #6F6E69">next</span>  gemini stats, limit parser</div>
-              <div><span style="color: #6F6E69">open</span>  <span style="color: #DA702C">ledger store</span></div>
+              <div><span style="color: #6F6E69">open</span>  <span style="color: #DA702C">usage log store</span></div>
             </div>
           </section>
 
@@ -141,7 +141,7 @@ class Component extends DCLogic {
     return {
       steps: [
         S('01', 'Count tokens from headless output', 'S', 'done', 'claude · 11-27'),
-        S('02', 'Ledger store and migration', 'M', 'door', 'you →'),
+        S('02', 'Usage log store and migration', 'M', 'door', 'you →'),
         S('03', 'Limit-hit parser, reset times', 'S', 'todo', '19:00 codex'),
         S('04', 'Spread the week, fill off-hours', 'M', 'todo', 'after 02 03')
       ]

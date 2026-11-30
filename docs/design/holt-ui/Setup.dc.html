@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Setup</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+button,input{font-family:inherit}
+button:focus-visible,input:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.b1{background:#CECDC3;color:#1C1B1A;border:1px solid #CECDC3;transition:background-color .15s ease, transform .06s ease}
+.b1:hover{background:#E6E4D9}
+.b1:active{transform:translateY(1px)}
+.b1[aria-disabled="true"]{background:transparent;color:#6F6E69;border-color:#343331;cursor:default}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease, background-color .15s ease, transform .06s ease}
+.b2:hover{border-color:#6F6E69;background:#2E2D2B}
+.b2:active{transform:translateY(1px)}
+.row{transition:background-color .15s ease}
+.row:hover{background:#2A2928}
+.cell{transition:background-color .12s ease}
+.cell:hover{background:#6F6E69 !important}
+.ed{background:transparent;color:#CECDC3;border:1px solid transparent;transition:border-color .15s ease, background-color .15s ease}
+.ed:hover{border-color:#403E3C}
+.ed:focus{outline:none;border-color:#66A0C8;background:#1C1B1A}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(102,160,200,.5)}70%{box-shadow:0 0 0 8px rgba(102,160,200,0)}100%{box-shadow:0 0 0 0 rgba(102,160,200,0)}}
+.live{animation:ring 2.4s ease-out infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+.run{animation:blink 1.2s steps(2, jump-none) infinite}
+@keyframes wait{0%,100%{opacity:1}50%{opacity:.45}}
+.wait{animation:wait 3s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.live,.run,.wait{animation:none}}
+</style>
+</helmet>
+<div style="min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.45">
+  <div data-tauri-drag-region aria-hidden="true" style="height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 14px">
+    <span style="width: 12px; height: 12px; border-radius: 50%; background: #3A3937"></span><span style="width: 12px; height: 12px; border-radius: 50%; background: #3A3937"></span><span style="width: 12px; height: 12px; border-radius: 50%; background: #3A3937"></span>
+  </div>
+  <main style="max-width: 1040px; margin: 0 auto; padding: 0 48px 0 48px; box-sizing: border-box; display: flex; flex-direction: column; gap: 40px; min-height: calc(100vh - 38px)">
+    <header data-tauri-drag-region style="display: flex; align-items: center; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+      <svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Holt"><path d="M2 20 V11 a9 9 0 0 1 18 0 V20" fill="none" stroke="#CECDC3" stroke-width="1.5"></path><path d="M7 20 V12 a4 4 0 0 1 8 0 V20" fill="none" stroke="#CECDC3" stroke-width="1.5"></path><line x1="0" y1="20.25" x2="22" y2="20.25" stroke="#CECDC3" stroke-width="1.5"></line></svg>
+      <span class="k" style="margin-right: auto">holt / setup</span>
+      <span style="font: 11px 'Geist Mono', monospace; color: #878580">~/.holt/config.yaml</span>
+    </header>
+
+    <section style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 40px">
+      <h1 style="margin: 0; display: flex; flex-direction: column; gap: 10px"><span style="font: 500 13px 'Geist Mono', monospace; color: #878580">mbp-14 · macos · arm64</span><span style="font-size: 40px; font-weight: 300; line-height: 1.05; letter-spacing: -0.03em">This machine</span></h1>
+      <ol aria-label="Progress" style="list-style: none; margin: 0; padding: 0; display: flex; gap: 6px">
+        <sc-for list="{{ progress }}" as="p" hint-placeholder-count="3"><li aria-label="{{ p.label }}" style="width: 40px; height: 4px; background: {{ p.c }}"></li></sc-for>
+      </ol>
+    </section>
+
+    <div style="position: relative; display: flex; flex-direction: column; gap: 44px; padding-left: 48px">
+      <span aria-hidden="true" style="position: absolute; left: 4px; top: 10px; bottom: 10px; width: 1px; background: #403E3C"></span>
+
+      <!-- 01 foreman -->
+      <section aria-label="Foreman" style="position: relative; display: flex; flex-direction: column; gap: 16px">
+        <span aria-hidden="true" class="{{ fNodeCls }}" style="position: absolute; left: -48px; top: 3px; width: 9px; height: 9px; box-sizing: border-box; background: {{ fNode }}; border: 1.5px solid {{ fNodeBd }}"></span>
+        <span class="k"><span style="color: #6F6E69">01</span>  Foreman</span>
+        <div class="fr" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px 28px; padding: 20px 24px">
+          <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+            <circle cx="22" cy="22" r="19" fill="none" stroke="#343331" stroke-width="1"></circle>
+            <circle cx="22" cy="22" r="19" fill="none" stroke="{{ fRing }}" stroke-width="1.5" stroke-dasharray="{{ fDash }}" transform="rotate(-90 22 22)"></circle>
+            <rect x="17" y="17" width="10" height="10" fill="{{ fCore }}"></rect>
+          </svg>
+          <div style="flex: 1 1 240px; display: flex; flex-direction: column; gap: 4px">
+            <span style="display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 500"><sc-if value="{{ fOn }}" hint-placeholder-val="{{ false }}"><span class="live" aria-hidden="true" style="width: 7px; height: 7px; border-radius: 50%; background: #66A0C8"></span></sc-if>{{ fTitle }}</span>
+            <span style="font: 12px 'Geist Mono', monospace; color: #878580">{{ fSub }}</span>
+          </div>
+          <sc-if value="{{ fOff }}" hint-placeholder-val="{{ true }}"><button class="b1" type="button" onClick="{{ startForeman }}" style="min-height: 38px; padding: 0 18px; font-size: 13px; font-weight: 500; cursor: pointer">Start foreman</button></sc-if>
+          <sc-if value="{{ fOn }}" hint-placeholder-val="{{ false }}"><span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">launchd · on login</span></sc-if>
+        </div>
+      </section>
+
+      <!-- 02 agents -->
+      <section aria-label="Agents" style="position: relative; display: flex; flex-direction: column; gap: 16px">
+        <span aria-hidden="true" style="position: absolute; left: -48px; top: 3px; width: 9px; height: 9px; box-sizing: border-box; background: {{ aNode }}; border: 1.5px solid {{ aNodeBd }}"></span>
+        <span class="k"><span style="color: #6F6E69">02</span>  Agents</span>
+        <div class="fr" role="table" aria-label="Agent CLIs" style="display: flex; flex-direction: column">
+          <sc-for list="{{ agents }}" as="a" hint-placeholder-count="3">
+            <div class="row" role="row" style="display: grid; grid-template-columns: 26px 120px 92px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 60px; padding: 0 20px; border-bottom: 1px solid #2E2D2B">
+              <span role="cell" aria-label="{{ a.stateLabel }}" class="{{ a.markCls }}" style="width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%; background: {{ a.markBg }}; border: 1.5px {{ a.markStyle }} {{ a.markBd }}"></span>
+              <span role="cell" style="font: 500 14px 'Geist Mono', monospace; color: {{ a.fg }}">{{ a.name }}</span>
+              <span role="cell" style="font: 12px 'Geist Mono', monospace; color: #878580">{{ a.ver }}</span>
+              <span role="cell" style="font: 12px 'Geist Mono', monospace; color: {{ a.subFg }}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ a.sub }}</span>
+              <span role="cell" style="display: flex; justify-content: flex-end; min-width: 96px">
+                <sc-if value="{{ a.canSign }}" hint-placeholder-val="{{ false }}"><button class="b2" type="button" onClick="{{ a.sign }}" style="min-height: 32px; padding: 0 12px; font-size: 12.5px; cursor: pointer">Sign in ↗</button></sc-if>
+                <sc-if value="{{ a.canCopy }}" hint-placeholder-val="{{ false }}"><button class="b2" type="button" onClick="{{ a.copy }}" style="min-height: 32px; padding: 0 12px; font-size: 12.5px; cursor: pointer">{{ a.copyLabel }}</button></sc-if>
+                <sc-if value="{{ a.isDone }}" hint-placeholder-val="{{ true }}"><span style="font: 11px 'Geist Mono', monospace; color: #878580">{{ a.pool }}</span></sc-if>
+              </span>
+            </div>
+          </sc-for>
+        </div>
+      </section>
+
+      <!-- 03 accounts, runners, devices -->
+      <section aria-label="Accounts, runners, devices" style="position: relative; display: flex; flex-direction: column; gap: 16px">
+        <span aria-hidden="true" style="position: absolute; left: -48px; top: 3px; width: 9px; height: 9px; box-sizing: border-box; background: {{ pNode }}; border: 1.5px solid {{ pNodeBd }}"></span>
+        <span class="k"><span style="color: #6F6E69">03</span>  Accounts</span>
+        <div class="fr" style="display: flex; flex-direction: column">
+          <sc-for list="{{ pools }}" as="p" hint-placeholder-count="3">
+            <div style="display: grid; grid-template-columns: 132px minmax(0, 1fr) 176px; align-items: center; gap: 24px; min-height: 76px; padding: 0 20px; border-bottom: 1px solid #2E2D2B">
+              <span style="display: flex; flex-direction: column; gap: 4px"><span style="font: 500 13px 'Geist Mono', monospace">{{ p.name }}</span><span style="font: 11px 'Geist Mono', monospace; color: #878580">{{ p.win }}</span></span>
+              <span style="display: flex; flex-direction: column; gap: 7px; min-width: 0">
+                <span aria-label="{{ p.hoursLabel }}" style="position: relative; height: 10px; background: #2E2D2B">
+                  <span style="position: absolute; top: 0; bottom: 0; left: {{ p.hx }}%; width: {{ p.hw }}%; background: #575653"></span>
+                  <sc-for list="{{ hourTicks }}" as="h" hint-placeholder-count="5"><span aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: {{ h.x }}%; width: 1px; background: #1C1B1A"></span></sc-for>
+                </span>
+                <span style="display: flex; justify-content: space-between; font: 10.5px 'Geist Mono', monospace; color: #6F6E69"><span>00</span><span style="color: {{ p.hFg }}">{{ p.hours }}</span><span>24</span></span>
+              </span>
+              <span style="display: flex; flex-direction: column; gap: 7px; align-items: flex-end">
+                <span role="radiogroup" aria-label="{{ p.name }} reserve" style="display: flex; gap: 3px">
+                  <sc-for list="{{ p.cells }}" as="c" hint-placeholder-count="10"><button class="cell" type="button" role="radio" aria-checked="{{ c.on }}" aria-label="reserve {{ c.pct }}%" onClick="{{ c.pick }}" style="width: 12px; height: 18px; padding: 0; border: 0; cursor: pointer; background: {{ c.bg }}"></button></sc-for>
+                </span>
+                <span style="font: 11px 'Geist Mono', monospace; color: #878580">{{ p.resLabel }}</span>
+              </span>
+            </div>
+          </sc-for>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 8px">
+          <div style="display: flex; flex-direction: column; gap: 12px">
+            <span class="k">Runners</span>
+            <div class="fr" style="display: flex; flex-direction: column">
+              <sc-for list="{{ runners }}" as="r" hint-placeholder-count="2">
+                <div style="display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 18px; border-bottom: 1px solid #2E2D2B">
+                  <span aria-hidden="true" style="width: 9px; height: 9px; background: {{ r.c }}"></span>
+                  <span style="font: 500 13px 'Geist Mono', monospace; width: 64px">{{ r.name }}</span>
+                  <span style="display: flex; flex-wrap: wrap; gap: 5px"><sc-for list="{{ r.labels }}" as="l" hint-placeholder-count="2"><span style="font: 11px 'Geist Mono', monospace; color: #CECDC3; border: 1px solid #403E3C; padding: 2px 6px">{{ l.t }}</span></sc-for></span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 12px">
+            <span class="k">Devices</span>
+            <div class="fr" style="display: flex; flex-direction: column">
+              <sc-for list="{{ devices }}" as="d" hint-placeholder-count="1">
+                <div style="display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 18px; border-bottom: 1px solid #2E2D2B">
+                  <span aria-hidden="true" style="width: 9px; height: 9px; background: #CECDC3"></span>
+                  <span style="font: 500 13px 'Geist Mono', monospace">{{ d.name }}</span>
+                  <span style="margin-left: auto; font: 11px 'Geist Mono', monospace; color: #878580">{{ d.port }}</span>
+                </div>
+              </sc-for>
+              <sc-for list="{{ ports }}" as="s" hint-placeholder-count="1">
+                <div style="display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 12px 0 18px; border-bottom: 1px solid #2E2D2B">
+                  <span aria-hidden="true" class="wait" style="width: 9px; height: 9px; box-sizing: border-box; border: 1.5px dashed #9F9D96"></span>
+                  <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style="font: 12px 'Geist Mono', monospace; color: #CECDC3">{{ s.port }}</span><span style="font: 11px 'Geist Mono', monospace; color: #878580">{{ s.chip }}</span></span>
+                  <input class="ed" aria-label="Device name" value="{{ s.guess }}" style="margin-left: auto; width: 100px; padding: 5px 7px; font: 12px 'Geist Mono', monospace">
+                  <button class="b2" type="button" onClick="{{ s.add }}" style="min-height: 32px; padding: 0 12px; font-size: 12.5px; cursor: pointer">Add</button>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div style="flex: 1 1 auto"></div>
+    <div style="position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 14px 0 20px 0; border-top: 1px solid #343331; background: #1C1B1A">
+      <span style="font: 12px 'Geist Mono', monospace; color: #878580">{{ diff }}</span>
+      <button class="b1" type="button" aria-disabled="{{ saveOff }}" onClick="{{ save }}" style="margin-left: auto; min-height: 38px; padding: 0 18px; font-size: 13px; font-weight: 500; cursor: pointer">{{ saveLabel }}</button>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1480}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { foreman: 'off', codex: 'out', gemini: 'missing', copied: false, res: { 'claude-sub': 3, 'chatgpt-sub': 2 }, added: false, saved: false };
+    this.timers = [];
+  }
+  componentWillUnmount() { this.timers.forEach(clearTimeout); }
+  later(ms, fn) { this.timers.push(setTimeout(fn, ms)); }
+  renderVals() {
+    const s = this.state;
+    const INK = '#CECDC3', BLUE = '#66A0C8', AMB = '#DA702C', DIM = '#403E3C', MUT = '#878580';
+    const fOn = s.foreman === 'on', fBusy = s.foreman === 'starting';
+    const node = (done, busy) => done ? { bg: INK, bd: INK } : busy ? { bg: BLUE, bd: BLUE } : { bg: '#1C1B1A', bd: '#6F6E69' };
+    const fN = node(fOn, fBusy);
+
+    const agentDefs = [
+      { key: 'claude', ver: '2.1.4', pool: 'claude-sub' },
+      { key: 'codex', ver: '0.98.0', pool: 'chatgpt-sub' },
+      { key: 'gemini', ver: '', pool: 'google-sub' }
+    ];
+    const st = { claude: 'in', codex: s.codex, gemini: s.gemini };
+    const agents = agentDefs.map((d) => {
+      const x = st[d.key];
+      const m = {
+        in:      { markBg: INK, markBd: INK, markStyle: 'solid', markCls: '', sub: 'signed in · ' + (d.key === 'claude' ? 'max plan' : 'plus plan'), subFg: '#9F9D96', stateLabel: 'signed in' },
+        out:     { markBg: 'transparent', markBd: AMB, markStyle: 'solid', markCls: '', sub: 'not signed in', subFg: AMB, stateLabel: 'not signed in' },
+        waiting: { markBg: AMB, markBd: AMB, markStyle: 'solid', markCls: 'wait', sub: 'finish login in the browser…', subFg: AMB, stateLabel: 'waiting for login' },
+        missing: { markBg: 'transparent', markBd: '#6F6E69', markStyle: 'dashed', markCls: '', sub: 'npm i -g @google/gemini-cli', subFg: MUT, stateLabel: 'not installed' }
+      }[x];
+      return {
+        ...m, name: d.key, ver: d.ver || '—', pool: d.pool, fg: x === 'missing' ? MUT : INK,
+        canSign: x === 'out', canCopy: x === 'missing', isDone: x === 'in', copyLabel: s.copied ? 'Copied' : 'Copy',
+        sign: () => { this.setState({ codex: 'waiting' }); this.later(2200, () => this.setState({ codex: 'in' })); },
+        copy: () => { this.setState({ copied: true }); this.later(1400, () => this.setState({ copied: false })); }
+      };
+    });
+    const aDone = st.codex === 'in';
+
+    const poolDefs = [
+      { name: 'claude-sub', win: '5h · 7d', hours: '09–19', h0: 9, h1: 19 },
+      { name: 'chatgpt-sub', win: '5h · 7d', hours: '09–19', h0: 9, h1: 19 },
+      { name: 'api-key', win: '$50 / mo', hours: 'any', h0: 0, h1: 0 }
+    ];
+    const pools = poolDefs.map((p) => {
+      const r = s.res[p.name];
+      const capped = r === undefined;
+      return {
+        name: p.name, win: p.win, hours: p.hours, hFg: capped ? MUT : '#CECDC3',
+        hx: (p.h0 / 24 * 100).toFixed(2), hw: ((p.h1 - p.h0) / 24 * 100).toFixed(2),
+        hoursLabel: capped ? 'no owner hours' : 'owner hours ' + p.hours,
+        resLabel: capped ? 'cap only' : 'reserve ' + (r * 10) + '%',
+        cells: capped ? [] : Array.from({ length: 10 }, (_, i) => ({
+          on: i < r ? 'true' : 'false', pct: (i + 1) * 10, bg: i < r ? INK : '#343331',
+          pick: () => this.setState({ res: { ...s.res, [p.name]: i + 1 === r ? i : i + 1 } })
+        }))
+      };
+    });
+
+    const devices = s.added ? [{ name: 'nrf52-dk', port: '/dev/tty.usbmodem1 · local' }] : [];
+    const ports = s.added ? [] : [{ port: '/dev/tty.usbmodem1', chip: 'J-Link · nRF52840', guess: 'nrf52-dk', add: () => this.setState({ added: true }) }];
+
+    const lines = 9 + (aDone ? 2 : 0) + (s.added ? 2 : 0);
+    const steps = [fOn, aDone, s.added];
+    return {
+      progress: steps.map((d, i) => ({ c: d ? INK : (i === steps.indexOf(false) ? '#6F6E69' : '#343331'), label: (d ? 'done ' : 'open ') + (i + 1) })),
+      fNode: fN.bg, fNodeBd: fN.bd, fNodeCls: fBusy ? 'run' : '',
+      fOn, fOff: s.foreman === 'off',
+      fTitle: fOn ? 'Running' : fBusy ? 'Starting…' : 'Not running',
+      fSub: fOn ? 'pid 4182 · ~/.holt/holt.sock' : fBusy ? 'holt foreman install' : 'the app talks to it over a local socket',
+      fRing: fOn ? INK : BLUE, fDash: fOn ? '120 200' : fBusy ? '40 200' : '0 200', fCore: fOn ? INK : DIM,
+      startForeman: () => { this.setState({ foreman: 'starting' }); this.later(1600, () => this.setState({ foreman: 'on' })); },
+      agents, aNode: aDone ? INK : AMB, aNodeBd: aDone ? INK : AMB,
+      pools, hourTicks: [6, 12, 18].map((h) => ({ x: (h / 24 * 100).toFixed(2) })),
+      pNode: s.added ? INK : '#1C1B1A', pNodeBd: s.added ? INK : '#6F6E69',
+      runners: [{ name: 'local', labels: [{ t: 'macos' }, { t: 'arm64' }], c: INK }, { name: 'cloud', labels: [{ t: 'linux' }], c: '#6F6E69' }],
+      devices, ports,
+      diff: s.saved ? 'written' : '+' + lines + ' lines',
+      saveOff: fOn ? 'false' : 'true',
+      saveLabel: s.saved ? 'Saved' : 'Write config',
+      save: () => { if (fOn) this.setState({ saved: true }); }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Add project</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+button,input,textarea{font-family:inherit}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.b1{background:#CECDC3;color:#1C1B1A;border:1px solid #CECDC3;transition:background-color .15s ease, transform .06s ease}
+.b1:hover{background:#E6E4D9}
+.b1:active{transform:translateY(1px)}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease, background-color .15s ease, transform .06s ease}
+.b2:hover{border-color:#6F6E69;background:#2E2D2B}
+.b2:active{transform:translateY(1px)}
+.done{transition:background-color .15s ease}
+.done:hover{background:#242322}
+.ed{background:transparent;color:#CECDC3;border:1px solid transparent;transition:border-color .15s ease, background-color .15s ease}
+.ed:hover{border-color:#403E3C}
+.ed:focus{outline:none;border-color:#66A0C8;background:#1C1B1A}
+.guess{border-bottom:1px dashed #6F6E69}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+.run{animation:blink 1.2s steps(2, jump-none) infinite}
+@keyframes wait{0%,100%{opacity:1}50%{opacity:.45}}
+.wait{animation:wait 3s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.run,.wait{animation:none}}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.45">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="none" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 10px 48px 72px 48px; box-sizing: border-box">
+    <div style="max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px">
+      <header data-tauri-drag-region style="display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <span class="k" style="margin-right: auto">holt / add project</span>
+        <span style="font: 11px 'Geist Mono', monospace; color: #878580">holt init</span>
+      </header>
+
+      <h1 style="margin: 0; display: flex; flex-direction: column; gap: 10px"><span style="font: 500 13px 'Geist Mono', monospace; color: #878580">~/Projects/fw</span><span style="font-size: 40px; font-weight: 300; line-height: 1.05; letter-spacing: -0.03em">fw</span></h1>
+
+      <ol style="list-style: none; margin: 0; padding: 0 0 0 48px; position: relative; display: flex; flex-direction: column; gap: 6px">
+        <span aria-hidden="true" style="position: absolute; left: 4px; top: 22px; bottom: 22px; width: 1px; background: #403E3C"></span>
+        <sc-for list="{{ steps }}" as="s" hint-placeholder-count="5">
+          <li style="position: relative">
+            <span aria-hidden="true" class="{{ s.nodeCls }}" style="position: absolute; left: -48px; top: 18px; width: 9px; height: 9px; box-sizing: border-box; background: {{ s.nodeBg }}; border: 1.5px solid {{ s.nodeBd }}; transform: {{ s.rot }}"></span>
+
+            <sc-if value="{{ s.closed }}" hint-placeholder-val="{{ true }}">
+              <button class="done" type="button" onClick="{{ s.open }}" aria-label="Edit {{ s.label }}" style="width: 100%; display: grid; grid-template-columns: 28px 140px minmax(0, 1fr); align-items: center; gap: 12px; min-height: 46px; padding: 0 10px; text-align: left; background: transparent; border: 0; color: {{ s.fg }}; cursor: {{ s.cursor }}">
+                <span style="font: 11px 'Geist Mono', monospace; color: #6F6E69">{{ s.n }}</span>
+                <span style="font-size: 14px">{{ s.label }}</span>
+                <span style="font: 12px 'Geist Mono', monospace; color: #878580; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ s.sum }}</span>
+              </button>
+            </sc-if>
+
+            <sc-if value="{{ s.isOpen }}" hint-placeholder-val="{{ false }}">
+              <section class="fr" aria-label="{{ s.label }}" style="display: flex; flex-direction: column; gap: 20px; padding: 20px 24px 22px 24px; margin: 4px 0 10px 0">
+                <span style="display: flex; align-items: baseline; gap: 12px"><span style="font: 11px 'Geist Mono', monospace; color: #6F6E69">{{ s.n }}</span><span style="font-size: 17px; font-weight: 500">{{ s.label }}</span></span>
+
+                <!-- folder -->
+                <sc-if value="{{ s.isFolder }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-direction: column; gap: 14px">
+                    <div style="display: flex; gap: 8px"><input class="ed" aria-label="Folder" value="~/Projects/fw" style="flex: 1 1 auto; padding: 8px 10px; font: 13px 'Geist Mono', monospace; border-color: #403E3C"><button class="b2" type="button" style="min-height: 36px; padding: 0 14px; font-size: 13px; cursor: pointer">Choose…</button></div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 6px">
+                      <sc-for list="{{ found }}" as="f" hint-placeholder-count="4"><span style="font: 11.5px 'Geist Mono', monospace; color: #CECDC3; border: 1px solid #403E3C; padding: 3px 8px">{{ f.t }}</span></sc-for>
+                    </div>
+                  </div>
+                </sc-if>
+
+                <!-- config -->
+                <sc-if value="{{ s.isConfig }}" hint-placeholder-val="{{ true }}">
+                  <div style="display: flex; flex-direction: column">
+                    <sc-for list="{{ config }}" as="g" hint-placeholder-count="5">
+                      <div style="display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; padding: 12px 0; border-top: 1px solid #2E2D2B">
+                        <span class="k" style="padding-top: 7px">{{ g.k }}</span>
+                        <div style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
+                          <sc-for list="{{ g.rows }}" as="r" hint-placeholder-count="2">
+                            <div style="display: grid; grid-template-columns: 14px 92px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 30px">
+                              <span aria-label="{{ r.how }}" title="{{ r.how }}" style="width: 8px; height: 8px; box-sizing: border-box; background: {{ r.mBg }}; border: 1.5px solid {{ r.mBd }}"></span>
+                              <span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">{{ r.name }}</span>
+                              <input class="ed {{ r.cls }}" aria-label="{{ g.k }} {{ r.name }}" value="{{ r.v }}" style="min-width: 0; padding: 4px 6px; font: 12.5px 'Geist Mono', monospace">
+                              <span style="font: 11px 'Geist Mono', monospace; color: {{ r.noteFg }}">{{ r.note }}</span>
+                            </div>
+                          </sc-for>
+                        </div>
+                      </div>
+                    </sc-for>
+                    <div style="display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; padding: 12px 0 0 0; border-top: 1px solid #2E2D2B; align-items: center">
+                      <span class="k">Merge</span>
+                      <span role="radiogroup" aria-label="Merging" style="display: flex; gap: 0">
+                        <sc-for list="{{ land }}" as="l" hint-placeholder-count="2"><button class="b2" type="button" role="radio" aria-checked="{{ l.on }}" onClick="{{ l.pick }}" style="min-height: 32px; padding: 0 14px; font: 12px 'Geist Mono', monospace; cursor: pointer; margin-right: -1px; background: {{ l.bg }}; color: {{ l.fg }}">{{ l.t }}</button></sc-for>
+                        <span style="margin-left: 14px; align-self: center; font: 11px 'Geist Mono', monospace; color: #878580">{{ landNote }}</span>
+                      </span>
+                    </div>
+                  </div>
+                </sc-if>
+
+                <!-- direction -->
+                <sc-if value="{{ s.isDirection }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 28px">
+                    <label style="grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px"><span class="k">Vision</span><textarea class="ed" rows="2" placeholder="What this project is for, in one or two lines." style="resize: vertical; font-size: 20px; font-weight: 300; line-height: 1.4; padding: 8px 10px; margin: 0 -11px; border-color: #343331">Firmware for the field sensor: months on a coin cell, readings you can trust.</textarea></label>
+                    <label style="display: flex; flex-direction: column; gap: 8px"><span class="k">Pillars</span><textarea class="ed" rows="3" style="resize: vertical; font: 13px/1.8 'Geist Mono', monospace; padding: 8px 10px; margin: 0 -11px; border-color: #343331">power
+accuracy
+ota safety</textarea></label>
+                    <label style="display: flex; flex-direction: column; gap: 8px"><span class="k">Now</span><textarea class="ed" rows="3" placeholder="01  …" style="resize: vertical; font: 13px/1.8 'Geist Mono', monospace; padding: 8px 10px; margin: 0 -11px; border-color: #343331"></textarea></label>
+                    <label style="grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px"><span class="k" style="color: #DA702C">Never · irreversible</span><textarea class="ed" rows="2" style="resize: vertical; font: 13px/1.8 'Geist Mono', monospace; padding: 8px 10px; margin: 0 -11px; border-color: #343331">✕  change the flash layout without a migration
+✕  a cloud dependency</textarea></label>
+                  </div>
+                </sc-if>
+
+                <!-- check -->
+                <sc-if value="{{ s.isCheck }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-direction: column; gap: 14px">
+                    <div style="display: flex; flex-direction: column; border-top: 1px solid #2E2D2B">
+                      <sc-for list="{{ checks }}" as="c" hint-placeholder-count="5">
+                        <div style="display: flex; flex-direction: column; border-bottom: 1px solid #2E2D2B">
+                          <div style="display: grid; grid-template-columns: 16px 200px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 38px">
+                            <span aria-label="{{ c.state }}" class="{{ c.cls }}" style="width: 10px; height: 10px; box-sizing: border-box; background: {{ c.bg }}; border: 1.5px solid {{ c.bd }}"></span>
+                            <span style="font: 12.5px 'Geist Mono', monospace">{{ c.name }}</span>
+                            <span style="font: 12px 'Geist Mono', monospace; color: #878580; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ c.cmd }}</span>
+                            <span style="font: 11px 'Geist Mono', monospace; color: {{ c.tFg }}">{{ c.t }}</span>
+                          </div>
+                          <sc-if value="{{ c.failed }}" hint-placeholder-val="{{ false }}"><pre style="margin: 0 0 10px 28px; padding: 10px 12px; background: #1C1B1A; border-left: 2px solid #DA702C; font: 12px/1.6 'Geist Mono', monospace; color: #C3C1B8; white-space: pre-wrap">{{ c.out }}</pre></sc-if>
+                        </div>
+                      </sc-for>
+                    </div>
+                    <span style="display: flex; align-items: center; gap: 12px"><button class="b2" type="button" onClick="{{ runCheck }}" style="min-height: 34px; padding: 0 14px; font-size: 13px; cursor: pointer">{{ runLabel }}</button><span style="font: 12px 'Geist Mono', monospace; color: {{ checkFg }}">{{ checkSum }}</span></span>
+                  </div>
+                </sc-if>
+
+                <!-- share -->
+                <sc-if value="{{ s.isShare }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-direction: column; gap: 16px">
+                    <div role="img" aria-label="{{ shareLabel }}" style="display: flex; height: 36px; gap: 2px">
+                      <sc-for list="{{ shares }}" as="p" hint-placeholder-count="3"><span style="flex: {{ p.n }} 1 0; display: flex; align-items: center; padding: 0 10px; background: {{ p.bg }}; color: {{ p.fg }}; font: 12px 'Geist Mono', monospace; transition: flex-grow .25s ease; overflow: hidden; white-space: nowrap">{{ p.name }} {{ p.pct }}%</span></sc-for>
+                    </div>
+                    <span style="display: flex; align-items: center; gap: 8px">
+                      <span style="font: 12px 'Geist Mono', monospace; color: #9F9D96; margin-right: 6px">fw share</span>
+                      <button class="b2" type="button" aria-label="Less" onClick="{{ shareDown }}" style="width: 32px; height: 32px; cursor: pointer; font: 14px 'Geist Mono', monospace">−</button>
+                      <span style="width: 28px; text-align: center; font: 300 20px Geist, sans-serif">{{ share }}</span>
+                      <button class="b2" type="button" aria-label="More" onClick="{{ shareUp }}" style="width: 32px; height: 32px; cursor: pointer; font: 14px 'Geist Mono', monospace">+</button>
+                    </span>
+                  </div>
+                </sc-if>
+
+                <span style="display: flex; align-items: center; gap: 10px; padding-top: 4px">
+                  <sc-if value="{{ s.hasBack }}" hint-placeholder-val="{{ true }}"><button class="b2" type="button" onClick="{{ back }}" style="min-height: 38px; padding: 0 14px; font-size: 13px; cursor: pointer">Back</button></sc-if>
+                  <button class="b1" type="button" onClick="{{ next }}" style="margin-left: auto; min-height: 38px; padding: 0 18px; font-size: 13px; font-weight: 500; cursor: pointer">{{ nextLabel }}</button>
+                </span>
+              </section>
+            </sc-if>
+          </li>
+        </sc-for>
+      </ol>
+
+      <sc-if value="{{ added }}" hint-placeholder-val="{{ false }}">
+        <div class="fr" style="display: flex; align-items: center; gap: 14px; padding: 16px 22px">
+          <span aria-hidden="true" style="width: 9px; height: 9px; background: #CECDC3"></span>
+          <span style="font-size: 14px">fw is on the foreman’s list.</span>
+          <span style="font: 12px 'Geist Mono', monospace; color: #878580">.factory/ committed · next: add ideas, or let research find some</span>
+          <a href="Board.dc.html" style="margin-left: auto; font: 12px 'Geist Mono', monospace; color: #CECDC3">Board →</a>
+        </div>
+      </sc-if>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1180}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { step: 1, land: 'pr', runs: 0, phase: 'idle', at: -1, share: 1, added: false };
+    this.timers = [];
+  }
+  componentWillUnmount() { this.timers.forEach(clearTimeout); }
+  renderVals() {
+    const s = this.state;
+    const INK = '#CECDC3', BLUE = '#66A0C8', AMB = '#DA702C', DIM = '#6F6E69';
+    const CHECKS = [
+      { name: 'records', cmd: '.factory/ schema' },
+      { name: 'sync-agents', cmd: 'AGENTS.md · CLAUDE.md · GEMINI.md' },
+      { name: 'quick', cmd: 'pio check --fail-on-defect high' },
+      { name: 'standard', cmd: 'pio test -e native' },
+      { name: 'irreversible', cmd: 'platformio.ini · src/flash_layout.h' }
+    ];
+    // first run fails `standard`; the owner fixes it in the repo, the second run passes
+    const failAt = s.runs === 1 ? 3 : -1;
+    const checks = CHECKS.map((c, i) => {
+      let st = 'off';
+      if (s.phase !== 'idle') st = i < s.at ? (i === failAt ? 'fail' : 'ok') : i === s.at && s.phase === 'running' ? 'run' : 'off';
+      if (s.phase === 'done') st = i === failAt ? 'fail' : 'ok';
+      const look = {
+        ok: { bg: INK, bd: INK, cls: '', t: (0.4 + i * 0.7).toFixed(1) + 's', tFg: '#878580' },
+        fail: { bg: AMB, bd: AMB, cls: '', t: 'exit 1', tFg: AMB },
+        run: { bg: BLUE, bd: BLUE, cls: 'run', t: '…', tFg: BLUE },
+        off: { bg: 'transparent', bd: '#403E3C', cls: '', t: '', tFg: '#878580' }
+      }[st];
+      return { ...c, ...look, state: st, failed: st === 'fail', out: 'test/test_adc.cpp:41  calibrate_zero  expected 0, got 3\n1 failed · 23 passed' };
+    });
+    const green = s.phase === 'done' && failAt < 0;
+    const runCheck = () => {
+      if (s.phase === 'running') return;
+      const runs = s.runs + 1;
+      this.setState({ runs, phase: 'running', at: 0 });
+      CHECKS.forEach((_, i) => this.timers.push(setTimeout(() => this.setState({ at: i + 1, phase: i + 1 === CHECKS.length ? 'done' : 'running' }), 520 * (i + 1))));
+    };
+
+    const others = [{ name: 'otty', n: 2 }, { name: 'holt', n: 1 }];
+    const all = [...others, { name: 'fw', n: s.share, mine: true }];
+    const sum = all.reduce((a, p) => a + p.n, 0);
+    const shares = all.map((p) => ({ name: p.name, n: p.n, pct: Math.round(p.n / sum * 100), bg: p.mine ? INK : '#2E2D2B', fg: p.mine ? '#1C1B1A' : '#9F9D96' }));
+
+    const defs = [
+      { key: 'folder', label: 'Folder', sum: 'git · main · platformio.ini · Makefile' },
+      { key: 'config', label: 'Config', sum: '3 check levels · 2 irreversible paths · merge ' + s.land },
+      { key: 'direction', label: 'Direction', sum: 'vision · 3 pillars · 2 never', owner: true },
+      { key: 'check', label: 'Check', sum: green ? 'green' : 'not green yet' },
+      { key: 'share', label: 'Share', sum: 'fw ' + s.share + ' of ' + sum }
+    ];
+    const last = defs.length - 1;
+    const steps = defs.map((d, i) => {
+      const open = i === s.step && !s.added, done = i < s.step || s.added;
+      const node = done ? { nodeBg: INK, nodeBd: INK } : open ? (d.owner ? { nodeBg: AMB, nodeBd: AMB } : { nodeBg: '#1C1B1A', nodeBd: INK }) : { nodeBg: '#1C1B1A', nodeBd: '#403E3C' };
+      return {
+        ...d, ...node, n: '0' + (i + 1), isOpen: open, closed: !open,
+        nodeCls: open && d.owner ? 'wait' : '', rot: d.owner ? 'rotate(45deg)' : 'none',
+        fg: done ? INK : DIM, cursor: done ? 'pointer' : 'default', sum: done ? d.sum : '',
+        hasBack: i > 0,
+        isFolder: d.key === 'folder', isConfig: d.key === 'config', isDirection: d.key === 'direction', isCheck: d.key === 'check', isShare: d.key === 'share',
+        open: () => { if (done && !s.added) this.setState({ step: i }); }
+      };
+    });
+
+    const mark = (how) => how === 'found' ? { mBg: INK, mBd: INK, cls: '', how: 'found in the repo' } : { mBg: 'transparent', mBd: DIM, cls: 'guess', how: 'guessed — check it' };
+    const row = (name, v, how, note, noteFg) => ({ name, v, ...mark(how), note: note || '', noteFg: noteFg || '#878580' });
+    const config = [
+      { k: 'Verify', rows: [row('quick', 'pio check --fail-on-defect high', 'found', 'on stop'), row('standard', 'pio test -e native', 'found', 'before merge'), row('full', 'pio test -e nrf52', 'guess', 'needs device:nrf52-dk', BLUE)] },
+      { k: 'Manifests', rows: [row('deps', 'platformio.ini', 'found', 'added dep = irreversible', AMB)] },
+      { k: 'Irreversible', rows: [row('paths', 'src/flash_layout.h', 'found', 'irreversible', AMB), row('', 'src/ota/**', 'guess', 'irreversible', AMB)] },
+      { k: 'Risk', rows: [row('high', 'src/ble/** src/ota/**', 'guess'), row('normal', 'everything else', 'found')] },
+      { k: 'Needs', rows: [row('hil', 'device:nrf52-dk', 'guess', 'from Setup')] }
+    ];
+
+    const go = (i) => this.setState({ step: Math.max(0, Math.min(last, i)) });
+    const nextBlocked = s.step === 3 && !green;
+    return {
+      steps, found: [{ t: 'git · main · 412 commits' }, { t: 'remote github' }, { t: 'platformio.ini' }, { t: 'Makefile' }, { t: 'test/' }],
+      config,
+      land: ['local', 'pr'].map((t) => ({ t, on: s.land === t ? 'true' : 'false', bg: s.land === t ? '#2E2D2B' : 'transparent', fg: s.land === t ? '#E6E4D9' : '#9F9D96', pick: () => this.setState({ land: t }) })),
+      landNote: s.land === 'pr' ? 'one PR per step · gh' : 'fast-forward main',
+      checks, runCheck,
+      runLabel: s.phase === 'running' ? 'Running…' : s.runs ? 'Run again' : 'Run check',
+      checkSum: s.phase === 'running' ? '' : green ? 'green' : s.phase === 'done' ? 'fix it in the repo, then run again' : '',
+      checkFg: green ? INK : AMB,
+      shares, share: s.share, shareLabel: shares.map((p) => p.name + ' ' + p.pct + '%').join(', '),
+      shareDown: () => this.setState({ share: Math.max(1, s.share - 1) }),
+      shareUp: () => this.setState({ share: Math.min(9, s.share + 1) }),
+      back: () => go(s.step - 1),
+      next: () => { if (nextBlocked) return runCheck(); if (s.step === last) this.setState({ added: true }); else go(s.step + 1); },
+      nextLabel: s.step === last ? 'Add project' : nextBlocked ? (s.phase === 'running' ? 'Checking…' : 'Run check') : 'Next',
+      added: s.added
+    };
+  }
+}
+</script>
+</body>
+</html>

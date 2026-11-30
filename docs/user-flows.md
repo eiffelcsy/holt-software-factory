@@ -10,9 +10,9 @@ read the digest, and answer a few items in **Needs you**.
 
 | Surface | For |
 | --- | --- |
-| Menu-bar icon | A count of what waits on you, pool use at a glance, pause |
-| App window | Board, Item, Now, Needs you, Usage, Health, Direction |
-| Notification | Something waits on you; click opens that item. Phone push mirrors it, read-only by design |
+| Menu-bar icon | A count of what waits on you, account use at a glance, pause |
+| App window | Board, Item, Now, Needs you, Usage, Health, Direction, Docs |
+| Notification | A batch reached Needs you at a sitting; click opens it. Phone push mirrors it, read-only by design |
 | Digest | Once a day: shipped, merged, waiting on you, usage vs budget, health |
 | CLI | Setup, scripting, and everything the app does |
 
@@ -25,7 +25,7 @@ In the app's **Setup**, on first launch, or with the CLI:
 2. **Agents.** Setup shows each agent CLI (`claude`, `codex`, `gemini`): installed, signed in. Sign in through the
    button, which opens that CLI's own login. The foreman runs as your user and uses those logins; workers never
    see them, and Holt never handles your credentials.
-3. **Pools, runners and devices.** Fill in the forms; connected serial ports are offered as devices. They're saved
+3. **Accounts, runners and devices.** Fill in the forms; connected serial ports are offered as devices. They're saved
    to `~/.holt/config.yaml` (§7.3, §7.4).
 
 The app lives in the menu bar from then on. On a headless machine, use `holt foreman install` and edit
@@ -36,14 +36,18 @@ The app lives in the menu bar from then on. On a headless machine, use `holt for
 In **Add project**, or `holt init` in the repo:
 
 1. **Pick the folder.** Holt registers it and writes `.factory/`, with a `config.yaml` filled from the manifests
-   and verify commands it finds.
-2. **Review the detected config:** verify tiers, dependency manifests, door paths, risk classes, `needs`
+   and check commands it finds.
+2. **Review the detected config:** check levels, dependency manifests, irreversible paths, risk levels, `needs`
    (§6, §7.4, §8). Fix anything it guessed wrong.
-3. **Write direction.md:** vision, pillars, current priorities, no-go list. This is the one document Holt can't
-   write for you, and the one that steers everything.
+3. **Brief the direction.** Write the main idea in a few lines, and any vision, pillars, priorities or no-gos you
+   already have. A worker reads it and the repo and drafts every section of direction.md, marking what it inferred
+   and asking at most three questions. Approve it, edit and approve, or ask for a redraft with a note. This is the
+   document that steers everything, so nothing runs until you approve it.
 4. **Check.** The app runs `sync-agents` and `check` and shows what fails; fix it until it's green.
 5. **Set the share** against your other projects.
-6. Add a few ideas of your own (flow 4), or let research find some.
+6. **Start.** A new project waits, paused, until you press Start (`holt resume <project>`); it needs an approved
+   direction and a green check.
+7. Add a few ideas of your own (flow 4), or let research find some.
 
 Existing records from another process come in through an importer, as Otty's will (§14).
 
@@ -55,12 +59,32 @@ Existing records from another process come in through an importer, as Otty's wil
 
 To see work in progress, open **Now**: each active run with its agent, step, last work-log line, PR and CI.
 
+### What runs, and when
+
+- **Right after Start**, only research and prioritise run, within the overhead budget. Nothing is built until you
+  approve ideas in the idea review (flow 5).
+- **Research** runs when a project is low on ideas waiting for you, not on a clock alone, so it never piles up
+  a backlog you haven't read.
+- **Usage is paced, not spent greedily.** All your connected accounts are planned as one pool. Each account's week
+  is split over its remaining windows (more outside `owner_hours`, your `reserve` held back inside them), and each
+  window's share is spread across the window, so Holt never burns a five-hour window in its first hour and you
+  can always use your own subscription. Near a reset, any unspent share is used rather than lost.
+- **Builds** run when a step is ready and an account is within its pace: the project furthest below its share,
+  then its best step by value per effort, then the first worker in that stage's route with pace to spare.
+- **Your review never slows Holt.** Only the item that needs you waits; everything else keeps going, however much
+  is unread. What needs you arrives in batches at your `owner.sittings` (start: once a day, with the digest), so
+  asks are spread as far apart as they can be, and Holt times the steps that will ask so each lands in a batch.
+- **Capacity goes unused only when nothing is ready**: no approved step, no refactor or test step, and research
+  already at its floor. The digest says so, because only your approvals add work.
+- **Usage** shows the result: each account against its pace line, what is scheduled into which window, and any
+  capacity left unused because nothing was ready.
+
 ## 4. Add an idea
 
 **New idea** on the Board, or `holt new`. Your ideas are `source: owner` and trusted, unlike research's or
-issues'. Give it a title and a few lines; groom scores it against direction.md and sizes it.
+issues'. Give it a title and a few lines; the prioritise stage scores it against direction.md and sizes it.
 
-## 5. Direction review: approve ideas
+## 5. Idea review: approve ideas
 
 When: the review comes up in Needs you, batched, so you do this in one sitting rather than item by item.
 
@@ -68,28 +92,28 @@ When: the review comes up in Needs you, batched, so you do this in one sitting r
    or issues) are marked, and their text is quoted, never followed.
 2. Approve, or reject with a reason. Rejected and parked items keep the reason, so they don't come back unchanged.
 3. An approved idea gets a plan with steps and done_when, which is scheduled straight away. This is your only gate
-   before building: a plan is reversible, and anything irreversible in it stops at a door (flow 6). If a plan
+   before building: a plan is reversible, and anything irreversible in it waits for you (flow 6). If a plan
    looks wrong on the Board, park it.
 
-## 6. Answer a door-1 question
+## 6. Answer an irreversible-change question
 
 When: a build reaches something irreversible: a migration, a new dependency, a public API or wire shape (§6).
 
-1. The notification opens the question: the choice, two or three options, a recommendation.
+1. The question arrives in the next batch; the notification opens it: the choice, two or three options, a recommendation.
 2. Pick an option, or write your own answer. Only that item waits; everything else kept going.
-3. The answer is recorded and the step resumes. The merge queue refuses an unapproved door 1, so nothing slips past.
+3. The answer is recorded and the step resumes. The merge queue refuses an unapproved irreversible change, so nothing slips past.
 
 ## 7. Unstick a failed item
 
 When: an item failed verification N times and came to you.
 
-1. Open it: the brief, the check results, the work log's last "Next" and "Open".
-2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next agent; **split** the step,
+1. Open it: the report, the check results, the work log's last "Next" and "Open".
+2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next worker; **split** the step,
    which goes back to planning for that step only; **park** it with a reason; or **take** it yourself (flow 10).
 
 ## 8. Approve a release
 
-1. The release shows its items' briefs and every door-1 decision it contains.
+1. The release shows its items' reports and every irreversible decision it contains.
 2. Approve, and the foreman tags `vX.Y.Z`, publishes the generated changelog and closes the linked issues. Or hold
    it; merged work stays on `main` until a later release.
 
@@ -97,32 +121,36 @@ Merges are not your gate; releases are.
 
 ## 9. Steer
 
-- **Change direction:** edit direction.md in the **Direction** view. Groom re-sorts the board against it; drift
-  from it shows in the digest.
+- **Change direction:** edit direction.md in the **Direction** view, or give it a new brief to redraft. The prioritise stage re-sorts the board against it;
+  work off direction shows in the digest.
+- **Edit a doc:** open it in **Docs**, change what you need and save; it is committed at once, with no step or queue.
+  Give a new doc its `kind` (and `paths` if it's a reference) so workers in that area are pointed at it.
 - **Change priorities between projects:** change their `share`s.
-- **Check usage:** **Usage** shows each pool's estimated use, the reserve kept for you, each project's share, and
-  what's scheduled into which window.
-- **Pause** everything from the menu bar, or one project (`holt pause <project>`), with an optional end time.
-  Nothing new starts; running steps finish. To stop a run now, stop it from **Now**; the next agent resumes from
+- **Check usage:** **Usage** shows each account's use against its pace line, the reserve kept for you, each
+  project's share, and what's scheduled into which window.
+- **Change when Holt asks you:** set `owner.sittings` to the times you want batches, once a day or more.
+- **Pause** everything from the menu bar or nav, or one project from its menu (`holt pause <project>`), with an
+  optional end time. Nothing new starts; running steps finish. **Resume** (`holt resume`) is the same control.
+  To stop a run now, stop it from **Now**; the next worker resumes from
   its work log.
 - **Health:** **Health** shows §10's metrics. Holt acts on them itself (smaller steps, refactor steps, review back
   on); you only read it when the digest flags something.
 
 ## 10. Work alongside Holt
 
-You still write code yourself. Inside `owner_hours`, each pool keeps a `reserve` for your own sessions, so Holt
+You still write code yourself. Inside `owner_hours`, each account keeps a `reserve` for your own sessions, so Holt
 doesn't drain the limits you need.
 
 - **Take a step:** `holt take <id>` (or **Take** on the item). The foreman schedules nothing on it. Work on the
-  step's branch; the work log says what's done and what's next, the same handoff an agent uses. Keep it updated,
-  and `holt give <id>` if you want agents to finish it.
-- **Land your own work:** `holt land <branch>`. Your branch goes through the same merge queue and checks as any
-  step; your door 1s count as approved. Don't push to `main` directly: only the foreman writes it.
+  step's branch; the work log says what's done and what's next, the same one a worker uses. Keep it updated,
+  and `holt give <id>` if you want workers to finish it.
+- **Merge your own work:** `holt merge <branch>`. Your branch goes through the same merge queue and checks as any
+  step; your irreversible changes count as approved. Don't push to `main` directly: only the foreman writes it.
 
 ## 11. Audit a sample
 
-About one item in ten (`audit.rate`) comes to Needs you for a deep look. Read its diff against its brief and
-record `ok`, or `hid` with a note. `hid` tightens review for that risk class.
+About one item in ten (`audit.rate`) comes to Needs you for a deep look. Read its diff against its report and
+record `ok`, or `missed` with a note. `missed` tightens review for that risk level.
 
 ## From the phone
 

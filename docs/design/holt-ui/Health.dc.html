@@ -37,9 +37,9 @@ a:hover{color:#E6E4D9}
     <dc-import name="Nav" active="health" hint-size="232px,960px"></dc-import>
   </div>
 
-  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+  <main style="flex: 999 1 560px; min-width: 0; padding: 10px 48px 72px 48px; box-sizing: border-box">
     <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px">
-      <header style="position: relative; display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+      <header data-tauri-drag-region style="position: relative; display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
         <span class="k" style="margin-right: auto">holt / health · 30 d</span>
         <span style="font: 12px 'Geist Mono', monospace; color: #878580">audit 1/10 · next H-10</span>
 <button class="gq" type="button" aria-label="How to read this page" aria-expanded="{{ guideAria }}" onClick="{{ toggleGuide }}" style="flex: none; width: 28px; height: 28px; font: 500 12px 'Geist Mono', monospace; cursor: pointer">?</button>
@@ -49,7 +49,7 @@ a:hover{color:#E6E4D9}
       
 
       <section aria-label="Where tokens go" style="display: flex; flex-wrap: wrap; align-items: center; gap: 40px">
-        <svg class="ring" width="220" height="220" viewBox="0 0 220 220" role="img" aria-label="Tokens by stage: build 88%, review 4%, research 3%, plan 3%, groom 2%. Process 12% of a 15% budget.">
+        <svg class="ring" width="220" height="220" viewBox="0 0 220 220" role="img" aria-label="Tokens by stage: build 88%, review 4%, research 3%, plan 3%, prioritise 2%. Process 12% of a 15% budget.">
           <sc-for list="{{ segs }}" as="s" hint-placeholder-count="5"><circle class="seg" cx="110" cy="110" r="92" fill="none" stroke="{{ s.c }}" stroke-width="14" stroke-dasharray="{{ s.dash }}" stroke-dashoffset="{{ s.off }}" transform="rotate(-90 110 110)"><title>{{ s.t }}</title></circle></sc-for>
           <line x1="110" y1="8" x2="110" y2="28" stroke="#DA702C" stroke-width="1.5" transform="rotate(-54 110 110)"></line>
           <text x="110" y="114" text-anchor="middle" fill="#CECDC3" style="font: 300 44px Geist, sans-serif; letter-spacing: -0.03em">12<tspan fill="#878580" style="font-size: 20px">%</tspan></text>
@@ -92,7 +92,7 @@ class Component extends DCLogic {
   constructor(props) { super(props); this.state = { guide: false }; }
   renderVals() {
     const C = 2 * Math.PI * 92;
-    const parts = [['build', 88, '#CECDC3'], ['review', 4, '#9F9D96'], ['research', 3, '#66A0C8'], ['plan', 3, '#6F6E69'], ['groom', 2, '#4D4C49']];
+    const parts = [['build', 88, '#CECDC3'], ['review', 4, '#9F9D96'], ['research', 3, '#66A0C8'], ['plan', 3, '#6F6E69'], ['prioritise', 2, '#4D4C49']];
     let acc = 0;
     const gap = 2;
     const segs = parts.map(([n, v, c]) => {
@@ -122,11 +122,11 @@ class Component extends DCLogic {
       metrics: [
         row('Process overhead', [16, 15.5, 15, 14, 14, 13.5, 13, 12.5, 12, 12], 15, '12%', 'cut lowest-return stage', false),
         row('Revert rate', [2, 1.5, 1, 1, 0.5, 0, 0, 0, 0, 0], 5, '0%', 'auto-merge off for class', false),
-        row('Escapes', [0, 0, 1, 1, 1, 1, 0, 1, 1, 1], 2, '1', 'review on, more doors', false),
+        row('Missed bugs', [0, 0, 1, 1, 1, 1, 0, 1, 1, 1], 2, '1', 'review on, more to you', false),
         row('Verify failures', [22, 21, 19, 18, 17, 16, 15, 15, 14, 14], 20, '14%', 'smaller steps', false),
         row('Lines / feature', [180, 176, 170, 165, 160, 154, 150, 148, 145, 142], 250, '142', 'queue refactor', false),
         row('Churn · queue.ts', [1, 1, 1, 2, 2, 2, 3, 3, 4, 4], 3, '4×', 'refactor before H-6·5', true),
-        row('Drift', [0, 0, 0, 1, 1, 1, 2, 2, 2, 2], 3, '2', 'flag in digest', false)
+        row('Off direction', [0, 0, 0, 1, 1, 1, 2, 2, 2, 2], 3, '2', 'flag in digest', false)
       ]
     };
   }
