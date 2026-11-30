@@ -39,7 +39,11 @@ fn main() -> ExitCode {
         None => {
             let names: Vec<_> = COMMANDS.iter().map(|(n, _)| *n).collect();
             eprintln!("usage: holt <command>\ncommands: {}", names.join(" · "));
-            ExitCode::from(if cmd.is_empty() || cmd == "--help" { 0 } else { 2 })
+            ExitCode::from(if cmd.is_empty() || cmd == "--help" {
+                0
+            } else {
+                2
+            })
         }
     }
 }
@@ -51,7 +55,10 @@ mod tests {
     #[test]
     fn commands_are_unique_and_planned() {
         for (i, (name, item)) in COMMANDS.iter().enumerate() {
-            assert!(!COMMANDS[..i].iter().any(|(n, _)| n == name), "{name} twice");
+            assert!(
+                !COMMANDS[..i].iter().any(|(n, _)| n == name),
+                "{name} twice"
+            );
             assert!(item.starts_with("H-"), "{name} has no roadmap item");
         }
     }
