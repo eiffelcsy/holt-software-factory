@@ -16,8 +16,8 @@ A holt is an otter's den.
    are generated views.
 4. **Files are the protocol.** Any agent that can read files and run a shell can work here. Vendor-specific
    setup is generated from one source.
-5. **Owner reviews decisions.** Reversible choices are made and logged by agents; irreversible ones (one-way doors,
-   §6) wait for the owner. Releases, not merges, are the owner's gate.
+5. **Owner reviews decisions.** Reversible choices are made and logged by workers; irreversible ones (§6) wait
+   for the owner. Releases, not merges, are the owner's gate.
 6. **Lean code.** The smallest change that fully works; reuse before adding; deletion beats addition.
    Maintainability is measured (§10), not hoped for.
 7. **Effort, never time.** Work is sized S / M / L (§4.1). No plan gives days, weeks or hours.
@@ -30,27 +30,27 @@ A holt is an otter's den.
 
 | Role | Who | Does |
 | --- | --- | --- |
-| Owner | You | Sets direction, answers one-way doors, approves releases, audits a sample |
+| Owner | You | Briefs and approves direction, answers irreversible decisions, approves releases, audits a sample |
 | Foreman | Holt's daemon (code) | Picks, schedules and dispatches work, spends usage, merges, reports |
 | Workers | Any coding agent, headless | Research, plan, build, review, one step per run |
-| Checks | Code | Verify tiers, bloat checks, drift, risk class, door detection |
+| Checks | Code | Check levels, size checks, stale paths, risk level, irreversible-change detection |
 
 ## 3. Layout in a project
 
 ```
-AGENTS.md                 canonical agent brief, short; CLAUDE.md is "@AGENTS.md"
+AGENTS.md                 canonical agent instructions, short; CLAUDE.md is "@AGENTS.md"
 src/**/AGENTS.md          generated: the rules for that area only
 .factory/
-  config.yaml             routing, needs, verify tiers, risk, doors, budgets
-  direction.md            vision, pillars, current priorities, no-go list (owner-written)
+  config.yaml             routing, needs, check levels, risk, irreversible paths, budgets
+  direction.md            vision, pillars, current priorities, no-go list (drafted from the owner's brief, owner-approved)
   items/H-12.md           one per idea or plan (§4)
   rules/<slug>.md         one per rule, with what enforces it
   knowledge/<slug>.md     durable lessons and preferences, shared by every agent
-  work/<branch>.md        handoff log for an active branch (§7.5)
+  work/<branch>.md        work log for an active branch (§4.4)
   checks/<slug>.md        manual / smoke checklist steps, by stable slug
 .agents/skills/           portable SKILL.md files; .claude/skills links here
-docs/                     only prose that must stay prose (design, architecture)
-~/.holt/config.yaml       machine: agents, pools, runners, devices, projects and their shares
+docs/<slug>.md            long-form prose with a kind header (§4.6); Holt's views of it are in the app
+~/.holt/config.yaml       machine: agents, accounts, runners, devices, projects and their shares
 ~/.holt/state.db          operational state for every project, outside git: runs, usage, queue, locks, metrics
 ```
 
@@ -64,7 +64,7 @@ project, so their config and the one database are per machine, shared by every p
 ```yaml
 ---
 id: H-12               # allocated by the foreman on main only (§7.1), so branches never collide
-title: Usage pools
+title: Usage accounts
 kind: plan             # idea | plan
 status: planned        # idea · considering · planned · building · built · shipped · parked · rejected
 impact: H              # H | M | L
@@ -74,9 +74,10 @@ depends_on: [H-10]
 source: research/2026-11-29   # owner | research/<date> | issue/<n>; only owner is trusted
 reason:                # required for parked / rejected
 done_when:
-  - The foreman starts nothing on a pool marked empty until its reset time
+  - The foreman starts nothing on an account marked empty until its reset time
 steps:
   - { n: 1, title: Count tokens from headless output, effort: S, status: planned }
+  - { n: 2, title: Store usage, effort: S, status: planned, irreversible: new table in state.db }  # asked before it's built
 ---
 Goal and design, a few short paragraphs at most.
 ```
@@ -104,15 +105,16 @@ A rule with no `enforced_by` fails `holt check`. Rule text is one to three sente
 ### 4.3 Decision (a commit trailer)
 
 ```
-Decision: SQLite index over a JSON scan | over: in-memory | because: 5k items | door: 2
+Decision: SQLite index over a JSON scan | over: in-memory | because: 5k items
 ```
 
 - Written by the builder in the same run, only for a choice a reviewer couldn't guess. Most commits have none;
   an item has at most three.
-- `door: 1` (irreversible) must have been approved first (§6); the merge queue refuses an unapproved one.
+- An irreversible one (§6) ends with `| irreversible` and must have been approved first; the merge queue refuses
+  an unapproved one.
 - No separate decision files. `holt decisions` reads them from git.
 
-### 4.4 Work log (handoff)
+### 4.4 Work log
 
 ```yaml
 ---
@@ -134,39 +136,68 @@ Deleted when the branch merges.
 Short facts any agent needs and the code can't show: preferences, lessons, pitfalls. One per file, with
 `type: preference | lesson | reference`. Replaces each agent's private memory.
 
+### 4.6 Doc
+
+Long-form prose that can't be a record: design, requirements, research, reviews. One per file in `docs/`, with a
+header that tells code what to do with it:
+
+```yaml
+---
+kind: reference            # reference | review | research
+paths: [src/renderer/**]   # reference only: the areas it governs
+---
+```
+
+- **reference**: a worker must follow it. `sync-agents` links it from the nested `AGENTS.md` of its `paths`, so a
+  worker in that area is told to read it and others never load it.
+- **review**: temporary. Each action in it becomes an `idea` item; the doc is deleted once none is left. A review
+  untouched for `limits.stale_merges` merges shows in the digest.
+- **research**: background, no duty to read. Written by the research stage, it is marked untrusted like its ideas.
+
+A worker writes a doc only when its step's `done_when` names one, or as research. Handoffs stay in the work log;
+docs are not a forum or a scratchpad.
+
 ## 5. The loop
 
-| # | Stage | Worker | Gate to start | Output |
+| # | Stage | Who | Starts when | Output |
 | --- | --- | --- | --- | --- |
-| 1 | Research | cheap model, read-only, web | auto, on schedule | notes + `idea` items marked untrusted |
-| 2 | Groom | cheap model | auto | scores, merges duplicates, re-sorts against direction.md |
-| 3 | Plan | strong model | **owner approves** the idea → plan promotion | `plan` item with steps and done_when |
+| 0 | Direction | strong model, read-only repo, no web | the owner's brief | direction.md, once the **owner approves** |
+| 1 | Research | cheap model, read-only, web | auto, when ideas run low (§7.2) | notes + `idea` items marked untrusted |
+| 2 | Prioritise | cheap model | auto | scores, merges duplicates, re-sorts against direction.md |
+| 3 | Plan | strong model | **owner approves** the idea | `plan` item with steps and done_when |
 | 4 | Schedule | foreman (code) | auto | queued steps |
 | 5 | Build | best available agent, one step per run, own worktree | auto | commits + decision trailers + work log |
 | 6 | Verify | checks, then review by risk (§8) | auto | pass, or back to 5 (max N tries), then "needs you" |
-| 7 | Merge | foreman's merge queue | auto, unless a door-1 is unapproved | main |
+| 7 | Merge | merge queue | auto, unless an irreversible change is unapproved | main |
 | 8 | Release | foreman assembles | **owner approves** | tag + generated changelog |
 
-Promotion in stage 3 is batched: the owner approves or rejects proposed ideas in one sitting (the direction
+Approval in stage 3 is batched: the owner approves or rejects proposed ideas in one sitting (the idea
 review). It is the owner's only gate before building: the plan written after it is a reversible choice, so it is
-scheduled without a second approval; anything irreversible in it still stops at a door (§6). That approval is
+scheduled without a second approval; anything irreversible in it still waits for the owner (§6). That approval is
 also the barrier between untrusted research and what gets built.
 
-## 6. Doors
+Stage 0 runs when a project is added and whenever the owner asks for a redraft. The brief is whatever the owner
+has: the main idea, and any vision, pillars, priorities or no-gos, in a few lines. The worker reads it and the repo
+(README, manifests, layout), fills every section of direction.md, marks what it inferred rather than took from the
+brief, and asks at most three questions where the brief leaves a real gap. The draft waits in Needs you: approve,
+edit then approve, or redraft with a note. Nothing else runs on the project before a direction is approved. Later
+changes are a direct edit or a redraft from a new brief.
 
-| Door | Examples | Who decides |
+## 6. Reversible and irreversible changes
+
+| Change | Examples | Who decides |
 | --- | --- | --- |
-| 2: reversible | internal structure, naming, component design, which existing helper to use | agent; logged as a trailer if not obvious |
-| 1: irreversible | schema migrations, stored data formats, public API, IPC or wire shapes, memory or flash layouts, new dependencies, guarded paths, cost, anything against direction.md | owner, before it's built |
+| reversible | internal structure, naming, component design, which existing helper to use | worker; logged as a decision if not obvious |
+| irreversible | schema migrations, stored data formats, public API, IPC or wire shapes, memory or flash layouts, new dependencies, guarded paths, cost, anything against direction.md | owner, before it's built |
 
-Door 1 is detected **in code** from `config.yaml`, never left to the agent's judgement:
-- `doors.paths`: paths and patterns, such as migration folders or a flash layout file.
-- `doors.manifests`: dependency manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`,
-  `platformio.ini`, …). An added dependency is door 1. Holt ships parsers for common formats as adapters; a
-  manifest with no parser counts any change as door 1.
+Irreversible changes are detected **in code** from `config.yaml`, never left to the worker's judgement:
+- `irreversible.paths`: paths and patterns, such as migration folders or a flash layout file.
+- `irreversible.manifests`: dependency manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`,
+  `platformio.ini`, …). An added dependency is irreversible. Holt ships parsers for common formats as adapters; a
+  manifest with no parser counts any change as irreversible.
 
-An agent may also raise one. An agent may also raise one. A door-1 question is short:
-the choice, two or three options, a recommendation. Only that item waits; other work keeps going.
+A worker may also raise one. The question to the owner is short: the choice, two or three options, a
+recommendation. Only that item waits; other work keeps going.
 
 ## 7. Foreman
 
@@ -179,16 +210,39 @@ A local daemon (launchd on macOS, systemd elsewhere), one per machine, serving e
 - One timer set for the next due thing; no polling. Catches up once on wake or launch.
 - **Pause** everything or one project, saved, with an optional end time. Pause starts nothing new; running runs
   finish their step. Stopping a run from **Now** counts as an interruption (§7.5).
+- A new project starts paused. **Start** is the first resume, allowed once direction.md is approved and
+  `holt check` is green.
 - Sole writer of item ids and of `main`.
 - `holt foreman install` writes and loads the launchd or systemd unit.
 
 ### 7.2 Picking work
 
 Ready = unblocked, gate passed, step status `planned`. Order: value per effort, then dependency depth, then age.
-Unanswered door-1 questions are capped (`limits.open_questions`); at the cap the foreman picks work that doesn't
-need the owner.
+**Owner items are spaced, never a brake.** The owner's review never slows the factory; usage comes first.
+- Nothing waits on the owner but the one item that needs them. Unanswered questions, unread releases and
+  audits don't stop or slow other work, and there is no cap on what waits in Needs you.
+- What needs the owner (irreversible questions, releases, idea reviews, audits) reaches Needs you in batches at
+  `owner.sittings` (start: once a day, with the digest), so asks are as far apart as possible. The foreman orders
+  steps so each batch is ready by its sitting: a step that will raise a question is started early enough to ask
+  at the next one, and other work fills the time in between.
+- Merged work never waits for a release; a release candidate is cut at a sitting from whatever has merged.
+- Capacity is left unused only when nothing is ready at all: no approved step, refactor or test step from §10,
+  and research already at `limits.idea_floor`. The digest says so, since only the owner's approvals add work.
 
-Across projects, pools are split by each project's `share`. The next run goes to the ready project furthest below
+**When each stage runs.** Build, verify and merge run whenever a step is ready and an account is within its pace (§7.3). Research
+runs when a project has fewer than `limits.idea_floor` ideas waiting for review, at most once per `research.every`.
+Prioritise runs after research, a new idea or a direction change. So a newly started project only researches and
+prioritises, within `budget.overhead` (§10), until the owner approves its first ideas.
+
+**Each time an account is within its pace**, the foreman decides, in code and in this order:
+1. Project: the ready one furthest below its `share`.
+2. Step: that project's best ready step, by the order above.
+3. Worker: the first agent in the stage's route whose account is within its pace (§7.4); an account whose window
+   is about to reset with its share unspent goes first.
+4. Go: start if the step's cost estimate fits that account's pace; else the step waits for the next account that
+   fits. Long steps prefer windows outside `owner_hours`.
+
+Across projects, accounts are split by each project's `share`. The next run goes to the ready project furthest below
 its share. A project with no ready work leaves its share to the others.
 
 ```yaml
@@ -197,49 +251,58 @@ projects:                 # ~/.holt/config.yaml
   firmware: { path: ~/Projects/fw,   share: 1 }
 ```
 
-### 7.3 Usage pools
+### 7.3 Accounts
 
-Pools are accounts, so they are machine-wide (`~/.holt/config.yaml`), with one ledger in `state.db` for every
+Accounts are the owner's, so they are machine-wide (`~/.holt/config.yaml`), with one usage log in `state.db` for every
 project. Two projects never spend the same subscription twice.
 
 ```yaml
 agents:
-  claude: { run: "claude -p --output-format stream-json", pools: [claude-sub] }
-  codex:  { run: "codex exec --json", pools: [chatgpt-sub] }
-  gemini: { run: "gemini -p --output-format json", pools: [google-sub] }
-  api:    { run: "...", pools: [api-key] }
-pools:
+  claude: { run: "claude -p --output-format stream-json", accounts: [claude-sub] }
+  codex:  { run: "codex exec --json", accounts: [chatgpt-sub] }
+  gemini: { run: "gemini -p --output-format json", accounts: [google-sub] }
+  api:    { run: "...", accounts: [api-key] }
+accounts:
   claude-sub:  { windows: [5h, 7d], reserve: 0.3, owner_hours: "09:00-19:00" }
   chatgpt-sub: { windows: [5h, 7d], reserve: 0.2 }
   api-key:     { monthly_cap_usd: 50 }
 ```
 
-- **Measuring:** no vendor reports what's left, so the foreman keeps its own ledger: tokens per run from each CLI's
-  JSON output; a limit hit marks the pool empty until the reset time in the error; each window's real size is
+- **Measuring:** no vendor reports what's left, so the foreman keeps its own usage log: tokens per run from each CLI's
+  JSON output; a limit hit marks the account empty until the reset time in the error; each window's real size is
   learned from where hits happen. Unofficial meters (ccusage, codex usage tools) are optional, behind an adapter,
   marked fragile.
-- **Spending:** maximise use. The weekly window is the binding limit and an unused 5-hour window is lost, so the
-  week's budget is spread evenly and windows outside `owner_hours` are filled with long build steps. `reserve` is
-  kept for the owner's own sessions inside `owner_hours`, released when the window resets before it would be needed.
-- **Cost estimates** per step come from its effort size, refined from the ledger.
+- **Spending: one plan for the whole pool.** Every connected account is planned together, each in its own units
+  (tokens, messages, dollars). The aim is to use every week fully without burning a window early:
+  - **Week:** each account's weekly limit is split over the windows left in its week, weighted so windows outside
+    `owner_hours` take more and those inside hold `reserve` back for the owner's own sessions.
+  - **Window:** a window's share is paced across it, not spent at once. A run starts only while the account's
+    spend in the window is at or below the share for the time elapsed, plus one step's estimate, so work is
+    spread through the window and the account is never empty when the owner needs it.
+  - **Use it or lose it:** near a window's reset, unspent share and any `reserve` not needed by then go to that
+    account's next steps first. A window cut short by a real limit hit lowers that account's learned size.
+  - **Accounts without windows** (`monthly_cap_usd`) are spread evenly over the month and used last, after the
+    subscriptions, which are lost if unused.
+- **Cost estimates** per step come from its effort size, refined from the usage log.
 
 ### 7.4 Routing
 
 ```yaml
 route:
-  research: [gemini, claude:haiku]
-  groom:    [claude:haiku, codex:mini]
-  plan:     [claude:opus, codex]
-  build:    [claude:opus, codex, gemini]
-  review:   { vendor: different_from_builder }
-needs:                            # per stage or verify tier: labels a runner must have
+  direction:  [claude:opus, codex]
+  research:   [gemini, claude:haiku]
+  prioritise: [claude:haiku, codex:mini]
+  plan:       [claude:opus, codex]
+  build:      [claude:opus, codex, gemini]
+  review:     { vendor: different_from_builder }
+needs:                            # per stage or check level: labels a runner must have
   smoke: [macos]
   hil:   [device:nrf52-dk]
 ```
 
-First choice with capacity wins; a pool hit mid-run falls through to the next agent.
+First choice with capacity wins; a limit hit mid-run falls through to the next agent.
 
-Runners and devices are machine-wide, like pools:
+Runners and devices are machine-wide, like accounts:
 
 ```yaml
 runners:                  # ~/.holt/config.yaml
@@ -261,48 +324,51 @@ slot or a test account. A project names its own resources the same way.
 - Each run is in its own worktree, with a narrow permission allowlist, no access outside the worktree but the
   devices it holds, and caps on steps and tokens.
 - A run ends with: commits, work log updated, `holt check quick` green, or a stated reason it can't be.
-- Interrupted (limit, crash, sleep): the next agent resumes from the work log.
+- Interrupted (limit, crash, sleep): the next worker resumes from the work log.
 
 ### 7.6 Merge queue
 
-Green steps land on `main` one at a time, rebased first; a conflict goes back to stage 5 as its own step.
+Green steps merge into `main` one at a time, rebased first; a conflict goes back to stage 5 as its own step.
 Checklist and smoke steps use slugs, so parallel branches never renumber.
 
 ### 7.7 Git host
 
-- **Branches:** one per step, `h-12/2-ledger-store`, cut from `main`; every run of that step uses it. Its work
-  log is `work/h-12-2-ledger-store.md`. Small branches keep diffs, reviews and reverts small.
-- **Landing**, set by `git.land` in `config.yaml`:
+- **Branches:** one per step, `h-12/2-usage-log`, cut from `main`; every run of that step uses it. Its work
+  log is `work/h-12-2-usage-log.md`. Each step merges on its own, so diffs,
+  reviews and reverts stay small; a whole item is read at its release (§9).
+- **Merging**, set by `git.merge` in `config.yaml`:
   - `local`: no host. The foreman rebases, fast-forwards `main` and pushes if a remote exists.
-  - `pr`: the foreman pushes the branch and opens a PR with the step's brief as its body. It merges by rebase
+  - `pr`: the foreman pushes the branch and opens a PR with the step's report as its body. It merges by rebase
     once green: `holt check standard` plus the host's required checks. Never squash, so trailers survive.
 - **Host adapter:** `open_pr · update_pr · checks · merge · tag_release · list_issues`. GitHub through `gh`
   first; GitLab through `glab` later. No adapter means `local`. Hosts are adapters, like agents (§12).
 - **Who pushes:** only the foreman, with the host CLI's own login. Workers commit in their worktree and have no
   push rights or tokens. Protect `main` so only the foreman can write to it.
-- **Owner edits** from the UI (direction, item status, answers) are record-only commits the foreman makes on `main`.
+- **Owner edits** from the UI (direction, docs, item status, answers) are record-only commits the foreman makes on
+  `main` at once: no step, no queue, no checks beyond the doc header.
 - **Releases** (§9): the foreman tags `vX.Y.Z` on `main` and, with a host, publishes the generated changelog.
 - **Issues:** open host issues are imported as `idea` items marked untrusted (`source: issue/123`), so they reach
-  a build only through the direction review. Shipping the item closes the issue with a link to the release.
+  a build only through the idea review. Shipping the item closes the issue with a link to the release.
 
 ### 7.8 Owner work
 
 - **Take a step:** `holt take <id>` marks it `owner`; the foreman schedules nothing on it. The owner works on the
-  step's branch and keeps its work log. `holt give <id>` hands it back to agents.
-- **Land work:** the owner's branches land through the same queue, `holt land <branch>`: same checks, same
-  door detection, but the owner's door 1s count as approved. So the foreman stays sole writer of `main`.
+  step's branch and keeps its work log. `holt give <id>` hands it back to workers.
+- **Merge own work:** the owner's branches go through the same queue, `holt merge <branch>`: same checks, same
+  detection, but the owner's irreversible changes count as approved. So the foreman stays sole writer of `main`.
 - **Failed items** (§9) offer: retry with a note (added to the work log), split the step (back to stage 3 for
   that step only), park with a reason, or take it.
 
 ## 8. Verification and review
 
 Code first, costing no tokens:
-- the project's verify tiers (`quick` on stop, `standard` before merge, `full` when routes say so)
+- the project's check levels (`quick` on stop, `standard` before merge, `full` when `config.yaml` says so)
 - coverage floors and lint baselines that only go up; a baseline never changes in the PR it excuses
-- **bloat checks:** lines added vs the step's effort (an S over its limit goes back with "simplify"), duplication
+- **size checks:** lines added vs the step's effort (an S over its limit goes back with "simplify"), duplication
   and complexity limits on changed files, new files and exports must have a user, dead code (the project's tool: `knip`, `vulture`, `cargo udeps`, …)
-- drift: every path a doc or rule names exists; views regenerate cleanly
-- risk class from paths (`low | normal | guarded`); door detection (§6)
+- stale paths: every path a doc or rule names exists; views regenerate cleanly; every doc has a valid header
+- stale docs: a reference doc unchanged while its `paths` changed in `limits.stale_merges` merges
+- risk level from paths (`low | normal | guarded`); irreversible-change detection (§6)
 
 Agent review, by risk only:
 
@@ -310,23 +376,24 @@ Agent review, by risk only:
 | --- | --- |
 | low | none beyond checks |
 | normal | one cheap model: the diff and done_when only |
-| guarded or door 1 | strong model from another vendor, plus a security pass |
+| guarded or irreversible | strong model from another vendor, plus a security pass |
 
 Every review records what it caught. A review that catches nothing real in `review.prune_after` runs at a risk
-class is switched off for that class; a rise in escapes (§10) switches it back on.
+level is switched off for that level; a rise in missed bugs (§10) switches it back on.
 
 ## 9. Reporting
 
-- **Brief** per item, assembled by code (no model): the one-line summary, decision trailers, risk class, check
+- **Report** per item, assembled by code (no model): the one-line summary, decision trailers, risk level, check
   results, diff stats, anything not done. Detail is a link, never inline.
-- **Needs you:** one queue: door-1 questions, ideas to approve, releases, items that failed N times, audits.
-- **Digest**, once a day: shipped, merged, waiting on you, usage spent vs budget, health (§10).
-- **Notify** only when something waits on the owner. Notifiers are adapters: the app's native notification first,
-  opening the item it is about; then a phone push (ntfy or similar).
-- **Release:** the foreman assembles the release's briefs and the door-1 decisions in it; the owner approves; the
+- **Needs you:** one queue: direction drafts, irreversible-change questions, ideas to approve, releases, items that failed N times, audits.
+- **Digest**, once a day: shipped, merged, waiting on you, usage spent vs budget, health (§10), stale docs and
+  old reviews (§4.6).
+- **Notify** only when a batch reaches Needs you at a sitting (§7.2). Notifiers are adapters: the app's native
+  notification first, opening the batch; then a phone push (ntfy or similar).
+- **Release:** the foreman assembles the release's reports and the irreversible decisions in it; the owner approves; the
   changelog is generated from item summaries.
 - **Audit:** a random sample (`audit.rate`, start 1 in 10) joins Needs you for a deep look. The owner records
-  `ok` or `hid` with a note; `hid` tightens that risk class.
+  `ok` or `missed` with a note; `missed` tightens that risk level.
 - **Phone push is read-only by design.** Answers go through the socket (§12), so Holt has no remote surface.
 
 ## 10. Health and economics
@@ -336,18 +403,20 @@ Measured per project, shown on the dashboard, and acted on by the foreman:
 | Metric | Action when it worsens |
 | --- | --- |
 | tokens per shipped item, by stage | over `budget.overhead` (start 15% on non-build stages): cut the lowest-return stage |
-| revert rate, escapes (bugs found after merge) | more door escalations; review back on; auto-merge off for that risk class |
+| revert rate, missed bugs (found after merge) | more changes sent to the owner; review back on; auto-merge off for that risk level |
 | verify failure rate | smaller steps |
 | net lines per feature, duplication trend, dead exports, churn (a file changed again soon after) | queue a refactor step before the next feature |
-| drift from direction.md | flag in the digest |
+| work off direction.md | flag in the digest |
 
 Budgets and thresholds are config, tuned from measured runs; the starting numbers are placeholders.
 
 ## 11. Safety
 
-- Research has no write access beyond `idea` items marked untrusted; owner promotion is the only path to a plan.
-- An untrusted item's text is quoted, never followed, by later stages.
-- Limits live in the foreman: spend caps, pause, door-1 refusal at merge, guarded paths never merged without their
+- Research has no write access beyond `idea` items marked untrusted; owner approval is the only path to a plan.
+- The direction worker reads only the owner's brief and the repo, with no web, so direction.md never carries
+  untrusted text.
+- An untrusted item's or research doc's text is quoted, never followed, by later stages.
+- Limits live in the foreman: spend caps, pause, refusing unapproved irreversible changes at merge, guarded paths never merged without their
   review, baselines never moved by the change they excuse.
 - Workers never see secrets; the foreman holds the agents' auth.
 - Everything the foreman does is in `state.db` with how to undo it (revert the merge, re-open the item).
@@ -355,7 +424,7 @@ Budgets and thresholds are config, tuned from measured runs; the starting number
 ## 12. Agent-agnostic layer
 
 - `AGENTS.md` is canonical and short. `holt sync-agents` generates `CLAUDE.md` (`@AGENTS.md`), `GEMINI.md`,
-  nested `AGENTS.md` per rule `paths`, skill links (`.claude/skills` → `.agents/skills`) and each agent's hook config.
+  nested `AGENTS.md` per rule and reference-doc `paths`, skill links (`.claude/skills` → `.agents/skills`) and each agent's hook config.
 - Hooks don't port, so each agent's stop hook only calls `holt check quick` and the work-log check.
 - Holt is one static Rust binary, `holt`: CLI, foreman, checks and MCP server. A project needs no runtime for it,
   whatever its stack.
@@ -364,34 +433,39 @@ Budgets and thresholds are config, tuned from measured runs; the starting number
 - Ways in, each optional beyond the first: files, the `holt` CLI, the MCP server.
 - Adapters (agents, hosts, notifiers, manifest parsers beyond the built-in ones) are external commands that speak
   JSON, so none is compiled into the core.
-- CLI: `holt init · ready · new · move · take · give · land · pause · resume · audit · check [tier] · handoff ·
-  decisions · brief <id> · sync-agents · ui · foreman [install]`. The CLI can do everything the app can.
-- `holt init` registers the repo in `~/.holt/config.yaml` and writes `.factory/` with a direction.md template
-  and a `config.yaml` filled from the manifests and verify commands it finds.
-- Skills (SKILL.md): `plan`, `build-step`, `review`, `research`, `groom`. Each is short and points at records.
+- CLI: `holt init · direction · ready · new · move · take · give · merge · pause · resume (start) · audit · check [level] · log ·
+  decisions · report <id> · sync-agents · ui · mcp · foreman [install]`. The CLI can do everything the app can.
+- `holt init` registers the repo in `~/.holt/config.yaml` and writes `.factory/` with a `config.yaml` filled from the
+  manifests and check commands it finds. `holt direction "<brief>"` runs stage 0 and puts the draft in Needs you.
+- Skills (SKILL.md): `direction`, `plan`, `build-step`, `review`, `research`, `prioritise`. Each is short and points at records.
 
 ## 13. UI
 
 Design: [docs/design/README.md](docs/design/README.md) (tokens, components, screens, live engine).
 
-A native app built with Tauri: a menu-bar icon showing what waits on you and pool use, and a window with these
+A native app built with Tauri: a menu-bar icon showing what waits on you and account use, and a window with these
 views. `holt ui` opens it. It bundles the `holt` binary; its one action outside the socket is running
 `holt foreman install` on first launch, since the socket needs a foreman. Otherwise it is a client of the
 foreman's socket (§12) and reads and writes nothing itself:
 - **Setup** (first launch, and later from settings): start the foreman; each agent CLI's install and sign-in
-  state, with a button that opens its own login (Holt never handles credentials); pools, runners and devices,
+  state, with a button that opens its own login (Holt never handles credentials); accounts, runners and devices,
   with serial ports offered as devices. Writes `~/.holt/config.yaml`.
-- **Add project:** pick a folder, `holt init`, review the detected config, write direction.md, run
-  `sync-agents` and `check` until green, set the share.
+- **Add project:** pick a folder, `holt init`, review the detected config, write a brief and approve the drafted
+  direction.md, run `sync-agents` and `check` until green, set the share, then **Start**.
 - **Board:** items by status, sorted by value per effort, an "unblocked" filter, and **New idea** (`source: owner`).
-- **Item:** spec, steps, done_when with evidence, decisions, brief.
+- **Item:** spec, steps, done_when with evidence, decisions, report.
 - **Now:** active runs: agent, step, last work-log line, PR and CI.
 - **Needs you:** the queue, answered in place.
-- **Usage:** each pool's estimated use, reserve, each project's share, what's scheduled into which window.
+- **Usage:** each account's estimated use against its pace line, reserve, each project's share, what's scheduled
+  into which window, and any capacity left unused because nothing was ready.
 - **Health:** §10's metrics.
-- **Direction:** edit direction.md.
+- **Direction:** edit direction.md, or redraft it from a new brief.
+- **Docs:** `docs/` by kind: edit any doc in place, see which areas a reference governs, how many actions a
+  review has left, and which docs are stale. Saving commits at once (§7.7).
 
-Edits go through the socket; the foreman writes the files and commits. Read-only first. The owner's flows are in
+Edits go through the socket; the foreman writes the files and commits. Read-only first, except Direction and Docs,
+which edit from the start. **Pause / resume** sits in the menu bar and the nav for everything, and in each
+project's menu for that project; a paused project shows as paused on every view. The owner's flows are in
 `docs/user-flows.md`.
 
 ## 14. From Otty
@@ -399,39 +473,44 @@ Edits go through the socket; the foreman writes the files and commits. Read-only
 | Moves to Holt | Stays in Otty |
 | --- | --- |
 | `tools/verify` (tiers, risk, routes, coverage, hooks), ported to Rust | the rules' content, AUTONOMY, DESIGN, the pillars |
-| the ship flow → `build-step` + merge queue + brief | the smoke harness's fake world, eval, ui-preview, art |
-| the PR template → the brief | |
+| the ship flow → `build-step` + merge queue + report | the smoke harness's fake world, eval, ui-preview, art |
+| the PR template → the report | |
 | rule coverage and docs-drift tests → `holt check` | |
 | the S/M/L scale, value-per-effort scoring, statuses | |
 | Claude memories (preferences and lessons) → `knowledge/` | |
 
 Otty adopts Holt after H-4, with an importer that splits DEVLOG, BRAINSTORM, CHANGELOG and RULES into records.
+Its other docs get a header (§4.6): DESIGN and REQUIREMENTS are `reference`; AUTONOMY and EFFICIENCY are
+`research`, with the lines that steer moved to direction.md; UX_REVIEW, FIRST_RUN and LAUNCH_READINESS are
+`review`, emptied into items once by the owner or one plan run, then deleted.
 
 ## 15. Roadmap
+
+How to build each item, in build order: [docs/implementation.md](docs/implementation.md); code layout:
+[docs/architecture.md](docs/architecture.md).
 
 | ID | Item | Effort | Depends on |
 | --- | --- | --- | --- |
 | H-1 | Verify kit ported from Otty to Rust as `holt check`; Otty calls the binary | S–M | — |
-| H-2 | Record schemas, `holt check`, `holt init`, generated views, Otty importer | M | H-1 |
-| H-3 | `AGENTS.md`, `sync-agents`, portable skills, knowledge import | S | H-2 |
+| H-2 | Record schemas (doc headers too), `holt check`, `holt init`, generated views, Otty importer | M | H-1 |
+| H-3 | `AGENTS.md`, `sync-agents` (with reference-doc links), portable skills, knowledge import | S | H-2 |
 | H-4 | Work log + stop check; a real Claude → Codex switch on one branch | S | H-3 |
-| H-5 | Foreman core and `foreman install`, machine-wide `state.db` and config, pause, one pool, build stage overnight, decision trailers, briefs, digest | M | H-4 |
-| H-6 | Door detection with manifest parsers, Needs you, merge queue, owner work (§7.8), audits, release gate | M | H-5 |
-| H-7 | All pools, reserve, project shares, routing, cross-vendor review, review pruning | M | H-5 |
-| H-8 | Research and groom stages against direction.md | M | H-6 |
+| H-5 | Foreman core and `foreman install`, machine-wide `state.db` and config, pause, one account, build stage overnight, decision trailers, reports, digest | M | H-4 |
+| H-6 | Irreversible-change detection with manifest parsers, Needs you, merge queue, owner work (§7.8), audits, release gate | M | H-5 |
+| H-7 | All accounts, reserve, project shares, routing, cross-vendor review, review pruning | M | H-5 |
+| H-8 | Direction drafting (stage 0), research and prioritise stages against direction.md | M | H-6 |
 | H-9 | Health metrics and self-throttling, bloat checks | S–M | H-7 |
-| H-10 | Tauri app per [docs/design](docs/design/README.md): menu bar and views, read-only then editing, Setup and Add project; signing and updates | M–L | H-6 |
+| H-10 | Tauri app per [docs/design](docs/design/README.md): menu bar and views (Docs and Direction editable), read-only then editing, Setup and Add project; signing and updates | M–L | H-6 |
 | H-11 | Holt builds Holt: its own roadmap moves into `.factory/items/` | S | H-5 |
-| H-12 | Git host adapter: `pr` landing, host CI as a gate, release publishing, issue import (§7.7) | M | H-6 |
+| H-12 | Git host adapter: `pr` merging, host CI as a gate, release publishing, issue import (§7.7) | M | H-6 |
 | H-13 | Runner labels, `needs`, device locks (§7.4) | S–M | H-5 |
 
 ## 16. Open questions
 
-- Usage meters are unofficial for every vendor; how much reserve is safe until the ledger is calibrated?
+- Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
 - Store items in Backlog.md's format to reuse its board, or keep this schema? (It lacks rules, evidence and risk.)
 - Cloud runners (Claude Code cloud, Codex cloud) for stages with no local `needs`: in H-13 or later?
-- Land per step (§7.7) or per item? Per step keeps PRs small; per item gives one PR to read per feature.
-- Do host CI minutes count as a usage pool (§7.3) when they are metered?
+- Do host CI minutes count as an account (§7.3) when they are metered?
 - Bugs: a `kind: bug` item, or ideas from issue import (§7.7) only?
 
 ## Research it builds on

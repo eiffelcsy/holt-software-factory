@@ -52,10 +52,10 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
     <dc-import name="Nav" active="needs" hint-size="232px,960px"></dc-import>
   </div>
 
-  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+  <main style="flex: 999 1 560px; min-width: 0; padding: 10px 48px 72px 48px; box-sizing: border-box">
     <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px">
 
-      <header style="position: relative; display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+      <header data-tauri-drag-region style="position: relative; display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
         <span class="k" style="margin-right: auto">holt / bridge</span>
         <span style="display: flex; align-items: center; gap: 18px; font: 12px 'Geist Mono', monospace; color: #878580">
           <span>SUN 29 NOV</span>
@@ -76,7 +76,7 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
           <span style="font: 11.5px 'Geist Mono', monospace; color: #9F9D96">{{ stat }}</span>
           <button class="b2" type="button" aria-pressed="{{ pausedAria }}" onClick="{{ togglePause }}" style="min-height: 30px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer">{{ pauseLabel }}</button>
         </div>
-        <canvas ref="{{ setCanvas }}" role="img" aria-label="Live engine: work moves through research, groom, plan, schedule, build, verify, merge and release. Failed verifies loop back to build; one-way doors drop to you." style="display: block; width: 100%; height: 340px; cursor: crosshair"></canvas>
+        <canvas ref="{{ setCanvas }}" role="img" aria-label="Live engine: work moves through research, prioritise, plan, schedule, build, verify, merge and release. Failed verifies loop back to build; irreversible changes drop to you." style="display: block; width: 100%; height: 340px; cursor: crosshair"></canvas>
         <ol aria-live="polite" aria-label="Engine events" style="list-style: none; margin: 0; padding: 11px 18px 13px 18px; display: flex; flex-wrap: wrap; gap: 6px 28px; border-top: 1px solid #343331; font: 11.5px 'Geist Mono', monospace; min-height: 18px">
           <sc-for list="{{ events }}" as="e" hint-placeholder-count="4"><li style="color: {{ e.c }}"><span style="color: #6F6E69">{{ e.time }}</span>  {{ e.text }}</li></sc-for>
         </ol>
@@ -119,13 +119,13 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
       <section aria-labelledby="h-needs" style="display: flex; flex-direction: column; gap: 16px">
         <h1 id="h-needs" style="margin: 0; display: flex; align-items: baseline; gap: 14px; font-size: 26px; font-weight: 500; letter-spacing: -0.02em">Needs you <span style="font: 500 15px 'Geist Mono', monospace; color: #DA702C">{{ remaining }}</span></h1>
 
-        <!-- Door 1 -->
+        <!-- Irreversible change -->
         <sc-if value="{{ doorOpen }}" hint-placeholder-val="{{ true }}">
           <article class="fr" style="padding: 26px 28px 28px 28px; display: flex; flex-direction: column; gap: 22px; border-color: #5E3B22">
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
-              <span class="wait" aria-label="One-way door" style="width: 9px; height: 9px; background: #DA702C; transform: rotate(45deg)"></span>
+              <span class="wait" aria-label="Irreversible change" style="width: 9px; height: 9px; background: #DA702C; transform: rotate(45deg)"></span>
               <a href="Item.dc.html" style="font: 500 13px 'Geist Mono', monospace">H-12·2</a>
-              <span style="font-size: 18px; font-weight: 500; letter-spacing: -0.01em">Where does the usage ledger live?</span>
+              <span style="font-size: 18px; font-weight: 500; letter-spacing: -0.01em">Where does the usage log live?</span>
               <span style="margin-left: auto; font: 11px 'Geist Mono', monospace; color: #878580">migrations/ · codex · 2h</span>
             </div>
             <div role="radiogroup" aria-label="Options" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px">
@@ -177,7 +177,7 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px">
           <article class="fr" style="padding: 20px; display: flex; align-items: center; gap: 16px">
             <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><sc-for list="{{ relTicks }}" as="t" hint-placeholder-count="6"><rect x="{{ t.x }}" y="12" width="4" height="16" fill="#CECDC3"></rect></sc-for></svg>
-            <span style="flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px"><span style="font: 500 15px 'Geist Mono', monospace">v0.3.0</span><span style="font: 11px 'Geist Mono', monospace; color: #9F9D96">6 items · 2 doors · green</span></span>
+            <span style="flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px"><span style="font: 500 15px 'Geist Mono', monospace">v0.3.0</span><span style="font: 11px 'Geist Mono', monospace; color: #9F9D96">6 items · 2 irreversible · green</span></span>
             <sc-if value="{{ releaseOpen }}" hint-placeholder-val="{{ true }}"><button class="b1" type="button" onClick="{{ approveRelease }}" style="min-height: 36px; padding: 0 16px; font-size: 13px; font-weight: 500; cursor: pointer">Release</button></sc-if>
             <sc-if value="{{ releaseDone }}" hint-placeholder-val="{{ false }}"><span style="font: 12px 'Geist Mono', monospace; color: #9F9D96">tagged</span></sc-if>
           </article>
@@ -192,7 +192,7 @@ button:focus-visible,a:focus-visible{outline:1.5px solid #66A0C8;outline-offset:
 
       <!-- Trailers -->
       <section aria-label="Decided without you" style="display: flex; flex-direction: column; gap: 12px">
-        <span class="k">Door 2 · today</span>
+        <span class="k">Decisions · today</span>
         <div style="font: 12.5px/2 'Geist Mono', monospace; color: #9F9D96; overflow-x: auto; white-space: nowrap">
           <div><span style="color: #CECDC3">SQLite index</span> › JSON scan · 5k items <span style="color: #6F6E69">— H-10 claude</span></div>
           <div><span style="color: #CECDC3">One timer</span> › polling · wake-safe <span style="color: #6F6E69">— H-5 codex</span></div>
@@ -227,7 +227,7 @@ class Component extends DCLogic {
   engineInit() {
     const N = (k, name, f, kind) => ({ k, name, f, kind, x: 0, y: 0 });
     const E = this.E = {
-      nodes: [N('research', 'Research', 0, 'agent'), N('groom', 'Groom', 1 / 7, 'code'), N('plan', 'Plan', 2 / 7, 'gate'), N('schedule', 'Schedule', 3 / 7, 'code'),
+      nodes: [N('research', 'Research', 0, 'agent'), N('groom', 'Prioritise', 1 / 7, 'code'), N('plan', 'Plan', 2 / 7, 'gate'), N('schedule', 'Schedule', 3 / 7, 'code'),
         N('build', 'Build', 4 / 7, 'agent'), N('verify', 'Verify', 5 / 7, 'code'), N('merge', 'Merge', 6 / 7, 'code'), N('release', 'Release', 1, 'gate'), N('you', 'You', 4 / 7, 'you')],
       items: [], fx: [], last: 0, drawn: 0, seq: 17, spawnIn: 5000, merged: 0, W: 0, H: 340, mouse: null,
       queue: ['H-12·3', 'H-7·4', 'H-10·1', 'H-8·1', 'H-9·3', 'H-13·1'],
@@ -290,7 +290,7 @@ class Component extends DCLogic {
     else if (k === 'build') {
       const free = ['claude', 'codex', 'gemini'].find((a) => !E.agents[a] && a !== 'gemini') || ['claude', 'codex', 'gemini'].find((a) => !E.agents[a]);
       it.agent = free; if (free) E.agents[free] = it.id;
-      set(R(6000, 10000)); this.pushEvent((free || 'agent') + ' ← ' + it.id, '#66A0C8');
+      set(R(6000, 10000)); this.pushEvent((free || 'worker') + ' ← ' + it.id, '#66A0C8');
     }
     else if (k === 'verify') set(2200);
     else if (k === 'merge') set(1500);
@@ -460,7 +460,7 @@ class Component extends DCLogic {
         ctx.strokeStyle = AMB; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(n.x, n.y, 9, 0, 7); ctx.stroke(); ctx.lineWidth = 1;
         if (here.length) { ctx.fillStyle = AMB; ctx.beginPath(); ctx.arc(n.x, n.y, 3, 0, 7); ctx.fill(); }
         ctx.font = mono(10); ctx.textAlign = 'center'; ctx.fillStyle = AMB; ctx.fillText('YOU', n.x, n.y + 26);
-        here.forEach((it, i) => { const x = n.x + 26, y = n.y - 6 + i * 16; ctx.fillStyle = AMB; ctx.fillRect(x, y - 4, 6, 6); ctx.font = mono(10.5); ctx.textAlign = 'left'; ctx.fillStyle = INK; ctx.fillText(it.id + (it.held === 'door' ? '  door' : '  ×3'), x + 12, y + 2); });
+        here.forEach((it, i) => { const x = n.x + 26, y = n.y - 6 + i * 16; ctx.fillStyle = AMB; ctx.fillRect(x, y - 4, 6, 6); ctx.font = mono(10.5); ctx.textAlign = 'left'; ctx.fillStyle = INK; ctx.fillText(it.id + (it.held === 'door' ? '  irreversible' : '  ×3'), x + 12, y + 2); });
         return;
       }
       // label + count + queue marks
@@ -479,7 +479,7 @@ class Component extends DCLogic {
       const lines = here.length ? here.slice(0, 4).map((i) => {
         if (n.kind === 'agent') { const prog = i.total && i.total !== Infinity ? Math.round(Math.max(0, 1 - i.wait / i.total) * 100) : 0; return (i.agent || 'gemini') + '  ' + i.id + '  ' + prog + '%'; }
         if (n.kind === 'gate') return i.id + (i.ok ? '  approved' : '  waits on you');
-        if (n.k === 'you') return i.id + (i.held === 'door' ? '  one-way door' : '  failed 3×');
+        if (n.k === 'you') return i.id + (i.held === 'door' ? '  irreversible' : '  failed 3×');
         return i.id;
       }) : ['idle'];
       ctx.font = mono(11);
@@ -539,7 +539,7 @@ class Component extends DCLogic {
     return {
       guideOn: this.state.guide, guideAria: this.state.guide ? 'true' : 'false',
       toggleGuide: () => this.setState({ guide: !this.state.guide }),
-      guide: [{"g": "squareO", "c": "#CECDC3", "t": "Square", "d": "a stage run by code"}, {"g": "dot", "c": "#66A0C8", "t": "Blue dot", "d": "an agent; arcs show each step’s progress"}, {"g": "diamond", "c": "#DA702C", "t": "Diamond", "d": "a gate; amber means it waits on you"}, {"g": "square", "c": "#CECDC3", "t": "Moving square", "d": "a step in flight"}, {"g": "dashed", "c": "#9F9D96", "t": "Retry arc", "d": "verify failed, back to build"}, {"g": "ring", "c": "#DA702C", "t": "You", "d": "doors and stuck work; dotted lines reach your gates"}, {"g": "dotted", "c": "#9F9D96", "t": "Learn arc", "d": "a release feeds research"}, {"g": "squareO", "c": "#878580", "t": "Hover a node", "d": "see what’s inside"}],
+      guide: [{"g": "squareO", "c": "#CECDC3", "t": "Square", "d": "a stage run by code"}, {"g": "dot", "c": "#66A0C8", "t": "Blue dot", "d": "a worker; arcs show each step’s progress"}, {"g": "diamond", "c": "#DA702C", "t": "Diamond", "d": "a gate; amber means it waits on you"}, {"g": "square", "c": "#CECDC3", "t": "Moving square", "d": "a step in flight"}, {"g": "dashed", "c": "#9F9D96", "t": "Retry arc", "d": "verify failed, back to build"}, {"g": "ring", "c": "#DA702C", "t": "You", "d": "irreversible changes and stuck work; dotted lines reach your gates"}, {"g": "dotted", "c": "#9F9D96", "t": "Learn arc", "d": "a release feeds research"}, {"g": "squareO", "c": "#878580", "t": "Hover a node", "d": "see what’s inside"}],
       running: !s.paused, paused: s.paused, pausedAria: s.paused ? 'true' : 'false',
       pauseLabel: s.paused ? 'Resume' : 'Pause',
       togglePause: () => { this.setState({ paused: !this.state.paused }); this.pushEvent(this.state.paused ? 'foreman resumed' : 'foreman paused', '#9F9D96'); },

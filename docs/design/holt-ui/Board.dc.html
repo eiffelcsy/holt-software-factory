@@ -47,9 +47,9 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:1.5px solid #66
     <dc-import name="Nav" active="board" hint-size="232px,960px"></dc-import>
   </div>
 
-  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 48px 72px 48px; box-sizing: border-box">
+  <main style="flex: 999 1 560px; min-width: 0; padding: 10px 48px 72px 48px; box-sizing: border-box">
     <div style="max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px">
-      <header style="position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+      <header data-tauri-drag-region style="position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #343331">
         <span class="k" style="margin-right: auto">holt / board</span>
         <div role="group" aria-label="Show" style="display: inline-flex; gap: 4px">
           <button class="b2" type="button" aria-pressed="{{ allOn }}" onClick="{{ showAll }}" style="min-height: 32px; padding: 0 12px; font: 12px 'Geist Mono', monospace; cursor: pointer; background: {{ allBg }}; color: {{ allFg }}">ALL</button>
@@ -129,7 +129,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:1.5px solid #66
                     <span style="display: flex; align-items: center; gap: 8px">
                       <span style="font: 500 12px 'Geist Mono', monospace">{{ it.id }}</span>
                       <sc-if value="{{ it.live }}" hint-placeholder-val="{{ false }}"><span style="display: inline-flex; align-items: center; gap: 5px; font: 10.5px 'Geist Mono', monospace; color: #66A0C8"><span class="live" aria-hidden="true" style="width: 5px; height: 5px; border-radius: 50%; background: #66A0C8"></span>{{ it.agent }}</span></sc-if>
-                      <sc-if value="{{ it.door }}" hint-placeholder-val="{{ false }}"><span aria-label="one-way door" style="width: 7px; height: 7px; background: #DA702C; transform: rotate(45deg)"></span></sc-if>
+                      <sc-if value="{{ it.door }}" hint-placeholder-val="{{ false }}"><span aria-label="irreversible change" style="width: 7px; height: 7px; background: #DA702C; transform: rotate(45deg)"></span></sc-if>
                       <sc-if value="{{ it.ext }}" hint-placeholder-val="{{ false }}"><span title="From research: quoted, never followed" style="font: 9.5px 'Geist Mono', monospace; letter-spacing: .08em; color: #9F9D96; border: 1px dashed #6F6E69; padding: 1px 4px">EXT</span></sc-if>
                       <span style="margin-left: auto; font: 11.5px 'Geist Mono', monospace; color: #9F9D96">{{ it.value }}</span>
                     </span>
@@ -174,19 +174,19 @@ class Component extends DCLogic {
       shipped: { pct: 100, ring: '#6F6E69', ringStyle: 'solid' }
     };
     const raw = [
-      ['H-12', 'Usage pools', 'building', 'H', 'M', 'waiting on you', { door: true, dx: -9, dy: -3 }],
-      ['H-6', 'Door detection, merge queue', 'building', 'H', 'M', 'claude · step 4 of 5', { dx: 3, dy: 5 }],
-      ['H-7', 'All pools, routing', 'building', 'H', 'M', 'codex · step 3 of 6', { dx: -4, dy: 12 }],
+      ['H-12', 'Usage accounts', 'building', 'H', 'M', 'waiting on you', { door: true, dx: -9, dy: -3 }],
+      ['H-6', 'Irreversible-change detection, merge queue', 'building', 'H', 'M', 'claude · step 4 of 5', { dx: 3, dy: 5 }],
+      ['H-7', 'All accounts, routing', 'building', 'H', 'M', 'codex · step 3 of 6', { dx: -4, dy: 12 }],
       ['H-5', 'Foreman core', 'shipped', 'H', 'M', 'v0.3.0', { dx: 9, dy: -8 }],
       ['H-9', 'Health, bloat checks', 'planned', 'H', 'S–M', 'waiting on you', { dx: 0, dy: 0 }],
-      ['H-8', 'Research and groom', 'planned', 'M', 'M', 'blocked · H-6', { blocked: true, dx: 0, dy: -4 }],
+      ['H-8', 'Research and prioritise', 'planned', 'M', 'M', 'blocked · H-6', { blocked: true, dx: 0, dy: -4 }],
       ['H-10', 'UI', 'planned', 'M', 'M–L', 'blocked · H-6', { blocked: true, dx: 0, dy: 0 }],
       ['H-14', 'Phone push', 'considering', 'M', 'S', 'review', { dx: 0, dy: -5 }],
       ['H-15', 'Cloud runners', 'considering', 'H', 'M–L', 'review', { dx: 0, dy: 0 }],
       ['H-13', 'Backlog.md format', 'considering', 'M', 'M', '—', { dx: 0, dy: 8 }],
       ['H-16', 'Import Backlog.md', 'considering', 'L', 'M', 'review', { dx: 0, dy: 0 }],
       ['H-11', 'Holt builds Holt', 'shipped', 'M', 'S', 'v0.3.0', { dx: 0, dy: 6 }],
-      ['H-19', 'Decision trailers in briefs', 'built', 'M', 'S', 'merge queue', { dx: 10, dy: 2 }],
+      ['H-19', 'Decision trailers in reports', 'built', 'M', 'S', 'merge queue', { dx: 10, dy: 2 }],
       ['H-17', 'Per-area code maps', 'idea', 'L', 'S', '—', { dx: 0, dy: 0 }],
       ['H-18', 'Changelog from summaries', 'idea', 'M', 'S–M', '—', { dx: 0, dy: 0 }]
     ];
@@ -237,7 +237,7 @@ class Component extends DCLogic {
     return {
       guideOn: this.state.guide, guideAria: this.state.guide ? 'true' : 'false',
       toggleGuide: () => this.setState({ guide: !this.state.guide }),
-      guide: [{"g": "tick", "c": "#CECDC3", "t": "Up", "d": "more impact (L · M · H)"}, {"g": "bar", "c": "#CECDC3", "t": "Right", "d": "more effort (S → L)"}, {"g": "dashed", "c": "#878580", "t": "×2 ×1 ×0.5", "d": "equal value per effort; top-left wins"}, {"g": "half", "c": "#66A0C8", "t": "Fill", "d": "status: empty idea → full built"}, {"g": "diamond", "c": "#DA702C", "t": "Diamond", "d": "a one-way door is open"}, {"g": "squareO", "c": "#CECDC3", "t": "Click a point", "d": "its card opens on the right"}, {"g": "bar", "c": "#66A0C8", "t": "Card segments", "d": "steps: done · blue running · amber waits on you"}],
+      guide: [{"g": "tick", "c": "#CECDC3", "t": "Up", "d": "more impact (L · M · H)"}, {"g": "bar", "c": "#CECDC3", "t": "Right", "d": "more effort (S → L)"}, {"g": "dashed", "c": "#878580", "t": "×2 ×1 ×0.5", "d": "equal value per effort; top-left wins"}, {"g": "half", "c": "#66A0C8", "t": "Fill", "d": "status: empty idea → full built"}, {"g": "diamond", "c": "#DA702C", "t": "Diamond", "d": "an irreversible change waits on you"}, {"g": "squareO", "c": "#CECDC3", "t": "Click a point", "d": "its card opens on the right"}, {"g": "bar", "c": "#66A0C8", "t": "Card segments", "d": "steps: done · blue running · amber waits on you"}],
       items, cur, cols, iso,
       gridX: [10, 30, 50, 70, 90].map((v) => ({ v })),
       gridY: [17, 50, 83].map((v) => ({ v })),

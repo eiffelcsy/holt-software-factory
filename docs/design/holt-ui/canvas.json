@@ -71,33 +71,61 @@
       "expand": "fill",
       "is_interactive": true
     },
-    "Phone.dc.html": {
-      "x": 0,
-      "y": 3720,
-      "w": 390,
-      "h": 844,
-      "title": "Phone · mini engine, push answer"
-    },
     "Foundations.dc.html": {
-      "x": 470,
+      "x": 500,
       "y": 3720,
       "w": 1440,
       "h": 1100,
       "title": "Foundations"
     },
     "Nav.dc.html": {
-      "x": 1990,
+      "x": 2020,
       "y": 3720,
       "w": 232,
       "h": 960,
       "title": "Nav (component)"
     },
     "Guide.dc.html": {
-      "x": 2302,
+      "x": 2332,
       "y": 3720,
       "w": 1120,
       "h": 120,
       "title": "Guide (component)"
+    },
+    "Setup.dc.html": {
+      "x": 0,
+      "y": 5240,
+      "w": 1440,
+      "h": 1480,
+      "title": "Setup · first launch",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "AddProject.dc.html": {
+      "x": 1520,
+      "y": 5240,
+      "w": 1440,
+      "h": 1180,
+      "title": "Add project · holt init",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "MenuBar.dc.html": {
+      "x": 0,
+      "y": 3720,
+      "w": 420,
+      "h": 640,
+      "title": "Menu bar · mini engine, notification",
+      "is_interactive": true
+    },
+    "Docs.dc.html": {
+      "x": 6080,
+      "y": 0,
+      "w": 1440,
+      "h": 1160,
+      "title": "Docs · edit in place",
+      "expand": "fill",
+      "is_interactive": true
     }
   },
   "order": [
@@ -105,13 +133,16 @@
     "Board.dc.html",
     "Item.dc.html",
     "Direction.dc.html",
+    "Docs.dc.html",
     "Now.dc.html",
     "Usage.dc.html",
     "Health.dc.html",
-    "Phone.dc.html",
+    "MenuBar.dc.html",
     "Foundations.dc.html",
     "Nav.dc.html",
-    "Guide.dc.html"
+    "Guide.dc.html",
+    "Setup.dc.html",
+    "AddProject.dc.html"
   ],
   "notes": {
     "t1": {
@@ -119,7 +150,7 @@
       "y": -300,
       "text": "Holt — the bridge: decide, then get out of the way",
       "kind": "title1",
-      "maxW": 6000
+      "maxW": 7520
     },
     "t2": {
       "x": 0,
@@ -131,9 +162,16 @@
     "t3": {
       "x": 0,
       "y": 3420,
-      "text": "Phone, system, components",
+      "text": "Menu bar, system, components",
       "kind": "title1",
       "maxW": 3422
+    },
+    "t4": {
+      "x": 0,
+      "y": 4980,
+      "text": "Onboarding: this machine, then each project",
+      "kind": "title1",
+      "maxW": 2960
     }
   },
   "designSystems": []

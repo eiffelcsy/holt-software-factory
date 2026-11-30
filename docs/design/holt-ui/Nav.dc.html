@@ -26,16 +26,19 @@ a:hover{color:#E6E4D9}
 @media (prefers-reduced-motion: reduce){.hn-live{animation:none}}
 </style>
 </helmet>
-<nav aria-label="Holt" style="box-sizing: border-box; width: 100%; min-height: 100%; padding: 24px 0 24px 0; display: flex; flex-direction: column; gap: 36px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; background: #1C1B1A; border-right: 1px solid #343331">
+<nav aria-label="Holt" style="box-sizing: border-box; width: 100%; min-height: 100%; padding: 0 0 24px 0; display: flex; flex-direction: column; gap: 28px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; background: #1C1B1A; border-right: 1px solid #343331">
+  <div data-tauri-drag-region aria-hidden="true" style="height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 14px">
+    <span style="width: 12px; height: 12px; border-radius: 50%; background: #3A3937"></span><span style="width: 12px; height: 12px; border-radius: 50%; background: #3A3937"></span><span style="width: 12px; height: 12px; border-radius: 50%; background: #3A3937"></span>
+  </div>
   <div style="display: flex; align-items: center; gap: 12px; padding: 0 22px">
     <svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Holt"><path d="M2 20 V11 a9 9 0 0 1 18 0 V20" fill="none" stroke="#CECDC3" stroke-width="1.5"></path><path d="M7 20 V12 a4 4 0 0 1 8 0 V20" fill="none" stroke="#CECDC3" stroke-width="1.5"></path><line x1="0" y1="20.25" x2="22" y2="20.25" stroke="#CECDC3" stroke-width="1.5"></line></svg>
     <button class="hb" type="button" aria-label="Switch project, current: holt" style="font: 500 13px 'Geist Mono', monospace; color: #CECDC3; background: transparent; border: 1px solid #3A3937; padding: 5px 9px; cursor: pointer; letter-spacing: .02em">holt <span aria-hidden="true" style="color: #878580">⌄</span></button>
   </div>
 
   <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">
-    <sc-for list="{{ items }}" as="item" hint-placeholder-count="6">
+    <sc-for list="{{ items }}" as="item" hint-placeholder-count="7">
       <li>
-        <a class="hn" href="{{ item.href }}" aria-current="{{ item.current }}" style="position: relative; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; min-height: 40px; padding: 0 22px; font-size: 14px; background: {{ item.bg }}; color: {{ item.fg }}">
+        <a class="hn" href="{{ item.href }}" aria-keyshortcuts="Meta+{{ item.i }}" aria-current="{{ item.current }}" style="position: relative; display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; min-height: 40px; padding: 0 22px; font-size: 14px; background: {{ item.bg }}; color: {{ item.fg }}">
           <span aria-hidden="true" style="position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; background: {{ item.bar }}"></span>
           <span class="hn-i" aria-hidden="true" style="font: 11px 'Geist Mono', monospace; color: {{ item.ix }}">{{ item.n }}</span>
           <span style="font-weight: {{ item.weight }}">{{ item.label }}</span>
@@ -57,7 +60,7 @@ a:hover{color:#E6E4D9}
   </div>
 </nav>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"active":{"editor":"enum","options":["needs","now","board","usage","health","direction"],"default":"needs"},"$preview":{"width":232,"height":960}}'>
+<script type="text/x-dc" data-dc-script data-props='{"active":{"editor":"enum","options":["needs","now","board","usage","health","direction","docs"],"default":"needs"},"$preview":{"width":232,"height":960}}'>
 class Component extends DCLogic {
   renderVals() {
     const active = this.props.active ?? 'needs';
@@ -67,12 +70,13 @@ class Component extends DCLogic {
       { key: 'board', label: 'Board', href: 'Board.dc.html', count: '23', countColor: '#878580' },
       { key: 'usage', label: 'Usage', href: 'Usage.dc.html', count: '41%', countColor: '#878580' },
       { key: 'health', label: 'Health', href: 'Health.dc.html', count: '6/7', countColor: '#878580' },
-      { key: 'direction', label: 'Direction', href: 'Direction.dc.html', count: '', countColor: '#878580' }
+      { key: 'direction', label: 'Direction', href: 'Direction.dc.html', count: '', countColor: '#878580' },
+      { key: 'docs', label: 'Docs', href: 'Docs.dc.html', count: '2', countColor: '#DA702C' }
     ];
     return {
       items: base.map((it, i) => {
         const on = it.key === active;
-        return { ...it, n: '0' + (i + 1), current: on ? 'page' : 'false', bg: on ? '#2A2928' : 'transparent', fg: on ? '#E6E4D9' : '#B7B5AC', weight: on ? '500' : '400', bar: on ? '#CECDC3' : 'transparent', ix: on ? '#CECDC3' : '#7E7C77' };
+        return { ...it, i: i + 1, n: '⌘' + (i + 1), current: on ? 'page' : 'false', bg: on ? '#2A2928' : 'transparent', fg: on ? '#E6E4D9' : '#B7B5AC', weight: on ? '500' : '400', bar: on ? '#CECDC3' : 'transparent', ix: on ? '#CECDC3' : '#7E7C77' };
       })
     };
   }

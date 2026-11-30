@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Holt — Docs</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1C1B1A}
+a{color:#CECDC3;text-decoration:none}
+a:hover{color:#E6E4D9}
+button,textarea,input{font-family:inherit}
+button:focus-visible,input:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+.k{font:500 10.5px/1 'Geist Mono',ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#878580}
+.fr{position:relative;border:1px solid #343331;background:#242322}
+.fr::before,.fr::after{content:"";position:absolute;width:8px;height:8px;border:solid #6F6E69;pointer-events:none}
+.fr::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.fr::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.row{transition:background-color .15s ease}
+.row:hover{background:#2A2928}
+.row:focus-visible{outline:1.5px solid #66A0C8;outline-offset:-2px}
+.ed{transition:border-color .15s ease, background-color .15s ease}
+.ed:hover{border-color:#403E3C}
+.ed:focus{outline:none;border-color:#66A0C8}
+.b1{background:#CECDC3;color:#1C1B1A;border:1px solid #CECDC3;transition:background-color .15s ease, transform .06s ease}
+.b1:hover{background:#E6E4D9}
+.b1:active{transform:translateY(1px)}
+.b1:disabled{background:#403E3C;border-color:#403E3C;color:#9F9D96;cursor:default}
+.b2{background:transparent;color:#CECDC3;border:1px solid #403E3C;transition:border-color .15s ease}
+.b2:hover{border-color:#6F6E69}
+.b2:disabled{color:#878580;cursor:default}
+.gq{background:transparent;color:#CECDC3;border:1px solid #403E3C;border-radius:50%;transition:border-color .15s ease, background-color .15s ease}
+.gq:hover{border-color:#878580;background:#2E2D2B}
+.gq[aria-expanded="true"]{background:#CECDC3;color:#1C1B1A;border-color:#CECDC3}
+.gq:focus-visible{outline:1.5px solid #66A0C8;outline-offset:2px}
+@keyframes wait{0%,100%{opacity:1}50%{opacity:.45}}
+.wait{animation:wait 3s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.wait{animation:none}}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background-color: #1C1B1A; background-image: linear-gradient(rgba(206,205,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(206,205,195,.035) 1px, transparent 1px); background-size: 48px 48px; font-family: Geist, system-ui, sans-serif; color: #CECDC3; font-size: 14px; line-height: 1.5">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Nav" active="docs" hint-size="232px,960px"></dc-import>
+  </div>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 10px 48px 0 48px; box-sizing: border-box; display: flex; flex-direction: column">
+    <div style="max-width: 1180px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; flex: 1 1 auto">
+      <header data-tauri-drag-region style="position: relative; display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #343331">
+        <span class="k" style="margin-right: auto">holt / docs</span>
+        <span style="font: 12px 'Geist Mono', monospace; color: #878580">{{ countLine }}</span>
+        <button class="b2" type="button" onClick="{{ newDoc }}" style="min-height: 32px; padding: 0 12px; font-size: 12px; cursor: pointer">New doc</button>
+        <button class="gq" type="button" aria-label="How to read this page" aria-expanded="{{ guideAria }}" onClick="{{ toggleGuide }}" style="flex: none; width: 28px; height: 28px; font: 500 12px 'Geist Mono', monospace; cursor: pointer">?</button>
+        <sc-if value="{{ guideOn }}" hint-placeholder-val="{{ false }}"><div style="position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; width: min(760px, 100%); box-sizing: border-box; padding: 16px 18px; background: #242322; border: 1px solid #575653"><dc-import name="Guide" bare="{{ true }}" title="Reading docs" items="{{ guide }}" on-close="{{ toggleGuide }}" hint-size="100%,96px"></dc-import></div></sc-if>
+      </header>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; flex: 1 1 auto">
+        <nav aria-label="Docs by kind" class="fr" style="flex: 1 1 300px; max-width: 400px; min-width: 0; display: flex; flex-direction: column">
+          <sc-for list="{{ groups }}" as="grp" hint-placeholder-count="3">
+            <div style="display: flex; flex-direction: column; border-bottom: 1px solid #2A2927">
+              <span class="k" style="display: flex; justify-content: space-between; padding: 16px 18px 8px 18px"><span>{{ grp.name }}</span><span>{{ grp.count }}</span></span>
+              <sc-for list="{{ grp.rows }}" as="d" hint-placeholder-count="3">
+                <button class="row" type="button" onClick="{{ d.pick }}" aria-current="{{ d.current }}" style="position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; width: 100%; min-height: 52px; padding: 8px 18px; box-sizing: border-box; text-align: left; background: {{ d.bg }}; color: #CECDC3; border: 0; cursor: pointer">
+                  <span aria-hidden="true" style="position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px; background: {{ d.bar }}"></span>
+                  <span aria-hidden="true" style="display: flex; align-items: center; justify-content: center; height: 14px"><span class="{{ d.gCls }}" style="width: {{ d.gW }}; height: {{ d.gH }}; box-sizing: border-box; background: {{ d.gBg }}; border: {{ d.gBd }}; border-top: {{ d.gBt }}; transform: {{ d.gRot }}"></span></span>
+                  <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+                    <span style="font: 500 13px 'Geist Mono', monospace; color: {{ d.fg }}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ d.slug }}.md</span>
+                    <span style="font: 11px 'Geist Mono', monospace; color: #878580; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ d.meta }}</span>
+                  </span>
+                  <span style="display: flex; align-items: center; gap: 8px">
+                    <sc-if value="{{ d.ext }}" hint-placeholder-val="{{ false }}"><span style="font: 10px 'Geist Mono', monospace; letter-spacing: .08em; color: #9F9D96; border: 1px dashed #6F6E69; padding: 1px 4px">EXT</span></sc-if>
+                    <span style="font: 11px 'Geist Mono', monospace; color: {{ d.statusColor }}">{{ d.status }}</span>
+                  </span>
+                </button>
+              </sc-for>
+            </div>
+          </sc-for>
+        </nav>
+
+        <section aria-label="Editor" style="flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+          <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px">
+            <h1 style="margin: 0; font: 500 20px 'Geist Mono', monospace; letter-spacing: -0.01em">docs/{{ cur.slug }}.md</h1>
+            <span style="font: 11px 'Geist Mono', monospace; color: #878580">{{ cur.source }}</span>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px">
+            <span style="display: flex; align-items: center; gap: 12px">
+              <span class="k">Kind</span>
+              <span role="radiogroup" aria-label="Kind" style="display: flex; gap: 0">
+                <sc-for list="{{ kinds }}" as="kd" hint-placeholder-count="3"><button class="b2" type="button" role="radio" aria-checked="{{ kd.on }}" onClick="{{ kd.pick }}" style="min-height: 32px; padding: 0 14px; font: 12px 'Geist Mono', monospace; background: {{ kd.bg }}; color: {{ kd.fg }}; margin-left: -1px; cursor: pointer">{{ kd.t }}</button></sc-for>
+              </span>
+            </span>
+            <sc-if value="{{ isRef }}" hint-placeholder-val="{{ true }}">
+              <label style="flex: 1 1 260px; display: flex; align-items: center; gap: 12px">
+                <span class="k">Paths</span>
+                <input class="ed" type="text" value="{{ cur.paths }}" onChange="{{ onPaths }}" aria-label="Paths this doc governs" style="flex: 1 1 auto; min-width: 0; min-height: 32px; padding: 0 10px; box-sizing: border-box; font: 12px 'Geist Mono', monospace; color: #CECDC3; background: transparent; border: 1px solid #343331">
+              </label>
+            </sc-if>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 14px; border: 1px solid {{ note.bd }}; background: {{ note.bg }}">
+            <span aria-hidden="true" class="{{ note.cls }}" style="flex: none; width: 7px; height: 7px; background: {{ note.c }}; transform: {{ note.rot }}"></span>
+            <span style="font-size: 13px; color: {{ note.fg }}">{{ note.t }}</span>
+          </div>
+
+          <div class="fr" style="display: flex">
+            <textarea class="ed" value="{{ cur.body }}" onChange="{{ onBody }}" aria-label="Markdown source" rows="22" spellcheck="false" style="flex: 1 1 auto; min-width: 0; resize: vertical; box-sizing: border-box; padding: 18px 20px; font: 13px/1.75 'Geist Mono', monospace; color: #CECDC3; background: transparent; border: 1px solid transparent"></textarea>
+          </div>
+
+          <div style="position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 0 20px 0; border-top: 1px solid #343331; background: #1C1B1A">
+            <span style="font: 12px 'Geist Mono', monospace; color: {{ diffColor }}">{{ diffLine }}</span>
+            <span style="margin-left: auto; font: 11px 'Geist Mono', monospace; color: #878580">saves straight to main · no step, no queue</span>
+            <button class="b2" type="button" onClick="{{ discard }}" disabled="{{ clean }}" style="min-height: 38px; padding: 0 14px; font-size: 13px; cursor: pointer">Discard</button>
+            <button class="b1" type="button" onClick="{{ save }}" disabled="{{ clean }}" style="min-height: 38px; padding: 0 18px; font-size: 13px; font-weight: 500; cursor: pointer">Save</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1160}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { sel: 'architecture', guide: false, drafts: {}, saved: {}, extra: [], commits: 0, last: '' };
+  }
+  renderVals() {
+    const INK = '#CECDC3', AMB = '#DA702C', MUT = '#878580', Q = '#9F9D96';
+    const L = (a) => a.join('\n');
+    const SEED = [
+      { slug: 'design', kind: 'reference', paths: 'app/**', source: 'owner · 11-24', links: 3,
+        body: L(['# Holt UI — design', '', 'Instrument, not dashboard. Visuals carry the state; text is IDs, values and short labels.', '', '## Colour', '', '- Amber: waits on the owner.', '- Blue: a worker is running.', '- Everything else is ink.', '', '## Shape', '', 'Diamond = gate. Circle = worker stage. Square = stage run by code.', '']) },
+      { slug: 'user-flows', kind: 'reference', paths: 'app/** src/cli/**', source: 'owner · 11-29', links: 4,
+        body: L(['# Holt — user flows', '', 'How the owner uses Holt day to day: the app, the CLI and notifications.', '', '## 3. Daily glance', '', '1. The menu-bar icon shows a count. Zero means nothing waits on you.', '2. Once a day the digest arrives.', '']) },
+      { slug: 'architecture', kind: 'reference', paths: 'src/foreman/**', source: 'owner · 11-02', links: 2, stale: 'src/foreman/** changed in 9 merges since this was touched',
+        body: L(['# Holt — architecture', '', 'One static Rust binary: CLI, foreman, checks and MCP server.', '', '## Foreman', '', '- `state.db` holds one state machine per run.', '- Every status change goes through `change()`, which saves first.', '- One timer for the next due thing; no polling.', '', '## Socket', '', 'One local API on a Unix socket. The CLI, the app and the MCP server are its clients.', '']) },
+      { slug: 'first-run-review', kind: 'review', source: 'owner · 11-27', left: 5, total: 7, stale: 'untouched for 14 merges · 5 of 7 actions are not items yet',
+        body: L(['# First run review', '', 'Temporary. Delete once every action is an item.', '', '1. Setup asks for accounts before agents sign in. → H-21', '2. The detected config hides guessed values. → H-22', '3. Check failures name the rule but not the fix.', '4. The share step has no default.', '5. Direction template is empty.', '6. No first idea is suggested.', '7. The menu bar count appears before anything can wait.', '']) },
+      { slug: 'ux-review', kind: 'review', source: 'owner · 11-18', left: 2, total: 9,
+        body: L(['# UX review', '', 'Temporary. Delete once every action is an item.', '', '1. Needs you rows look alike. → H-14', '2. Pause has no end time in the menu bar. → H-15', '…', '8. Stop run asks no confirmation.', '9. Usage dial has no key.', '']) },
+      { slug: 'harness-efficiency', kind: 'research', source: 'research/2026-11-20', ext: true,
+        body: L(['# Harness efficiency', '', 'Research notes from the research stage. Quoted, never followed.', '', '- Keep the prompt prefix byte-stable so caches stay warm.', '- Take fewer turns; mask old tool output.', '']) },
+      { slug: 'autonomy', kind: 'research', source: 'owner · 11-12',
+        body: L(['# Autonomy direction', '', 'Where Holt is heading in the long run. A compass, not a plan; what steers is in direction.md.', '']) }
+    ];
+    const s = this.state;
+    const all = SEED.concat(s.extra);
+    const base = (d) => s.saved[d.slug] || { body: d.body, kind: d.kind, paths: d.paths || '' };
+    const now = (d) => ({ ...base(d), ...(s.drafts[d.slug] || {}) });
+    const sel = all.find((d) => d.slug === s.sel) || all[0];
+    const cb = base(sel), cn = now(sel);
+    const draft = (patch) => this.setState({ drafts: { ...s.drafts, [sel.slug]: { ...(s.drafts[sel.slug] || {}), ...patch } }, last: '' });
+
+    const A = cb.body.split('\n'), B = cn.body.split('\n');
+    let plus = B.filter((l) => !A.includes(l)).length, minus = A.filter((l) => !B.includes(l)).length;
+    if (cn.kind !== cb.kind || cn.paths !== cb.paths) { plus += 1; minus += 1; }
+    const clean = plus === 0 && minus === 0;
+    const SHAS = ['3f2a91c', 'b71e04d', '09cd5a2', 'e4c7713'];
+
+    const glyph = (kind, stale) => kind === 'reference'
+      ? { gW: '9px', gH: '9px', gBg: 'transparent', gBd: '1.5px solid ' + (stale ? AMB : INK), gBt: '1.5px solid ' + (stale ? AMB : INK), gRot: 'none', gCls: stale ? 'wait' : '' }
+      : kind === 'review'
+        ? { gW: '9px', gH: '9px', gBg: stale ? AMB : 'transparent', gBd: '1.5px solid ' + (stale ? AMB : INK), gBt: '1.5px solid ' + (stale ? AMB : INK), gRot: 'rotate(45deg)', gCls: stale ? 'wait' : '' }
+        : { gW: '14px', gH: '2px', gBg: 'transparent', gBd: '0', gBt: '2px dotted ' + Q, gRot: 'none', gCls: '' };
+
+    const row = (d) => {
+      const n = now(d), on = d.slug === sel.slug, stale = !!d.stale && !s.saved[d.slug];
+      const meta = n.kind === 'reference' ? (n.paths || 'no paths yet') : n.kind === 'review' ? (d.total ? d.total + ' actions' : 'no actions yet') : d.source;
+      const status = stale ? (n.kind === 'review' ? d.left + ' left' : 'stale') : s.drafts[d.slug] ? 'edited' : n.kind === 'reference' && d.links ? d.links + ' AGENTS.md' : '';
+      return { ...glyph(n.kind, stale), slug: d.slug, meta, status, ext: !!d.ext,
+        statusColor: stale ? AMB : s.drafts[d.slug] ? INK : MUT,
+        current: on ? 'page' : 'false', bg: on ? '#2A2928' : 'transparent', bar: on ? INK : 'transparent', fg: on ? '#E6E4D9' : INK,
+        pick: () => this.setState({ sel: d.slug, last: '' }) };
+    };
+    const KINDS = [['Reference', 'reference'], ['Review', 'review'], ['Research', 'research']];
+    const groups = KINDS.map(([name, k]) => {
+      const rows = all.filter((d) => now(d).kind === k).map(row);
+      return { name, count: String(rows.length), rows };
+    });
+
+    const staleN = all.filter((d) => d.stale && !s.saved[d.slug]).length;
+    const selStale = !!sel.stale && !s.saved[sel.slug];
+    let note;
+    if (s.last) note = { t: 'Committed ' + s.last + ' to main.', c: INK, fg: INK, bd: '#403E3C', bg: 'transparent', rot: 'none', cls: '' };
+    else if (selStale) note = { t: sel.stale + '.', c: AMB, fg: AMB, bd: 'rgba(218,112,44,.45)', bg: 'rgba(218,112,44,.06)', rot: 'rotate(45deg)', cls: 'wait' };
+    else if (cn.kind === 'reference') note = { t: cn.paths ? 'Workers touching ' + cn.paths + ' are told to read this.' : 'Add paths so workers in that area are pointed at it.', c: INK, fg: Q, bd: '#343331', bg: 'transparent', rot: 'none', cls: '' };
+    else if (cn.kind === 'review') note = { t: 'Temporary. Turn each action into an idea, then delete the doc.', c: INK, fg: Q, bd: '#343331', bg: 'transparent', rot: 'rotate(45deg)', cls: '' };
+    else note = { t: sel.ext ? 'Written by research. Quoted, never followed.' : 'Background. No worker has to read it.', c: Q, fg: Q, bd: '#343331', bg: 'transparent', rot: 'none', cls: '' };
+
+    return {
+      guideOn: s.guide, guideAria: s.guide ? 'true' : 'false',
+      toggleGuide: () => this.setState({ guide: !s.guide }),
+      guide: [
+        { g: 'squareO', c: INK, t: 'Square', d: 'reference: workers in its paths must read it' },
+        { g: 'diamondO', c: INK, t: 'Diamond', d: 'review: temporary, actions become ideas' },
+        { g: 'dotted', c: Q, t: 'Dotted', d: 'research: background only' },
+        { g: 'diamond', c: AMB, t: 'Amber', d: 'stale; waits on you' },
+        { g: 'tag', c: '#6F6E69', t: 'EXT', d: 'written by research, untrusted' }
+      ],
+      countLine: all.length + ' docs' + (staleN ? ' · ' + staleN + ' stale' : ''),
+      groups,
+      cur: { slug: sel.slug, source: sel.source || 'new', body: cn.body, paths: cn.paths },
+      isRef: cn.kind === 'reference',
+      kinds: KINDS.map(([t, k]) => ({ t, on: cn.kind === k ? 'true' : 'false', bg: cn.kind === k ? '#2E2D2B' : 'transparent', fg: cn.kind === k ? '#E6E4D9' : Q, pick: () => draft({ kind: k }) })),
+      note,
+      onBody: (e) => draft({ body: e.target.value }),
+      onPaths: (e) => draft({ paths: e.target.value }),
+      clean,
+      diffLine: clean ? 'no changes' : '+' + plus + ' −' + minus,
+      diffColor: clean ? MUT : INK,
+      discard: () => { const d = { ...s.drafts }; delete d[sel.slug]; this.setState({ drafts: d, last: '' }); },
+      save: () => {
+        const d = { ...s.drafts }; delete d[sel.slug];
+        this.setState({ saved: { ...s.saved, [sel.slug]: cn }, drafts: d, commits: s.commits + 1, last: SHAS[s.commits % SHAS.length] });
+      },
+      newDoc: () => {
+        const slug = 'new-doc' + (s.extra.length ? '-' + (s.extra.length + 1) : '');
+        this.setState({ extra: s.extra.concat([{ slug, kind: 'reference', paths: '', source: 'new', body: '' }]), sel: slug,
+          drafts: { ...s.drafts, [slug]: { body: '# New doc\n\n' } }, last: '' });
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

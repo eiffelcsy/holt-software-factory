@@ -1,0 +1,11 @@
+[package]
+name = "holt"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A lean, agent-agnostic software factory"
+
+# Dependencies are irreversible changes (SPEC §6): each one is added by the milestone that needs it,
+# as listed in docs/implementation.md, never ahead of it.
+[dependencies]
