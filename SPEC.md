@@ -574,6 +574,8 @@ Antigravity & verification resilience: pass explicit headless read-only/shell pe
 
 Owner run override & Antigravity builds: allow an owner to start a queued run immediately via `start_run` (bypassing soft window pacing/reserve while retaining hard caps, cooldowns, pause, and locks), and allow `command(*)` inside `agy --sandbox` for build stages.
 
+Now mind-map view: render project items branching into per-step phase rails (`build`, `check`, `review`, `merge`, `ship`) and child stage runs, with a Map/List toggle.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

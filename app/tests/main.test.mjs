@@ -50,3 +50,18 @@ test('queued runs offer Start now and invoke start_run',async()=>{
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Start now/);assert.match(node('#content').innerHTML,/data-action="start-run" data-id="13"/);
  await hooks.act('start-run',{dataset:{id:'13'}});assert.ok(calls.some(([m,a])=>m==='api'&&a?.method==='start_run'&&a?.params?.id===13));
 });
+test('Now renders branching factory mind map with step phase rails and toggles to list',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.items=[{id:'D-4',title:'Add <H> icon',status:'building',impact:'M',effort:'S',steps:[{n:1,title:'Build SVG icon',effort:'S',status:'building',owner:false}]}];
+ hooks.state.runs=[
+  {id:14,item:'D-4',step:0,stage:'review',status:'running',agent:'antigravity',project:'demo',summary:'worker started'},
+  {id:13,item:'D-4',step:1,stage:'build',status:'waiting_review',agent:'antigravity',project:'demo',summary:'waiting for model review'},
+  {id:11,item:'D-4',step:0,stage:'plan',status:'merged',agent:'antigravity',project:'demo',summary:'stage complete'}
+ ];
+ await hooks.act('view',{dataset:{view:'now'}});
+ const html=node('#content').innerHTML;
+ assert.match(html,/Factory map/);assert.match(html,/D-4-plan/);assert.match(html,/D-4-1/);assert.match(html,/D-4-review #14/);
+ assert.match(html,/Review \(1\)/);assert.doesNotMatch(html,/<H>/);assert.match(html,/&lt;H&gt;/);
+ await hooks.act('now-mode',{dataset:{mode:'list'}});
+ assert.match(node('#content').innerHTML,/<h2>Runs<\/h2>/);assert.match(node('#content').innerHTML,/D-4\/1 · build/);
+});
