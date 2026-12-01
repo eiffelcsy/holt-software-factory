@@ -65,6 +65,19 @@ fn subscribe(app: tauri::AppHandle) {
                                 if let Some(event) = v.get("event") {
                                     cursor = event["id"].as_i64().unwrap_or(cursor);
                                     let _ = app.emit("holt://event", event);
+                                    if let Ok(needs) =
+                                        holt::api::call("needs_you", serde_json::json!({}))
+                                    {
+                                        if let Some(tray) = app.tray_by_id("factory") {
+                                            let count = needs.as_array().map_or(0, Vec::len);
+                                            let title = if count > 0 {
+                                                format!("Holt · {count}")
+                                            } else {
+                                                "Holt".into()
+                                            };
+                                            let _ = tray.set_title(Some(&title));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -75,8 +88,51 @@ fn subscribe(app: tauri::AppHandle) {
         }
     });
 }
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            use tauri::{
+                menu::{Menu, MenuItem},
+                tray::TrayIconBuilder,
+            };
+            let show =
+                MenuItem::with_id(app, "show", "Show Holt", true, Some("CmdOrCtrl+Shift+H"))?;
+            let pause = MenuItem::with_id(app, "pause", "Pause all projects", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Holt", true, Some("CmdOrCtrl+Q"))?;
+            let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
+            TrayIconBuilder::with_id("factory")
+                .title("Holt")
+                .tooltip("Holt software factory")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main(app),
+                    "pause" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            if let Err(error) = holt::api::call("pause", serde_json::json!({})) {
+                                let _ = app.emit("holt://error", error.to_string());
+                            }
+                        });
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(tauri::generate_handler![api, start_foreman, subscribe])
         .run(tauri::generate_context!())
         .expect("Holt could not start");

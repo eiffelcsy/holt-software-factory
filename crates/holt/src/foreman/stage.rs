@@ -125,6 +125,9 @@ pub fn execute(
         .find(|r| r.id == id)
         .context("run missing")?;
     let repo = core.store()?.project_path(&r.project)?;
+    if r.stage == "research" {
+        super::host::import_issues(core, &r.project)?;
+    }
     let request_path = core.home.join("requests").join(format!("{id}.json"));
     let request: Value = serde_json::from_str(&std::fs::read_to_string(request_path)?)?;
     let direction = std::fs::read_to_string(repo.join(".factory/direction.md"))?;
@@ -328,6 +331,7 @@ fn apply(
             core.store()?.ask(&r.project,"direction",None,None,&json!({"draft":draft,"base":direction,"generated":true,"questions":value["questions"]}))?;
         }
         "research" => {
+            crate::check::stale::no_time_estimate(&serde_json::to_string(&value)?)?;
             let research: Research = serde_json::from_value(value)?;
             crate::check::stale::no_time_estimate(&research.notes)?;
             ensure!(research.ideas.len() <= 10, "research batch is too large");

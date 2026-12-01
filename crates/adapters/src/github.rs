@@ -119,18 +119,23 @@ pub fn run(method: &str, v: &Value) -> Result<Value> {
             Ok(json!({}))
         }
         "tag_release" => {
-            gh(
+            let version = string(v, "version")?;
+            if let Ok(existing) = gh(v, &["release", "view", version, "--json", "url"], None) {
+                return Ok(serde_json::from_str(&existing)?);
+            }
+            let url = gh(
                 v,
                 &[
                     "release",
                     "create",
-                    string(v, "version")?,
+                    version,
+                    "--verify-tag",
                     "--notes-file",
                     "-",
                 ],
                 Some(string(v, "body")?),
             )?;
-            Ok(json!({}))
+            Ok(json!({"url":url.trim()}))
         }
         "list_issues" => {
             let text = gh(
@@ -150,6 +155,15 @@ pub fn run(method: &str, v: &Value) -> Result<Value> {
             Ok(serde_json::from_str(&text)?)
         }
         "close_issue" => {
+            if let Ok(existing) = gh(
+                v,
+                &["issue", "view", string(v, "number")?, "--json", "state"],
+                None,
+            ) {
+                if serde_json::from_str::<Value>(&existing)?["state"] == "CLOSED" {
+                    return Ok(json!({}));
+                }
+            }
             gh(
                 v,
                 &[

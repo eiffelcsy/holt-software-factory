@@ -6,7 +6,7 @@ cargo build --manifest-path app/src-tauri/Cargo.toml --release
 app="dist/Holt.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/bin"
 cp app/src-tauri/target/release/holt-ui "$app/MacOS/Holt"
-for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-host-github; do
+for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-host-github holt-notify-macos; do
     cp "target/release/$binary" "$app/Resources/bin/$binary"
 done
 cp app/src-tauri/icons/icon.png "$app/Resources/icon.png"

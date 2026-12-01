@@ -109,11 +109,12 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
             missing.push(finding);
         }
     }
-    let guarded_approval:i64=core.store()?.db.query_row("SELECT count(*) FROM needs_you WHERE project=?1 AND item=?2 AND step=?3 AND kind='review' AND answer='approve'",params![r.project,r.item,r.step],|r|r.get(0))?;
+
     let review_diff = git::git(
         &repo,
         &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
     )?;
+    let guarded_approval:i64=core.store()?.db.query_row("SELECT count(*) FROM needs_you WHERE project=?1 AND item=?2 AND step=?3 AND kind='review' AND answer='approve' AND json_extract(payload,'$.diff')=?4",params![r.project,r.item,r.step,review_diff],|r|r.get(0))?;
     let strong_reviews:i64=core.store()?.db.query_row("SELECT count(DISTINCT mode) FROM review WHERE build_run=?1 AND risk='guarded' AND passed=1 AND diff=?2",params![id,review_diff],|r|r.get(0))?;
     if !missing.is_empty()
         || (risk.class == Class::Guarded && guarded_approval == 0 && strong_reviews < 2)
@@ -123,7 +124,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         } else {
             "irreversible"
         };
-        core.store()?.ask(&r.project,kind,Some(&r.item),Some(r.step),&serde_json::json!({"run":id,"findings":missing,"risk":risk.class,"files":risk.files,"branch":branch}))?;
+        core.store()?.ask(&r.project,kind,Some(&r.item),Some(r.step),&serde_json::json!({"run":id,"diff":review_diff,"findings":missing,"risk":risk.class,"files":risk.files,"branch":branch}))?;
         core.change(id, "waiting_owner", "merge requires owner approval")?;
         return Ok(());
     }
@@ -182,7 +183,7 @@ pub(super) fn finish(
         &[".factory"],
     )?;
 
-    let reports = super::report::item(repo, &r.item)?;
+    let reports = super::report::with_evidence(core, &r.project, &r.item)?;
     let out: PathBuf = core
         .home
         .join("reports")

@@ -187,6 +187,14 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.store()?.runs(p["active"].as_bool().unwrap_or(false))?,
         )?),
         "events" => events(core, p["after"].as_i64().unwrap_or(0)),
+        "pending_needs" => {
+            let count: i64 = core.store()?.db.query_row(
+                "SELECT count(*) FROM needs_you WHERE answered_at IS NULL AND shown_at IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(json!(count))
+        }
         "digest" => Ok(json!(foreman::report::digest(core)?)),
         "machine_config" => Ok(serde_json::to_value(MachineConfig::load(&core.home)?)?),
         "write_machine_config" => {
@@ -322,8 +330,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(serde_json::to_value(records::ready::list(&path)?)?)
         }
         "report" => {
-            let (_, path) = project(core, p)?;
-            Ok(json!(foreman::report::item(&path, required(p, "id")?)?))
+            let (name, _) = project(core, p)?;
+            Ok(json!(foreman::report::with_evidence(
+                core,
+                &name,
+                required(p, "id")?
+            )?))
         }
         "direction" => {
             let (_, path) = project(core, p)?;
@@ -556,6 +568,36 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.store()?.event(Some(&name), "stage_requested", stage)?;
             Ok(json!({"run":id}))
         }
+        "run_diff" => {
+            let id = p["id"].as_i64().context("run id required")?;
+            let r = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .find(|r| r.id == id && r.stage == "build")
+                .context("build missing")?;
+            let repo = core.store()?.project_path(&r.project)?;
+            let diff = crate::git::git(
+                &repo,
+                &[
+                    "diff",
+                    &format!("main...{}", r.branch.as_deref().context("branch missing")?),
+                    "--",
+                    ".",
+                    ":!.factory",
+                ],
+            )?;
+            Ok(json!({"run":r,"diff":diff}))
+        }
+        "approve_review" => {
+            foreman::owner::approve_review(
+                core,
+                p["id"].as_i64().context("run id required")?,
+                required(p, "note")?,
+                required(p, "diff")?,
+            )?;
+            Ok(json!(true))
+        }
         "take" | "give" => {
             let (name, _) = project(core, p)?;
             foreman::owner::take(
@@ -568,16 +610,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!(true))
         }
         "answer" => answer(core, p),
+        "import_issues" => {
+            let (name, _) = project(core, p)?;
+            Ok(json!({"imported":foreman::host::import_issues(core,&name)?}))
+        }
         "health" => {
             let (name, _) = project(core, p)?;
             foreman::health::view(core, &name)
         }
         "usage" => {
+            let machine = MachineConfig::load(&core.home)?;
             let store = core.store()?;
             let mut q = store.db.prepare(
                 "SELECT account,sum(units),sum(input),sum(output) FROM usage GROUP BY account",
             )?;
-            let rows=q.query_map([],|r|Ok(json!({"account":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"input":r.get::<_,i64>(2)?,"output":r.get::<_,i64>(3)?})))?;
+            let rows=q.query_map([],|r|Ok(json!({"account":r.get::<_,String>(0)?,"unit":if machine.accounts.get(&r.get::<_,String>(0)?).is_some_and(|a|a.monthly_cap_usd.is_some()) {"usd"}else{"tokens"},"units":r.get::<_,f64>(1)?,"input":r.get::<_,i64>(2)?,"output":r.get::<_,i64>(3)?})))?;
             Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
         }
         _ => anyhow::bail!("unknown method {method}"),
@@ -685,6 +732,14 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     &json!({"approval":p}),
                 )?;
             }
+        }
+        "publication" => {
+            ensure!(
+                answer == "retry",
+                "choose retry after inspecting the host error"
+            );
+            let version = payload["version"].as_str().context("version missing")?;
+            core.store()?.db.execute("UPDATE publication SET status='queued',attempts=0,last_try=NULL WHERE project=?1 AND version=?2",params![name,version])?;
         }
         "release" => {
             ensure!(

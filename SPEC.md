@@ -521,6 +521,21 @@ H-11 implementation: migrate every milestone and its acceptance notes into typed
 retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
 self-hosting clone before applying its verified patch to this development branch.
 
+H-10 implementation: add a native tray with show/pause/quit controls and a decision count, keep the factory
+running when its window closes, and supply the sitting notifier as a separate macOS adapter.
+
+H-12 continuation: import host issues as untrusted, deduplicated ideas and persist release publication jobs
+after local owner approval; retry idempotently and surface failures for an explicit retry.
+
+H-6 continuation: an owner can inspect and approve a build whose model review is still queued; cancel the
+unstarted review, bind the approval to the code diff, and retain all deterministic merge and irreversible gates.
+
+H-5 budget-stop correction: token-cap and timeout failures wait for owner review rather than automatically
+retrying and spending more on the same work. Vendor usage can arrive only at completion, so overshoot is recorded.
+
+H-5 report continuation: expose recorded per-run verification output in item/release reports, and test sitting
+cutoffs so a question created after a missed sitting waits for the next one. Notifier errors remain nonfatal.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

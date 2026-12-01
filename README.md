@@ -21,7 +21,7 @@ in the isolated demo repository.
 
 The next implementation slices include typed direction/research/prioritisation, account pacing and reservations,
 risk-based reviews, measured health, scheduled owner sittings, local device claims and a persisted host PR queue.
-The latter passes tests against a temporary bare Git remote; no GitHub PR was created. Full acceptance is tracked
+Host merge, publication and issue import pass tests against a temporary bare Git remote; no live GitHub write was made. Native tray controls and a sitting notification adapter are included. Full acceptance is tracked
 honestly in [.factory/items/](.factory/items/); signed updates, live cross-vendor runs and physical hardware trials
 are still pending.
 
@@ -45,3 +45,6 @@ refresh with `holt views`. Machine state defaults to `~/.holt`, overridable with
 
 Read [SPEC.md](SPEC.md), [docs/architecture.md](docs/architecture.md) and
 [.factory/items/](.factory/items/) for the remaining milestones.
+
+Holt also built its own Go/PlatformIO dependency-parser change through the foreman in an isolated local clone.
+See [.factory/checks/local-acceptance.md](.factory/checks/local-acceptance.md) for evidence and remaining acceptance.

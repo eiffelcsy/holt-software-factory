@@ -24,7 +24,7 @@ pub fn queue(core: &Foreman, project: &str) -> Result<()> {
     }
     let reports = items
         .iter()
-        .map(|i| super::report::item(&repo, &i.id))
+        .map(|i| super::report::with_evidence(core, project, &i.id))
         .collect::<Result<Vec<_>>>()?
         .join("\n\n");
     core.store()?.ask(project,"release",None,None,&json!({"items":items.iter().map(|i|&i.id).collect::<Vec<_>>(),"version":suggest_version(&repo)?,"report":reports}))?;
@@ -66,18 +66,38 @@ pub fn approve(
     let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
     let repo = core.store()?.project_path(project)?;
     super::owner::clean_main(&repo)?;
-    ensure!(
-        git::git(&repo, &["tag", "--list", version])?
-            .trim()
-            .is_empty(),
-        "tag already exists"
-    );
     let ids: Vec<_> = payload["items"]
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_else(|| legacy_item.into_iter().collect());
     ensure!(!ids.is_empty(), "empty release");
     let all = records::item::load(&repo)?;
+    if !git::git(&repo, &["tag", "--list", version])?
+        .trim()
+        .is_empty()
+    {
+        // An approval may be retried after a crash between tagging and recording the answer.
+        for id in &ids {
+            let (path, item) = all
+                .iter()
+                .find(|(_, i)| i.id == *id)
+                .context("release item missing")?;
+            let relative = path.strip_prefix(&repo)?.to_string_lossy();
+            let tagged = git::git(&repo, &["show", &format!("{version}:{relative}")])?;
+            ensure!(
+                item.status == Status::Shipped
+                    && records::item::Item::parse(&tagged)?.status == Status::Shipped
+                    && frontmatter::split(&tagged)?
+                        .1
+                        .trim_start()
+                        .starts_with(&format!("Released in {version} (")),
+                "tag already exists for a different release"
+            );
+        }
+        super::host::queue_release(core, project, version, &repo, &ids)?;
+        return Ok(());
+    }
+
     let mut ready = Vec::new();
     for id in &ids {
         let (path, item) = all
@@ -113,6 +133,7 @@ pub fn approve(
         &[".factory"],
     )?;
     git::git(&repo, &["tag", version])?;
+    super::host::queue_release(core, project, version, &repo, &ids)?;
     core.store()?.event(Some(project), "release", version)?;
     Ok(())
 }

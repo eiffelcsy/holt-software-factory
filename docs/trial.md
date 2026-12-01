@@ -29,7 +29,7 @@ new draft is approved. Failed runs offer Retry; inspect their worktrees and `.gi
 
 On 2026-12-01, the actual signed-in Codex CLI completed D-1 (About section), D-2 planning, and D-2 building
 (semantic local-only footer). All three demo tests passed; both branches merged locally. D-1 was released as
-v0.1.0. Captured plan/build events are regression fixtures in `crates/adapters/tests/fixtures/`.
+v0.1.0; D-2 was released as v0.2.0. Captured plan/build events are regression fixtures in `crates/adapters/tests/fixtures/`.
 The launcher reconnects to this existing demo; the initial D-1 instructions apply to a fresh trial.
 
 ## Stop and reopen
@@ -46,7 +46,14 @@ cross-vendor live acceptance can run. Recorded CLI usage excludes your other ses
 the CLI reports it; wall-clock and per-run token limits also bound work.
 
 Pacing/reserves, sittings, typed stage orchestration, measured health, local PR-queue integration, device locks
-and process-identity recovery now have implementations and targeted checks. Remote release/issue workflows,
-physical device acceptance, complete native flow/visual acceptance, tray UI and signed updates remain pending
+and process-identity recovery now have implementations and targeted checks. Live remote-host acceptance,
+physical device acceptance, complete native flow/visual acceptance and signed updates remain pending
 in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review
 if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
+
+The project selector also contains **holt**, an isolated self-hosting clone. H-14 was built there by the real
+Codex worker and merged after full foreman verification and an authorized review. Both trial projects are left
+paused for inspection. Closing the window leaves Holt available from the native tray; Quit Holt exits the UI.
+
+Now offers **Review yourself** when a model review is still queued. Read the diff, enter a review note and approve;
+Holt binds the approval to that exact diff and still runs its merge and irreversible-change checks.

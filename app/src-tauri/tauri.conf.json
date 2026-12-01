@@ -34,7 +34,8 @@
       "../../target/release/holt-agent-codex": "bin/holt-agent-codex",
       "../../target/release/holt-agent-claude": "bin/holt-agent-claude",
       "../../target/release/holt-agent-gemini": "bin/holt-agent-gemini",
-      "../../target/release/holt-host-github": "bin/holt-host-github"
+      "../../target/release/holt-host-github": "bin/holt-host-github",
+      "../../target/release/holt-notify-macos": "bin/holt-notify-macos"
     }
   }
 }

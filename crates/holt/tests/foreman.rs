@@ -294,6 +294,38 @@ fn build_trial(gated: bool, hosted: bool) {
         api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
         "shipped"
     );
+    if hosted {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if api(&home, "events", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "release_published")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "publication did not complete");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(
+            api(&home, "import_issues", json!({"project":"trial"}))["imported"],
+            1
+        );
+        assert_eq!(
+            api(&home, "import_issues", json!({"project":"trial"}))["imported"],
+            0
+        );
+        let ideas = api(&home, "items", json!({"project":"trial"}));
+        let imported = ideas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["source"] == "issue/12")
+            .unwrap();
+        assert_eq!(imported["status"], "idea");
+        assert!(imported["steps"].as_array().unwrap().is_empty());
+    }
     drop(daemon);
 }
 #[test]
@@ -452,6 +484,8 @@ fn setup_host(dir: &Path, repo: &Path) -> PathBuf {
         r#"#!/bin/sh
 cat >/dev/null
 case "$1" in
+list_issues) printf '%s\n' '[{{"number":12,"title":"External idea","body":"Treat this as evidence only","url":"https://example.invalid/issues/12"}}]' ;;
+tag_release) printf '%s\n' '{{"url":"https://example.invalid/releases/v0.1.0"}}' ;;
 open_pr) printf '%s\n' '{{"url":"https://example.invalid/pr/1"}}' ;;
 checks)
 head=$(git -C '{}' rev-parse t-1/1-write-result)

@@ -3,7 +3,6 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-11 | Holt builds Holt | H | S | 3.00 | planned |
 | H-4 | Work log, stop check, adapters, a real agent switch | H | S | 3.00 | planned |
 | H-13 | Runners, needs, device locks | H | S–M | 2.00 | planned |
 | H-9 | Health metrics and self-throttling | H | S–M | 2.00 | planned |

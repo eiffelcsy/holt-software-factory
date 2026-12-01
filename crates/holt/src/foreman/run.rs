@@ -105,7 +105,9 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         "UPDATE run SET tries=?2,pid=NULL,retry_note=?3 WHERE id=?1",
         params![id, attempt, detail],
     )?;
-    if attempt < tries {
+    let budget_stop =
+        detail.starts_with("run token cap exceeded") || detail.starts_with("run timed out");
+    if attempt < tries && !budget_stop {
         core.change(id, "queued", detail)?;
     } else {
         core.change(id, "needs_owner", detail)?;
@@ -301,4 +303,23 @@ pub fn execute(
     }
     core.change(id, "passed", &summary)?;
     super::merge::merge(core, id)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn budget_stops_need_owner_instead_of_spending_on_an_automatic_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = super::Foreman::open(dir.path()).unwrap();
+        for detail in ["run token cap exceeded", "run timed out"] {
+            let id = core.store().unwrap().enqueue("test", detail, 1).unwrap();
+            core.change(id, "starting", "").unwrap();
+            core.change(id, "running", "").unwrap();
+            super::fail(&core, id, detail, 3).unwrap();
+            let runs = core.store().unwrap().runs(false).unwrap();
+            let r = runs.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(r.status, "needs_owner");
+            assert_eq!(r.tries, 1);
+        }
+    }
 }
