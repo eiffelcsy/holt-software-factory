@@ -576,6 +576,13 @@ Owner run override & Antigravity builds: allow an owner to start a queued run im
 
 Now mind-map view: render project items branching into per-step phase rails (`build`, `check`, `review`, `merge`, `ship`) and child stage runs, with a Map/List toggle.
 
+H-10 visual implementation: port the holt-ui reference's shared typography, guides, live engine, Board map,
+account dials, health history, item evidence, document editor, setup wizard and menu-bar popover. Read an
+owner-only UI snapshot for measured account windows/reservations, run samples/checks, events and decisions;
+show unknown data explicitly, never animate invented throughput. Preserve existing task controls, pause state,
+editor drafts, reduced-motion preferences and check/approval gates. Validate with API, DOM and native rendering
+checks and install a rebuilt local app. Effort L.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

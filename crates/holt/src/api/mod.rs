@@ -1,4 +1,5 @@
 //! Owner-only JSON-lines Unix socket. CLI, MCP and native app share this API.
+mod ui;
 use crate::{
     config::{self, MachineConfig},
     foreman::{self, Foreman},
@@ -176,6 +177,11 @@ fn project(core: &Foreman, p: &Value) -> Result<(String, PathBuf)> {
 }
 pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
     match method {
+        "ui_snapshot" => ui::snapshot(core, required(p, "project")?),
+        "ui_item" => ui::item(core, required(p, "project")?, required(p, "id")?),
+        "project_config" | "write_project_config" | "check_project" => {
+            ui::project_config(core, method, p)
+        }
         "status" => {
             let store = core.store()?;
             Ok(
@@ -347,9 +353,31 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let (_, path) = project(core, p)?;
             let mut docs = Vec::new();
             for doc in records::markdown_files(&path.join("docs"))? {
-                docs.push(
-                    json!({"path":doc.strip_prefix(&path)?,"text":std::fs::read_to_string(&doc)?}),
-                );
+                let text = std::fs::read_to_string(&doc)?;
+                let relative = doc.strip_prefix(&path)?.to_str().context("doc path")?;
+                let header = frontmatter::parse::<records::doc::DocHeader>(&text).ok();
+                let updated = git::git(&path, &["log", "-1", "--format=%ct", "--", relative])
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok());
+                let mut code_changed = false;
+                if let (Some(h), Some(updated)) = (&header, updated) {
+                    for pattern in &h.paths {
+                        let last = git::git(
+                            &path,
+                            &[
+                                "log",
+                                "-1",
+                                "--format=%ct",
+                                "--",
+                                &format!(":(glob){pattern}"),
+                            ],
+                        )
+                        .ok()
+                        .and_then(|s| s.trim().parse::<i64>().ok());
+                        code_changed |= last.is_some_and(|last| last > updated);
+                    }
+                }
+                docs.push(json!({"path":relative,"text":text,"header":header,"updated":updated,"code_changed":code_changed}));
             }
             Ok(json!(docs))
         }
@@ -925,6 +953,13 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
         }
     }
     core.store()?.event(Some(&name), "answer", answer)?;
+    if let Some(note) = p["note"].as_str().filter(|s| !s.trim().is_empty()) {
+        core.store()?.event(
+            Some(&name),
+            "owner_decision_note",
+            &json!({"question":id,"kind":kind,"note":note}).to_string(),
+        )?;
+    }
     core.notify();
     Ok(json!(true))
 }

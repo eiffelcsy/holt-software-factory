@@ -5,7 +5,7 @@ paths: [app/**, scripts/**]
 # Local trial
 
 Build with `scripts/build-app.sh`; open with `python3 scripts/start-trial.py`.
-The native app is `dist/Holt.app`. The launcher uses `trial/state` instead of the normal `~/.holt` state,
+The verified installed app is `~/Applications/Holt.app`; the distribution copy is `dist/Holt.app`. The launcher uses `trial/state` instead of the normal `~/.holt` state,
 registers a small website in `trial/demo`, and leaves it paused. Nothing is pushed to a remote.
 
 ## Try the prepared task
@@ -50,3 +50,14 @@ paused for inspection. Closing the window leaves Holt available from the native 
 
 Now offers **Review yourself** when a model review is still queued. Read the diff, enter a review note and approve;
 Holt binds the approval to that exact diff and still runs its merge and irreversible-change checks.
+
+
+## Design UI checkpoint
+
+The app now includes the holt-ui instruments: Bridge animated engine and decisions, Board map plus lifecycle
+columns, Usage clock dials, Now traces/queue, Health history and Direction radar. The `?` button explains each
+screen. Pausing freezes the engine; Reduce Motion stops animations. Usage capacities remain labelled estimates
+until learned, and traces show only actual provider reports. Setup has account reserve/owner-hour and device
+controls; Add project walks through folder, config, direction, standard checks and share without starting work.
+Unsaved direction/document drafts survive navigation. The menu-bar glyph opens a compact quick view; right-click
+retains Show/Pause/Quit. Closing the main window keeps the tray alive. This local build remains ad-hoc signed.

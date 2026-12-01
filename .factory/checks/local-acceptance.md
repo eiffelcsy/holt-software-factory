@@ -23,3 +23,30 @@
 
 - H-4 mid-step agent switch (one agent starts a step, stops mid-step, and a second vendor finishes from the work log) remains open; cross-vendor review is distinct from a mid-step switch.
 - Live `direction` model drafting (`run 6` was cancelled while queued to reserve capacity), long unattended overnight operation, native window visual/interactive flow pass (local-file browser action blocked by URL policy), physical device / HIL acceptance, and Developer ID signing, notarisation, and signed updater feed remain open.
+
+
+## H-10 design implementation — native UI
+
+Implemented the holt-ui reference's shared local Geist/Geist Mono typography, status glyphs and guides;
+Bridge live stage engine (active-worker packets, retry/owner/learn paths, pause/reduced-motion behavior),
+account-window/throughput/overhead/health instruments, decision/idea review panels and trailers;
+Board impact–effort plot, selection rail, search/ready filter and six lifecycle columns; Usage clock dials,
+run intervals, reset markers, configured owner bands/reserves, account-window and monthly-cap meters;
+Now recorded-sample traces/cap rings/check indicators/merge queue plus the existing Map/List view;
+Health stage ring and recorded history/thresholds; Direction sections/radar/draft retention;
+Item lifecycle/work-log/check/report evidence; grouped document browser/metadata editor/freshness hints;
+account/runner/device setup and paused project wizard; native menu-bar quick-view popover.
+
+All values are read from records, account configuration or measured foreman history through `ui_snapshot`
+and `ui_item`. No fake capacity, forecast start time, token stream, outcome proof or healthy metric is inserted
+when evidence is absent. Account capacity estimates and delayed CLI reporting are labelled. Reference samples
+are not copied into product data. The system remains a supervised local preview; signed updates and the
+remaining non-UI milestone acceptance above are not implied complete.
+
+Verification for this change: 89 Rust tests, 15 frontend bridge/action/state tests, root/native formatting
+and clippy. Native WebKit render acceptance loads the app's own assets and a read-only snapshot exported from
+both actual trial projects: 1280×900 and 960×640 screens, local fonts, no script errors or overflowing controls.
+Both project passes include the 420×560 popover (40 captures total); the self-host pass exercises populated Docs and Board.
+Final captures/real-data seeds remain local under `trial/ui-acceptance/{demo,holt}/`, outside Git. Reproduce with
+`scripts/test-ui-native.py --home "$PWD/trial/state" --project demo --output /private/tmp/holt-ui-check`.
+The native render bridge refuses writes; workflow mutations are covered separately by daemon/bridge tests.

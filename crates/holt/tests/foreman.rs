@@ -786,3 +786,40 @@ fn health_tools_report_failures_and_escalate_measured_reverts() {
     let core = holt::foreman::Foreman::open(&home).unwrap();
     assert!(holt::foreman::health::strict(&core, "trial").unwrap());
 }
+
+#[test]
+fn native_instruments_expose_real_state_without_scheduling_or_approving_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "write_machine_config",
+        json!({"accounts":{"personal":{"windows":["5h"],"guess":{"5h":1000},"reserve":0.25}}}),
+    );
+    let data = api(&home, "ui_snapshot", json!({"project":"trial"}));
+    assert_eq!(data["accounts"][0]["name"], "personal");
+    assert_eq!(data["accounts"][0]["windows"][0]["capacity"], 1000.);
+    assert_eq!(data["accounts"][0]["windows"][0]["used"], 0.);
+    assert_eq!(data["accounts"][0]["windows"][0]["learned"], false);
+    assert_eq!(data["samples"], json!([]));
+    assert_eq!(data["run_details"], json!([]));
+    assert_eq!(data["account_sessions"], json!([]));
+    assert_eq!(data["reviews"], json!([]));
+    assert_eq!(
+        api(&home, "status", json!({}))["projects"][0]["paused"],
+        true
+    );
+    assert!(
+        request(
+            &home,
+            "write_project_config",
+            json!({"project":"trial","text":"checks: broken"})
+        )["ok"]
+            == false
+    );
+    assert!(api(&home, "project_config", json!({"project":"trial"}))["text"].is_string());
+}

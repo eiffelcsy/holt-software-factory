@@ -476,3 +476,46 @@ mod wake_tests {
         .unwrap());
     }
 }
+
+/// Read-only account telemetry using the same anchors and capacity estimates as scheduling.
+pub fn telemetry(store: &Store, name: &str, a: &Account, now: Timestamp) -> Result<Value> {
+    let mut data = state(store, name)?;
+    let first: Option<String> =
+        store
+            .db
+            .query_row("SELECT min(at) FROM usage WHERE account=?1", [name], |r| {
+                r.get(0)
+            })?;
+    let first = first
+        .and_then(|s| s.parse::<Timestamp>().ok())
+        .unwrap_or(now);
+    let reservation = reserved(store, name)?;
+    let windows = a.windows.iter().map(|w| -> Result<Value> {
+        if !data["anchors"][w].is_number() { data["anchors"][w] = json!(first.as_second()); }
+        let span = seconds(w)?;
+        let from = start(&data, w, span, now);
+        Ok(json!({"name":w,"seconds":span,"start":Timestamp::from_second(from)?.to_string(),
+            "reset":Timestamp::from_second(from+span)?.to_string(),"capacity":size(&data,a,w),
+            "learned":data["sizes"][w].is_number(),"used":spent(store,name,from,now.as_second()+1)?,"reserved":reservation}))
+    }).collect::<Result<Vec<_>>>()?;
+    let month = now.to_zoned(jiff::tz::TimeZone::system());
+    let month_start = format!("{:04}-{:02}-01", month.year(), month.month());
+    let month_used: f64 = store.db.query_row(
+        "SELECT coalesce(sum(units),0) FROM usage WHERE account=?1 AND date(at,'localtime')>=?2",
+        params![name, month_start],
+        |r| r.get(0),
+    )?;
+    let empty: Option<String> = store
+        .db
+        .query_row(
+            "SELECT empty_until FROM account_state WHERE account=?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(
+        json!({"name":name,"windows":windows,"reserved":reservation,"reserve":a.reserve,
+        "owner_hours":a.owner_hours,"monthly_cap_usd":a.monthly_cap_usd,"month_used":month_used,"empty_until":empty}),
+    )
+}

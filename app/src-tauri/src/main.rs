@@ -95,6 +95,35 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = window.set_focus();
     }
 }
+#[tauri::command]
+fn open_main(app: tauri::AppHandle, project: Option<String>, item: Option<String>) {
+    show_main(&app);
+    if let Some(popover) = app.get_webview_window("popover") {
+        let _ = popover.hide();
+    }
+    let _ = app.emit_to(
+        "main",
+        "holt://navigate",
+        serde_json::json!({"project":project,"item":item}),
+    );
+}
+fn tray_image() -> tauri::image::Image<'static> {
+    let mut rgba = vec![0; 22 * 22 * 4];
+    for y in 0..22 {
+        for x in 0..22 {
+            let dx = x as f64 - 10.5;
+            let dy = y as f64 - 10.;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ink = y >= 19
+                || (y >= 10 && (x == 1 || x == 2 || x == 7 || x == 14 || x == 19 || x == 20))
+                || (y < 10 && ((8.5..10.).contains(&r) || (3.5..5.).contains(&r)));
+            if ink {
+                rgba[(y * 22 + x) * 4 + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, 22, 22)
+}
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -107,7 +136,55 @@ fn main() {
             let pause = MenuItem::with_id(app, "pause", "Pause all projects", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Holt", true, Some("CmdOrCtrl+Q"))?;
             let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "popover",
+                tauri::WebviewUrl::App("index.html?popover=1".into()),
+            )
+            .title("Holt quick view")
+            .inner_size(420., 560.)
+            .resizable(false)
+            .decorations(false)
+            .visible(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .build()?;
             TrayIconBuilder::with_id("factory")
+                .icon_templated(tray_image())
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        position,
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(pop) = app.get_webview_window("popover") {
+                            if pop.is_visible().unwrap_or(false) {
+                                let _ = pop.hide();
+                            } else {
+                                let scale = pop.scale_factor().unwrap_or(1.);
+                                let mut x = (position.x - 210. * scale).max(0.);
+                                if let Ok(Some(m)) = pop.current_monitor() {
+                                    x = x.min(
+                                        (m.position().x as f64 + m.size().width as f64
+                                            - 420. * scale)
+                                            .max(0.),
+                                    );
+                                }
+                                let _ = pop.set_position(tauri::PhysicalPosition::new(
+                                    x,
+                                    position.y + 12. * scale,
+                                ));
+                                let _ = pop.show();
+                                let _ = pop.set_focus();
+                                let _ = app.emit_to("popover", "holt://refresh", ());
+                            }
+                        }
+                    }
+                })
                 .title("Holt")
                 .tooltip("Holt software factory")
                 .menu(&menu)
@@ -128,12 +205,20 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "popover" && matches!(event, tauri::WindowEvent::Focused(false)) {
+                let _ = window.hide();
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![api, start_foreman, subscribe])
+        .invoke_handler(tauri::generate_handler![
+            api,
+            start_foreman,
+            subscribe,
+            open_main
+        ])
         .run(tauri::generate_context!())
         .expect("Holt could not start");
 }

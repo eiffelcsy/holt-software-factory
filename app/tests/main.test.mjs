@@ -5,15 +5,15 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 async function app() {
- const nodes=new Map();
- const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,dataset:{},addEventListener(){},querySelector(){return null;},showModal(){this.open=true;},close(){this.open=false;},focus(){}});return nodes.get(selector);};
+ const nodes=new Map(),listeners=new Map();
+ const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,dataset:{},addEventListener(){},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(){this.open=false;},focus(){}});return nodes.get(selector);};
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
- const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{}},agents_status:{},resume:true};
- const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,addEventListener(){}},window:{__TAURI__:{core:{invoke:async(command,args)=>{calls.push([command,args]);if(command!=='api')return;assert.ok(Object.hasOwn(responses,args.method),`missing mock ${args.method}`);return responses[args.method];}},event:{listen:async()=>()=>{}}}}});
+ const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},resume:true};
+ const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{calls.push([command,args]);if(command!=='api')return;assert.ok(Object.hasOwn(responses,args.method),`missing mock ${args.method}`);return responses[args.method];}},event:{listen:async()=>()=>{}}}}});
  const source=readFileSync(new URL('../src/main.js',import.meta.url),'utf8')+'\nglobalThis.testHooks={state,act,openItem};';
- const module=new vm.SourceTextModule(source,{context});await module.link(()=>{});await module.evaluate();
- return {node,calls,hooks:context.testHooks,responses};
+ const module=new vm.SourceTextModule(source,{context});await module.link(async specifier=>{const dep=new vm.SourceTextModule(readFileSync(new URL("../src/"+specifier.replace("./",""),import.meta.url),"utf8"),{context});await dep.link(()=>{});return dep;});await module.evaluate();
+ return {node,calls,hooks:context.testHooks,responses,emit:(type,target)=>listeners.get(type)?.({target})};
 }
 test('opens a live Bridge and sends project controls over the native API',async()=>{
  const {node,hooks,calls}=await app();assert.match(node('#content').innerHTML,/Start project/);assert.match(node('#connection').innerHTML,/Foreman online/);
@@ -25,7 +25,7 @@ test('Board and Item render real records while escaping outside HTML',async()=>{
 });
 
 test('Health follows the native history contract and keeps the latest metric',async()=>{
- const {node,hooks,responses}=await app();responses.health={history:[{name:'net_lines',value:42,at:'2026-12-01T00:00:00Z'},{name:'net_lines',value:12,at:'2026-11-30T00:00:00Z'}]};
+ const {node,hooks,responses}=await app();hooks.state.telemetry.health={history:[{name:'net_lines',value:42,at:'2026-12-01T00:00:00Z'},{name:'net_lines',value:12,at:'2026-11-30T00:00:00Z'}]};
  await hooks.act('view',{dataset:{view:'health'}});assert.match(node('#content').innerHTML,/net lines/);assert.match(node('#content').innerHTML,/>42</);assert.doesNotMatch(node('#content').innerHTML,/>12</);
 });
 
@@ -64,4 +64,38 @@ test('Now renders branching factory mind map with step phase rails and toggles t
  assert.match(html,/Review \(1\)/);assert.doesNotMatch(html,/<H>/);assert.match(html,/&lt;H&gt;/);
  await hooks.act('now-mode',{dataset:{mode:'list'}});
  assert.match(node('#content').innerHTML,/<h2>Runs<\/h2>/);assert.match(node('#content').innerHTML,/D-4\/1 · build/);
+});
+
+test('Usage renders only configured real account dials, resets and explicit estimates',async()=>{
+ const {node,hooks}=await app();hooks.state.telemetry.accounts=[{name:'personal <unsafe>',agents:['worker'],reserve:.3,reserved:100,windows:[{name:'5h',seconds:18000,capacity:1000,used:250,reset:'2026-12-02T01:00Z',learned:false}]}];
+ await hooks.act('view',{dataset:{view:'usage'}});const html=node('#content').innerHTML;
+ assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
+});
+test('Board uses foreman readiness and synchronises selected item detail',async()=>{
+ const {node,hooks}=await app();hooks.state.items.push({id:'D-2',title:'Second task',status:'planned',impact:'M',effort:'M',steps:[],depends_on:['D-1']});hooks.state.telemetry.ready=[{item:'D-1',step:1}];
+ await hooks.act('go-board',{});assert.match(node('#content').innerHTML,/Impact by effort/);assert.match(node('#content').innerHTML,/Find item/);
+ await hooks.act('select-item',{dataset:{id:'D-2'}});assert.match(node('#content').innerHTML,/blocked · D-1/);
+ await hooks.act('board-filter',{dataset:{filter:'ready'}});assert.doesNotMatch(node('#content').innerHTML,/Second task/);
+});
+test('Direction sections keep unsaved text and unedited sections across navigation',async()=>{
+ const {node,hooks,emit}=await app();await hooks.act('view',{dataset:{view:'direction'}});
+ emit('input',{dataset:{directionSection:'Vision'},value:'An unsaved vision <safe>'});
+ await hooks.act('go-board',{});await hooks.act('view',{dataset:{view:'direction'}});
+ assert.match(node('#content').innerHTML,/An unsaved vision &lt;safe&gt;/);assert.match(node('#content').innerHTML,/Clarity/);assert.match(node('#content').innerHTML,/Unsaved direction draft/);
+});
+test('Documents preserve drafts when another document is selected',async()=>{
+ const {node,hooks,responses,emit}=await app();responses.docs=[{path:'docs/a.md',text:'---\nkind: research\n---\nFirst'},{path:'docs/b.md',text:'---\nkind: research\n---\nSecond'}];
+ await hooks.act('view',{dataset:{view:'docs'}});node('#doc-kind').value='research';node('#doc-paths').value='';node('#doc-body').value='Unsaved document';emit('input',{id:'doc-body',dataset:{}});
+ await hooks.act('select-doc',{dataset:{path:'docs/b.md'}});await hooks.act('select-doc',{dataset:{path:'docs/a.md'}});assert.match(node('#content').innerHTML,/Unsaved document/);
+});
+test('Guarded reviews attach to the actual build step in a multi-step item',async()=>{
+ const {node,hooks}=await app();hooks.state.items=[{id:'D-1',title:'Two steps',status:'building',steps:[{n:1,title:'First',status:'built'},{n:2,title:'Second',status:'building'}]}];hooks.state.runs=[{id:4,item:'D-1',project:'demo',step:0,stage:'review',status:'running'},{id:3,item:'D-1',project:'demo',step:2,stage:'build',status:'waiting_review'},{id:1,item:'D-1',project:'demo',step:1,stage:'build',status:'merged'}];hooks.state.telemetry.run_details=[{id:4,build_run:3}];
+ await hooks.act('view',{dataset:{view:'now'}});const html=node('#content').innerHTML;assert.match(html,/D-1-review #4/);assert.equal((html.match(/D-1-review #4/g)||[]).length,1);
+});
+test('Engine animation follows real activity and freezes with project pause',async()=>{
+ const {node,hooks}=await app();hooks.state.projects[0].paused=false;hooks.state.runs=[{id:4,item:'D-1',project:'demo',step:1,stage:'build',status:'running'}];await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/engine-link flowing/);
+ hooks.state.projects[0].paused=true;await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/engine paused/);assert.doesNotMatch(node('#content').innerHTML,/engine-link flowing/);
+});
+test('Project wizard starts with an explicit folder step and makes no model calls',async()=>{
+ const {node,hooks,calls}=await app();await hooks.act('add-project',{});assert.match(node('#content').innerHTML,/Folder/);assert.match(node('#content').innerHTML,/wizard-path/);assert.ok(!calls.some(([,a])=>['research','approve_idea','draft_direction'].includes(a?.method)));
 });
