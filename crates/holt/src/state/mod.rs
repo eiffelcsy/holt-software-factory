@@ -33,7 +33,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 7, "state database is newer than this binary");
+        ensure!(version <= 8, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
@@ -68,6 +68,9 @@ PRAGMA user_version=1;COMMIT;")?;
         }
         if version < 7 {
             db.execute_batch("BEGIN;CREATE TABLE publication(project TEXT NOT NULL,version TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',attempts INTEGER NOT NULL DEFAULT 0,last_try TEXT,error TEXT,PRIMARY KEY(project,version));PRAGMA user_version=7;COMMIT;")?;
+        }
+        if version < 8 {
+            db.execute_batch("BEGIN;ALTER TABLE run ADD COLUMN force_start INTEGER NOT NULL DEFAULT 0;PRAGMA user_version=8;COMMIT;")?;
         }
         Ok(Self {
             db,

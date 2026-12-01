@@ -45,3 +45,8 @@ test('reconnecting Codex preserves existing account limits and adapter routing',
  const {hooks,responses,calls}=await app();responses.machine_config={agents:{codex:{adapter:'/custom/adapter',accounts:['personal']}},accounts:{personal:{reserve:0.7,windows:['5h'],guess:{'5h':12345}}}};responses.write_machine_config=true;
  await hooks.act('connect-codex',{});const saved=calls.find(([,a])=>a?.method==='write_machine_config')[1].params;assert.equal(saved.agents.codex.adapter,'/custom/adapter');assert.equal(saved.accounts.personal.reserve,0.7);assert.equal(saved.accounts.subscription,undefined);
 });
+test('queued runs offer Start now and invoke start_run',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.start_run=true;hooks.state.runs=[{id:13,item:'D-4',step:1,stage:'build',status:'queued',project:'demo',summary:'Waiting for account pacing or reset'}];
+ await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Start now/);assert.match(node('#content').innerHTML,/data-action="start-run" data-id="13"/);
+ await hooks.act('start-run',{dataset:{id:'13'}});assert.ok(calls.some(([m,a])=>m==='api'&&a?.method==='start_run'&&a?.params?.id===13));
+});

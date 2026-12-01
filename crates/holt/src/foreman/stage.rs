@@ -528,8 +528,21 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         } else {
             None
         };
-        let (selected, due) =
-            super::schedule::select(core, machine, &config, &r.stage, "S", excluded)?;
+        let force_start: bool =
+            core.store()?
+                .db
+                .query_row("SELECT force_start FROM run WHERE id=?1", [r.id], |r| {
+                    r.get(0)
+                })?;
+        let (selected, due) = super::schedule::select_with_pace(
+            core,
+            machine,
+            &config,
+            &r.stage,
+            "S",
+            excluded,
+            force_start,
+        )?;
         wait = wait.min(due);
         let Some(selected) = selected else {
             core.waiting(

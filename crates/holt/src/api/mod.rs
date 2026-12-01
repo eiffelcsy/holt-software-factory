@@ -526,6 +526,33 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(json!(true))
         }
+        "start_run" => {
+            let id = p["id"].as_i64().context("run id")?;
+            let store = core.store()?;
+            let run = store
+                .runs(true)?
+                .into_iter()
+                .find(|r| r.id == id)
+                .context("queued run missing")?;
+            ensure!(
+                run.status == "queued",
+                "only a queued run can be started now"
+            );
+            let paused: bool = store.db.query_row(
+                "SELECT paused FROM project WHERE name=?1",
+                [&run.project],
+                |r| r.get(0),
+            )?;
+            ensure!(!paused, "resume {} before starting a run", run.project);
+            store.db.execute(
+                "UPDATE run SET force_start=1,summary='Starting now (owner override)' WHERE id=?1",
+                [id],
+            )?;
+            store.event(Some(&run.project), "start_run", &format!("run {id}"))?;
+            drop(store);
+            core.notify();
+            Ok(json!(true))
+        }
         "cancel_stage" => {
             let id = p["id"].as_i64().context("run id")?;
             let mut store = core.store()?;

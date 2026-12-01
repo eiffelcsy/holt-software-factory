@@ -143,7 +143,13 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 continue;
             }
             let effort = serde_yaml_ng::to_string(&step.effort)?.trim().to_string();
-            let (selected, due) = select(core, &machine, &config, "build", &effort, None)?;
+            let force_start: bool = core.store()?.db.query_row(
+                "SELECT force_start FROM run WHERE id=?1",
+                [run.id],
+                |r| r.get(0),
+            )?;
+            let (selected, due) =
+                select_with_pace(core, &machine, &config, "build", &effort, None, force_start)?;
             wait = wait.min(due);
             let Some(selected) = selected else {
                 let eligible = match config.route.get("build") {
@@ -224,6 +230,17 @@ pub fn select(
     effort: &str,
     excluded: Option<&str>,
 ) -> Result<(Option<Selection>, Duration)> {
+    select_with_pace(core, machine, config, stage, effort, excluded, false)
+}
+pub fn select_with_pace(
+    core: &Foreman,
+    machine: &MachineConfig,
+    config: &ProjectConfig,
+    stage: &str,
+    effort: &str,
+    excluded: Option<&str>,
+    bypass_pace: bool,
+) -> Result<(Option<Selection>, Duration)> {
     let route = match config.route.get(stage) {
         Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
         _ => machine.agents.keys().cloned().collect(),
@@ -260,7 +277,8 @@ pub fn select(
             let estimate = pace::estimate_for(&store, account_name, account, effort)?;
             let due = pace::next_due(&store, account_name, account, now)?;
             let urgency = if due <= 2700 { due } else { u64::MAX };
-            let available = if matches!(stage, "review" | "prioritise") {
+            let unpaced = bypass_pace || matches!(stage, "review" | "prioritise");
+            let available = if unpaced {
                 pace::can_finish(&store, account_name, account, estimate, now)?
             } else {
                 pace::can_start(&store, account_name, account, estimate, now)?
@@ -277,7 +295,7 @@ pub fn select(
                     },
                 ));
             } else {
-                let due = if matches!(stage, "review" | "prioritise") {
+                let due = if unpaced {
                     due
                 } else {
                     pace::next_start(&store, account_name, account, estimate, now)?
@@ -364,5 +382,33 @@ mod tests {
             .unwrap()
             .0
             .is_none());
+        assert!(
+            select_with_pace(&core, &machine, &config, "build", "S", None, true)
+                .unwrap()
+                .0
+                .is_none()
+        );
+    }
+    #[test]
+    fn force_start_bypasses_soft_pacing_while_keeping_hard_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":2000000}}}})).unwrap();
+        let config = ProjectConfig::parse("checks: {quick: []}").unwrap();
+        let now = jiff::Timestamp::now();
+        pace::initialise(&core.store().unwrap(), "a", &machine.accounts["a"], now).unwrap();
+        core.store().unwrap().db.execute("INSERT INTO usage(at,account,stage,effort,units) VALUES(?1,'a','build','L',300000)",[now.to_string()]).unwrap();
+        assert!(
+            select_with_pace(&core, &machine, &config, "build", "S", None, false)
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(
+            select_with_pace(&core, &machine, &config, "build", "S", None, true)
+                .unwrap()
+                .0
+                .is_some()
+        );
     }
 }

@@ -206,8 +206,19 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
         if read_only {
             deny_rules.push("write_file(*)".to_string());
         }
-        if let Some(shell) = v["allow"]["shell"].as_array() {
-            for cmd in shell.iter().filter_map(Value::as_str) {
+        let has_shell = v["allow"]["shell"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty());
+        if !read_only && has_shell {
+            // Sandboxed build stages need shell access for project test/inspection commands without headless ask aborts.
+            allow_rules.push("command(*)".to_string());
+        } else if has_shell {
+            for cmd in v["allow"]["shell"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 let target = cmd.strip_suffix(" *").unwrap_or(cmd);
                 allow_rules.push(format!("command({target})"));
             }

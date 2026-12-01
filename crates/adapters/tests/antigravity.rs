@@ -56,7 +56,7 @@ fn antigravity_prompt_is_streamed_and_read_only_mode_is_explicit() {
     let build_settings: Value = serde_json::from_str(&build_argv[settings_idx + 1]).unwrap();
     assert_eq!(
         build_settings["permissions"]["allow"],
-        json!(["command(git)", "command(holt check)"])
+        json!(["command(*)"])
     );
     std::fs::remove_file(prompt).unwrap();
     std::fs::remove_dir(dir).unwrap();
