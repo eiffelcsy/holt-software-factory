@@ -55,6 +55,51 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
             }
             _ => {}
         },
+        "antigravity" => {
+            if v["event"] == "result" {
+                return parse(vendor, &v["result"]);
+            }
+            let response = v["response"].as_str().unwrap_or("");
+            if !response.is_empty() {
+                out.push(json!({"t":"text","s":response}));
+            }
+            if v.get("status").is_some() {
+                out.push(usage(
+                    &v["usage"],
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_tokens",
+                ));
+                let denied: Vec<String> = v["denied_actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| {
+                        a["display_name"]
+                            .as_str()
+                            .or_else(|| a["action"].as_str())
+                            .map(String::from)
+                    })
+                    .collect();
+                let ok =
+                    v["status"] == "SUCCESS" && (denied.is_empty() || !response.trim().is_empty());
+                let summary = if ok {
+                    response.to_string()
+                } else if !denied.is_empty() && response.trim().is_empty() {
+                    format!(
+                        "Antigravity stopped after headless permission denial: {}",
+                        denied.join(", ")
+                    )
+                } else {
+                    v["error"]["message"]
+                        .as_str()
+                        .or_else(|| v["error"].as_str())
+                        .unwrap_or("Antigravity run failed")
+                        .to_string()
+                };
+                out.push(json!({"t":"done","ok":ok,"summary":summary}));
+            }
+        }
         "gemini" => {
             if let Some(response) = v["response"].as_str() {
                 out.push(json!({"t":"text","s":response}));
@@ -120,7 +165,32 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
             "--permission-mode",
             "acceptEdits",
         ],
-        "gemini" => vec!["gemini", "--output-format", "json", "--sandbox"],
+        "antigravity" => vec![
+            "agy",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--sandbox",
+            "--mode",
+            if v["allow"]["write"].as_array().is_some_and(|a| a.is_empty()) {
+                "plan"
+            } else {
+                "accept-edits"
+            },
+        ],
+        "gemini" => vec![
+            "gemini",
+            "--output-format",
+            "json",
+            "--sandbox",
+            "--approval-mode",
+            if v["allow"]["write"].as_array().is_some_and(|a| a.is_empty()) {
+                "plan"
+            } else {
+                "auto_edit"
+            },
+        ],
         _ => bail!("unknown agent"),
     }
     .into_iter()
@@ -128,6 +198,36 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
     .collect();
     if let Some(m) = model {
         args.extend(["--model".into(), m.into()]);
+    }
+    if vendor == "antigravity" {
+        let read_only = v["allow"]["write"].as_array().is_some_and(|a| a.is_empty());
+        let mut allow_rules = Vec::new();
+        let mut deny_rules = Vec::new();
+        if read_only {
+            deny_rules.push("write_file(*)".to_string());
+        }
+        if let Some(shell) = v["allow"]["shell"].as_array() {
+            for cmd in shell.iter().filter_map(Value::as_str) {
+                let target = cmd.strip_suffix(" *").unwrap_or(cmd);
+                allow_rules.push(format!("command({target})"));
+            }
+        }
+        if allow_rules.is_empty() {
+            deny_rules.push("command(*)".to_string());
+        }
+        let mut permissions = serde_json::Map::new();
+        if !allow_rules.is_empty() {
+            permissions.insert("allow".into(), json!(allow_rules));
+        }
+        if !deny_rules.is_empty() {
+            permissions.insert("deny".into(), json!(deny_rules));
+        }
+        if !permissions.is_empty() {
+            args.extend([
+                "--settings".into(),
+                json!({"permissions": permissions}).to_string(),
+            ]);
+        }
     }
     if vendor == "claude" {
         let turns = v["caps"]["max_turns"].as_u64().unwrap_or(20);
@@ -146,10 +246,20 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
         }
         args.extend(["--allowedTools".into(), allowed.join(",")]);
     }
-    Ok(json!({"argv":args,"env":{},"stdin":prompt}))
+    let input = if vendor == "antigravity" {
+        format!("{}\n", json!({"event":"user","message":{"content":prompt}}))
+    } else {
+        prompt
+    };
+    Ok(json!({"argv":args,"env":{},"stdin":input}))
 }
 pub fn status(vendor: &str) -> Value {
-    let version = Command::new(vendor).arg("--version").output();
+    let executable = if vendor == "antigravity" {
+        "agy"
+    } else {
+        vendor
+    };
+    let version = Command::new(executable).arg("--version").output();
     let installed = version.as_ref().is_ok_and(|o| o.status.success());
     let signed = if installed && vendor == "codex" {
         Command::new(vendor)
@@ -160,7 +270,79 @@ pub fn status(vendor: &str) -> Value {
     } else {
         None
     };
-    json!({"units":if vendor=="claude" {vec!["tokens","usd"]}else{vec!["tokens"]},"installed":installed,"signed_in":signed,"version":version.ok().map(|o|String::from_utf8_lossy(&o.stdout).trim().to_string()),"login_argv":match vendor {"claude"=>vec!["claude","auth","login"],"codex"=>vec!["codex","login"],_=>vec!["gemini"]}})
+    json!({"units":if vendor=="claude" {vec!["tokens","usd"]}else{vec!["tokens"]},"installed":installed,"signed_in":signed,"version":version.ok().map(|o|String::from_utf8_lossy(&o.stdout).trim().to_string()),"login_argv":match vendor {"claude"=>vec!["claude","auth","login"],"codex"=>vec!["codex","login"],"antigravity"=>vec!["agy"],_=>vec!["gemini"]}})
+}
+fn drain_json_values<W: Write>(
+    vendor: &str,
+    buf: &mut String,
+    out: &mut W,
+    at_eof: bool,
+) -> Result<()> {
+    loop {
+        let trimmed = buf.len() - buf.trim_start().len();
+        if trimmed > 0 {
+            buf.drain(..trimmed);
+        }
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let mut stream = serde_json::Deserializer::from_str(buf).into_iter::<Value>();
+        let mut need_more = false;
+        let mut syntax_err = false;
+        for item in &mut stream {
+            match item {
+                Ok(v) => {
+                    for event in parse(vendor, &v) {
+                        writeln!(out, "{event}")?;
+                        out.flush()?;
+                    }
+                }
+                Err(e) => {
+                    if e.is_eof() && !at_eof {
+                        need_more = true;
+                    } else {
+                        syntax_err = true;
+                    }
+                    break;
+                }
+            }
+        }
+        let consumed = stream.byte_offset();
+        if consumed > 0 {
+            buf.drain(..consumed);
+        }
+        if need_more {
+            return Ok(());
+        }
+        if syntax_err {
+            let trimmed = buf.len() - buf.trim_start().len();
+            if trimmed > 0 {
+                buf.drain(..trimmed);
+            }
+            if let Some(pos) = buf.find('\n') {
+                buf.drain(..=pos);
+            } else {
+                buf.clear();
+            }
+            continue;
+        }
+        return Ok(());
+    }
+}
+pub fn parse_stream<R: BufRead, W: Write>(vendor: &str, mut reader: R, mut out: W) -> Result<()> {
+    let mut buf = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            while !buf.is_empty() {
+                drain_json_values(vendor, &mut buf, &mut out, true)?;
+            }
+            return Ok(());
+        }
+        buf.push_str(&line);
+        drain_json_values(vendor, &mut buf, &mut out, false)?;
+    }
 }
 pub fn main_for(vendor: &str) -> Result<()> {
     let method = std::env::args()
@@ -168,6 +350,9 @@ pub fn main_for(vendor: &str) -> Result<()> {
         .context("expected command, parse, status or files")?;
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    if method == "parse" && matches!(vendor, "gemini" | "antigravity") {
+        return parse_stream(vendor, io::stdin().lock(), out);
+    }
     if method == "parse" {
         for line in io::stdin().lock().lines() {
             if let Ok(v) = serde_json::from_str::<Value>(&line?) {

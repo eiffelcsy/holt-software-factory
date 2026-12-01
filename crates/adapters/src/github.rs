@@ -38,17 +38,18 @@ fn gh(v: &Value, args: &[&str], body: Option<&str>) -> Result<String> {
 }
 pub fn checks(v: &Value) -> Value {
     let complete = v["statusCheckRollup"].as_array().is_some_and(|checks| {
-        checks.iter().all(|c| {
-            if let Some(state) = c["state"].as_str() {
-                state == "SUCCESS"
-            } else {
-                c["status"] == "COMPLETED"
-                    && matches!(
-                        c["conclusion"].as_str(),
-                        Some("SUCCESS" | "SKIPPED" | "NEUTRAL")
-                    )
-            }
-        })
+        !checks.is_empty()
+            && checks.iter().all(|c| {
+                if let Some(state) = c["state"].as_str() {
+                    state == "SUCCESS"
+                } else {
+                    c["status"] == "COMPLETED"
+                        && matches!(
+                            c["conclusion"].as_str(),
+                            Some("SUCCESS" | "SKIPPED" | "NEUTRAL")
+                        )
+                }
+            })
     });
     json!({"ready":complete && matches!(v["mergeStateStatus"].as_str(),Some("CLEAN"|"HAS_HOOKS")),"merged":v["state"]=="MERGED","head":v["headRefOid"],"url":v["url"],"details":v["statusCheckRollup"]})
 }
@@ -195,6 +196,8 @@ mod tests {
         let mut v = json!({"state":"OPEN","headRefOid":"abc","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]});
         assert_eq!(checks(&v)["ready"], true);
         v["statusCheckRollup"][0]["status"] = json!("IN_PROGRESS");
+        assert_eq!(checks(&v)["ready"], false);
+        v["statusCheckRollup"] = json!([]);
         assert_eq!(checks(&v)["ready"], false);
         v["statusCheckRollup"] = Value::Null;
         assert_eq!(checks(&v)["ready"], false);
