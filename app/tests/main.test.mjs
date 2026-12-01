@@ -99,3 +99,16 @@ test('Engine animation follows real activity and freezes with project pause',asy
 test('Project wizard starts with an explicit folder step and makes no model calls',async()=>{
  const {node,hooks,calls}=await app();await hooks.act('add-project',{});assert.match(node('#content').innerHTML,/Folder/);assert.match(node('#content').innerHTML,/wizard-path/);assert.ok(!calls.some(([,a])=>['research','approve_idea','draft_direction'].includes(a?.method)));
 });
+
+test('review findings offer rechecking existing code without dispatching a build',async()=>{
+ const {node,hooks,responses,calls}=await app();hooks.state.needs=[{id:15,kind:'failed',project:'demo',item:'D-1',step:1,payload:{run:20,review_retry:true,report:'Review findings'}}];responses.retry_review={run:23};
+ await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/Retry review · keep code/);
+ await hooks.act('retry-review',{dataset:{id:'20'}});assert.ok(calls.some(([,a])=>a?.method==='retry_review'&&a.params.id===20));
+ assert.ok(!calls.some(([,a])=>a?.method==='approve_idea'||a?.method==='start_run'));
+});
+
+test('completed review jobs display the actual verdict instead of a merged approval',async()=>{
+ const {node,hooks}=await app();hooks.state.runs=[{id:22,project:'demo',item:'D-1',step:0,stage:'review',status:'merged'}];hooks.state.telemetry.reviews=[{review_run:22,passed:false}];
+ await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/changes requested/);
+ hooks.state.telemetry.reviews[0].passed=true;await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/approved/);assert.doesNotMatch(node('#content').innerHTML,/changes requested/);
+});

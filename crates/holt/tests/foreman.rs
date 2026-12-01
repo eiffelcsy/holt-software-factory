@@ -823,3 +823,225 @@ fn native_instruments_expose_real_state_without_scheduling_or_approving_work() {
     );
     assert!(api(&home, "project_config", json!({"project":"trial"}))["text"].is_string());
 }
+
+#[test]
+fn individual_idea_approvals_prune_batches_without_losing_other_ideas() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    for title in ["First idea", "Second idea"] {
+        api(&home, "new_item", json!({"project":"trial","title":title}));
+    }
+    let ideas = api(&home, "items", json!({"project":"trial"}));
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO needs_you(project,kind,payload,created,shown_at) VALUES('trial','ideas',?1,?2,?2)",rusqlite::params![json!({"items":["T-1","T-2"],"ideas":ideas}).to_string(),holt::state::now()]).unwrap();
+    let question = db.last_insert_rowid();
+    api(&home, "approve_idea", json!({"project":"trial","id":"T-1"}));
+    let needs = api(&home, "needs_you", json!({}));
+    let batch = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "ideas")
+        .unwrap();
+    assert_eq!(batch["payload"]["items"], json!(["T-2"]));
+    assert_eq!(batch["payload"]["ideas"][0]["id"], "T-2");
+    assert_eq!(
+        request(&home, "approve_idea", json!({"project":"trial","id":"T-1"}))["ok"],
+        false
+    );
+    api(
+        &home,
+        "answer",
+        json!({"id":question,"answer":"approve","approved":["T-2"]}),
+    );
+    assert!(!api(&home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["kind"] == "ideas"));
+    assert_eq!(api(&home, "runs", json!({})).as_array().unwrap().len(), 2);
+}
+#[test]
+fn returning_owner_work_preserves_branch_and_makes_only_unfinished_steps_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Partial work","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Partial work\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists]\nsteps:\n  - {n: 1, title: Finished, effort: S, status: built}\n  - {n: 2, title: Partial, effort: S, status: building, owner: true}\n---\nKeep existing work.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',2,'cancelled','existing-partial','builder')",[]).unwrap();
+    api(
+        &home,
+        "give",
+        json!({"project":"trial","id":"T-1","step":2}),
+    );
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["status"], "planned");
+    assert_eq!(item["record"]["steps"][0]["status"], "built");
+    assert_eq!(item["record"]["steps"][1]["status"], "planned");
+    assert_eq!(item["record"]["steps"][1]["owner"], false);
+    let runs = api(&home, "runs", json!({}));
+    assert_eq!(runs[0]["status"], "queued");
+    assert_eq!(runs[0]["branch"], "existing-partial");
+    api(
+        &home,
+        "give",
+        json!({"project":"trial","id":"T-1","step":2}),
+    );
+    assert_eq!(api(&home, "runs", json!({})).as_array().unwrap().len(), 2);
+}
+#[test]
+fn existing_implementation_gets_evidence_and_review_without_a_build_agent() {
+    existing_review_trial(false);
+}
+#[test]
+fn failed_existing_verification_never_requeues_a_coding_agent() {
+    existing_review_trial(true);
+}
+fn existing_review_trial(failing: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    std::fs::create_dir(path.join(".factory")).unwrap();
+    std::fs::write(path.join(".factory/config.yaml"),"checks: {quick: [], standard: [{name: existing check, run: 'printf VERIFIED; test ! -e rejected'}]}\nroute: {build: [], review: [reviewer]}\n").unwrap();
+    git(&path, &["add", "."]);
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Checks",
+        ],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(&home, "answer", json!({"id":direction,"answer":"approve"}));
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"builder":{"adapter":"/must-not-run-a-builder","accounts":[]},"reviewer":{"adapter":setup_stage(dir.path(),json!({"pass":true,"findings":[]})),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":3}}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Existing result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Existing result\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists]\nsteps:\n  - {n: 1, title: Existing result, effort: S, status: building}\n---\nReview existing code.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    let branch = "existing-result";
+    let worktree = home.join("worktrees/trial").join(branch);
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(worktree.join("result.txt"), "existing implementation\n").unwrap();
+    std::fs::write(worktree.join(".factory/work/existing-result.md"),"---\nitem: T-1\nstep: 1\nagent: builder\nupdated: 2099-01-01T00:00Z\n---\nDone: existing implementation\nNext: review\nOpen: none\n").unwrap();
+    if failing {
+        std::fs::write(worktree.join("rejected"), "check must fail").unwrap();
+    }
+    git(&worktree, &["add", "."]);
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Existing implementation",
+        ],
+    );
+    let original_head = holt::git::git(&worktree, &["rev-parse", "HEAD"]).unwrap();
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',1,'cancelled',?1,'builder')",[branch]).unwrap();
+    let source = db.last_insert_rowid();
+    let queued = api(&home, "retry_review", json!({"id":source}));
+    api(&home, "resume", json!({"project":"trial"}));
+    let result = wait_stage(&home, &queued["run"]);
+    assert_eq!(result["agent"], "verification");
+    if failing {
+        assert_eq!(result["status"], "needs_owner");
+        assert!(!path.join("result.txt").exists());
+        let needs = api(&home, "needs_you", json!({}));
+        let failure = needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["kind"] == "failed")
+            .unwrap();
+        assert_eq!(failure["payload"]["verification_only"], true);
+        let retry = api(
+            &home,
+            "answer",
+            json!({"id":failure["id"],"answer":"retry"}),
+        );
+        assert_eq!(wait_stage(&home, &retry["run"])["status"], "needs_owner");
+        assert!(!api(&home, "runs", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["status"] == "queued"));
+    } else {
+        assert_eq!(result["status"], "merged", "{result}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("result.txt")).unwrap(),
+            "existing implementation\n"
+        );
+        let runs = api(&home, "runs", json!({}));
+        let review = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["stage"] == "review")
+            .unwrap();
+        let request: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join("requests").join(format!("{}.json", review["id"])))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request["verification"]["head"], original_head.trim());
+        assert!(request["verification"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("VERIFIED"));
+        assert_eq!(
+            api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
+            "built"
+        );
+    }
+}

@@ -107,3 +107,5 @@ main aside.doc-browser{padding-right:22px;border-right:1px solid var(--rule)}
 @keyframes work-flow{0%{transform:translateX(0);opacity:0}10%{opacity:1}85%{opacity:1}100%{transform:translateX(75px);opacity:0}}
 .k.amber-text{color:var(--amber)}
 body.popover{background:var(--frame)}
+
+.badge.changes_requested{color:var(--amber);border-color:#da702c66}.badge.approved{color:var(--ink)}

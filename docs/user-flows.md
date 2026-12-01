@@ -160,3 +160,13 @@ record `ok`, or `missed` with a note. `missed` tightens review for that risk lev
 
 Pushes tell you something waits, with enough to judge whether it's urgent. Answering happens at the machine: the
 app and CLI reach the foreman only through its local socket, so Holt has nothing exposed to the network.
+
+
+### Review recovery
+
+A completed review job has a separate verdict: **approved** or **changes requested**. Changes requested keeps
+an approved item in its implementation lifecycle; it does not reject the idea. Failed reviews offer **Retry
+review · keep code**, which rechecks the existing branch and requests a new model review without a coding
+agent. Deterministic check output is attached to the reviewed commit. Returning an owner step to workers
+preserves its branch and restores its planned/queued state. Individual idea approvals remove the corresponding
+entry from any pending batch while leaving other ideas available.

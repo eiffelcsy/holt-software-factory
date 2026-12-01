@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod health;
 pub mod host;
+pub mod ideas;
 pub mod merge;
 pub mod owner;
 pub mod pace;
@@ -17,6 +18,7 @@ pub mod schedule;
 pub mod service;
 pub mod sitting;
 pub mod stage;
+pub mod verification;
 
 use crate::state::Store;
 use anyhow::{Context, Result};

@@ -583,7 +583,14 @@ show unknown data explicitly, never animate invented throughput. Preserve existi
 editor drafts, reduced-motion preferences and check/approval gates. Validate with API, DOM and native rendering
 checks and install a rebuilt local app. Effort L.
 
+Workflow consistency: reconcile idea-review batches against current items and approved planning runs;
+returning an unfinished owner step preserves its branch and restores a schedulable planned step. Attach
+head-bound foreman verification evidence to model reviews. Add an explicit verify-existing/review retry path
+that reruns deterministic checks and review without dispatching a build agent; interruption/failure must never
+silently turn that operation into code generation. Preserve failed-review history and all merge gates. Effort M.
+
 ## 16. Open questions
+
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
 - Store items in Backlog.md's format to reuse its board, or keep this schema? (It lacks rules, evidence and risk.)

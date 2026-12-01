@@ -207,8 +207,9 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         "UPDATE run SET tries=?2,pid=NULL,retry_note=?3 WHERE id=?1",
         params![id, attempt, detail],
     )?;
-    let budget_stop =
-        detail.starts_with("run token cap exceeded") || detail.starts_with("run timed out");
+    let budget_stop = detail.starts_with("run token cap exceeded")
+        || detail.starts_with("run timed out")
+        || run.agent.as_deref() == Some("verification");
     if attempt < tries && !budget_stop {
         core.change(id, "queued", detail)?;
     } else {
@@ -218,7 +219,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
             "failed",
             Some(&run.item),
             Some(run.step),
-            &serde_json::json!({"run":id,"report":detail,"owner":run.agent.as_deref()==Some("owner"),"options":["retry","park","take"]}),
+            &serde_json::json!({"run":id,"report":detail,"owner":run.agent.as_deref()==Some("owner"),"verification_only":run.agent.as_deref()==Some("verification"),"review_retry":run.stage=="build" && run.branch.is_some() && detail.starts_with("Review findings:"),"options":["retry","park","take"]}),
         )?;
     }
     Ok(())
@@ -414,6 +415,7 @@ pub fn execute(
         &PathBuf::from(gitdir.trim()).join("holt-checks.txt"),
         &checks,
     )?;
+    super::verification::record(&worktree, &checks)?;
     if super::review::request(core, id)? {
         return Ok(());
     }

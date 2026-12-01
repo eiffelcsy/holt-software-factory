@@ -9,6 +9,7 @@ use rusqlite::{params, OptionalExtension};
 use std::{sync::Arc, time::Duration};
 pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
     let machine = MachineConfig::load(&core.home)?;
+    super::ideas::reconcile(core)?;
     super::review::reconcile(core)?;
     let passed: Vec<_> = core
         .store()?

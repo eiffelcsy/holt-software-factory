@@ -50,3 +50,24 @@ Both project passes include the 420×560 popover (40 captures total); the self-h
 Final captures/real-data seeds remain local under `trial/ui-acceptance/{demo,holt}/`, outside Git. Reproduce with
 `scripts/test-ui-native.py --home "$PWD/trial/state" --project demo --output /private/tmp/holt-ui-check`.
 The native render bridge refuses writes; workflow mutations are covered separately by daemon/bridge tests.
+
+
+## D-5 workflow recovery
+
+Fixed stale idea batches after direct approval/planning (including partial batches), owner-return steps stuck
+in `building` after their run was cancelled, and missing standard-check evidence in model review requests.
+Returned work retains its existing branch; review evidence is bound to the checked commit. A dedicated
+`retry_review` operation performs checks and model review without invoking a coding agent, preserves history,
+and retains normal merge/risk/irreversible gates. Interrupted/failed verification cannot recover as generation.
+Review job completion is displayed separately from the actual approved/changes-requested verdict.
+
+Live trial D-5: original coding run 20 remains cancelled as history. Verification-only run 23 reused the same
+implementation branch; Codex review run 24 returned pass with no findings; run 23 merged locally and D-5 is
+`built`. All six demo tests pass on main. The HTML and test file Git blob IDs exactly match the original branch
+before recovery: no new coding-agent run or implementation rewrite occurred. Idea batch 14 is resolved.
+The trial is paused for inspection; release approval remains a separate owner action.
+
+Regression checks: 95 Rust tests, 17 frontend tests and 20 native WebKit render checks; native clippy and local app packaging/signature checks.
+Regression cases cover partial idea-batch cleanup, branch-preserving owner return, evidence bound to HEAD,
+verification-only success/failure/retry, restart recovery and correct review-verdict labels. Local run/hash
+proof is saved in `trial/checks/d5-recovery.json` (ignored operational evidence).

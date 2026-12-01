@@ -82,7 +82,50 @@ pub fn take(core: &Foreman, project: &str, id: &str, step: Option<u32>, owner: b
             );
         }
     }
+    // A cancelled owner-take run is historical; make the returned step ready again and
+    // carry its worktree forward so scheduling cannot discard partial implementation.
+    let mut returned = Vec::new();
+    if !owner {
+        let history = core.store()?.runs(false)?;
+        for s in item.steps.iter().filter(|s| {
+            step.map_or(true, |n| s.n == n)
+                && matches!(
+                    s.status,
+                    records::item::Status::Planned | records::item::Status::Building
+                )
+        }) {
+            if history.iter().any(|r| {
+                r.project == project
+                    && r.item == id
+                    && r.step == s.n
+                    && r.stage == "build"
+                    && !matches!(r.status.as_str(), "cancelled" | "merged")
+            }) {
+                continue;
+            }
+            text = frontmatter::set_step_field(&text, s.n, "status", "planned")?;
+            let previous = history.iter().find(|r| {
+                r.project == project
+                    && r.item == id
+                    && r.step == s.n
+                    && r.stage == "build"
+                    && r.status == "cancelled"
+                    && r.branch.is_some()
+            });
+            returned.push((s.n, previous.and_then(|r| r.branch.clone())));
+        }
+        if !returned.is_empty()
+            && item
+                .steps
+                .iter()
+                .filter(|s| !returned.iter().any(|(n, _)| *n == s.n))
+                .all(|s| s.status != records::item::Status::Building)
+        {
+            text = frontmatter::set_field(&text, "status", "planned")?;
+        }
+    }
     records::write_atomic(&path, &text)?;
+    crate::views::run(&repo, false)?;
     run::commit(
         &repo,
         &format!(
@@ -98,6 +141,15 @@ pub fn take(core: &Foreman, project: &str, id: &str, step: Option<u32>, owner: b
     for r in runs {
         if owner {
             core.change(r.id, "cancelled", "owner took step")?;
+        }
+    }
+    for (step, branch) in returned {
+        let run = core.store()?.enqueue(project, id, step)?;
+        if let Some(branch) = branch {
+            core.store()?.db.execute(
+                "UPDATE run SET branch=?2 WHERE id=?1",
+                rusqlite::params![run, branch],
+            )?;
         }
     }
     core.store()?

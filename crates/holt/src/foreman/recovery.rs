@@ -120,6 +120,32 @@ pub fn recover(store: &mut Store) -> Result<()> {
                     r.get(0)
                 })?;
         let stopped = r.pid.map_or(true, |pid| stop(pid, token.as_deref()));
+        if r.agent.as_deref() == Some("verification") {
+            if r.status != "interrupted" {
+                store.change(
+                    r.id,
+                    "interrupted",
+                    "existing-code verification interrupted",
+                )?;
+            }
+            if stopped {
+                store.db.execute(
+                    "UPDATE run SET pid=NULL,process_token=NULL WHERE id=?1",
+                    [r.id],
+                )?;
+            } else {
+                store
+                    .db
+                    .execute("UPDATE project SET paused=1 WHERE name=?1", [&r.project])?;
+            }
+            store.change(
+                r.id,
+                "needs_owner",
+                "retry verification; never dispatch a build agent",
+            )?;
+            store.ask(&r.project,"failed",Some(&r.item),Some(r.step),&serde_json::json!({"run":r.id,"verification_only":true,"report":"Checks/review of an existing implementation were interrupted. Inspect any unverified process before retrying; this run cannot restart as code generation."}))?;
+            continue;
+        }
         if r.agent.as_deref() == Some("owner") {
             if r.status != "interrupted" {
                 store.change(r.id, "interrupted", "owner verification interrupted")?;
@@ -213,6 +239,33 @@ mod tests {
             .unwrap();
         recover(&mut store).unwrap();
         assert_eq!(store.runs(false).unwrap()[0].status, "needs_owner");
+    }
+    #[test]
+    fn verification_only_runs_never_recover_as_queued_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let id = store.enqueue("test", "T-1", 1).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE run SET status='checking',agent='verification' WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+        recover(&mut store).unwrap();
+        assert_eq!(store.runs(false).unwrap()[0].status, "needs_owner");
+        let payload: String = store
+            .db
+            .query_row(
+                "SELECT payload FROM needs_you WHERE kind='failed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap()["verification_only"],
+            true
+        );
     }
     #[test]
     fn a_reused_pid_is_not_signalled() {

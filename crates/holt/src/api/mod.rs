@@ -538,7 +538,20 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                             [id],
                             |r| r.get(0),
                         )?;
-                        if agent.as_deref() == Some("owner") {
+                        if agent.as_deref() == Some("verification") {
+                            core.change(
+                                id,
+                                "needs_owner",
+                                "retry checks and review of the existing implementation",
+                            )?;
+                            let r = core
+                                .store()?
+                                .runs(false)?
+                                .into_iter()
+                                .find(|r| r.id == id)
+                                .context("run missing")?;
+                            core.store()?.ask(&r.project,"failed",Some(&r.item),Some(r.step),&json!({"run":id,"verification_only":true,"report":"Verification was interrupted. Retry checks and review; no build agent will run."}))?;
+                        } else if agent.as_deref() == Some("owner") {
                             core.change(
                                 id,
                                 "needs_owner",
@@ -622,6 +635,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!(true))
         }
         "needs_you" => {
+            foreman::ideas::reconcile(core)?;
             let store = core.store()?;
             let mut q=store.db.prepare("SELECT id,project,kind,item,step,payload,created FROM needs_you WHERE answered_at IS NULL AND shown_at IS NOT NULL ORDER BY id")?;
             let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"project":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"item":r.get::<_,Option<String>>(3)?,"step":r.get::<_,Option<u32>>(4)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(5)?).unwrap_or(Value::Null),"created":r.get::<_,String>(6)?})))?;
@@ -648,9 +662,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 );
             }
             let id = foreman::stage::enqueue(core, &name, item, stage, p)?;
+            if stage == "plan" {
+                foreman::ideas::reconcile(core)?;
+            }
             core.store()?.event(Some(&name), "stage_requested", stage)?;
             Ok(json!({"run":id}))
         }
+        "retry_review" => Ok(
+            json!({"run":foreman::verification::retry(core,p["id"].as_i64().context("build run id required")?)?}),
+        ),
         "run_diff" => {
             let id = p["id"].as_i64().context("run id required")?;
             let r = core
@@ -773,6 +793,9 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                         [run_id],
                         |r| r.get(0),
                     )?;
+                    if agent.as_deref() == Some("verification") {
+                        return Ok(json!({"run":foreman::verification::retry(core,run_id)?}));
+                    }
                     ensure!(
                         agent.as_deref() != Some("owner"),
                         "resubmit the owner branch to verify it again"
@@ -895,10 +918,14 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
     } else {
         answer.to_string()
     };
-    core.store()?.db.execute(
-        "UPDATE needs_you SET answer=?2,answered_at=?3 WHERE id=?1",
-        params![id, saved, now()],
-    )?;
+    if kind == "ideas" {
+        foreman::ideas::reconcile(core)?;
+    } else {
+        core.store()?.db.execute(
+            "UPDATE needs_you SET answer=?2,answered_at=?3 WHERE id=?1",
+            params![id, saved, now()],
+        )?;
+    }
     if let Some(run_id) = payload["run"].as_i64() {
         let status: String =
             core.store()?
