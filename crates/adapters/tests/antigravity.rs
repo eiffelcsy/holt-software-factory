@@ -82,3 +82,21 @@ fn antigravity_stream_ignores_non_json_diagnostic_lines() {
     assert_eq!(rows[0]["t"], "text");
     assert_eq!(rows[2]["ok"], true);
 }
+
+#[test]
+fn weekly_quota_preserves_the_observed_relative_reset() {
+    let error = "You've reached your individual weekly usage limit set by your administrator. It resets in 161h21m26s. Contact your administrator if you need a higher limit.";
+    let rows = holt_adapters::parse(
+        "antigravity",
+        &json!({"event":"result","result":{"status":"ERROR","response":"","error":error}}),
+    );
+    let limit = rows.iter().find(|v| v["t"] == "limit").unwrap();
+    assert_eq!(limit["reset_after_seconds"], 580886u64);
+    for duration in ["999999999999999999999999h", "12", "days", "0s", "1hour"] {
+        let rows = holt_adapters::parse(
+            "antigravity",
+            &json!({"error":format!("usage limit resets in {duration}")}),
+        );
+        assert!(rows.iter().find(|v| v["t"] == "limit").unwrap()["reset_after_seconds"].is_null());
+    }
+}

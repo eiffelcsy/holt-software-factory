@@ -6,7 +6,12 @@ use std::process::Command;
 
 /// Run `git <args>` in `repo` and return stdout; a non-zero exit is an error with git's stderr.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
+    git_env(repo, args, &[])
+}
+/// Run Git with per-command metadata overrides, without mutating the process environment.
+pub fn git_env(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let out = Command::new("git")
+        .envs(env.iter().copied())
         .args(args)
         .current_dir(repo)
         .output()

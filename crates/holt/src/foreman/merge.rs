@@ -131,9 +131,10 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
     let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
     if worktree.join(&log).exists() {
         let text = std::fs::read_to_string(worktree.join(&log))?;
-        let text = frontmatter::set_field(&text, "updated", &crate::state::now())?;
+        let at = crate::state::now();
+        let text = frontmatter::set_field(&text, "updated", &at)?;
         records::write_atomic(&worktree.join(&log), &text)?;
-        run::commit(&worktree, "Refresh work log after rebase", &[&log])?;
+        run::commit_at(&worktree, "Refresh work log after rebase", &[&log], &at)?;
     }
     run::check_for(&worktree, "standard", core, id)?;
     let status: String =

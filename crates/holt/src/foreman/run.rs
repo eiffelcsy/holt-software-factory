@@ -18,6 +18,12 @@ fn binary() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
 pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
+    commit_inner(repo, message, paths, None)
+}
+pub fn commit_at(repo: &Path, message: &str, paths: &[&str], at: &str) -> Result<()> {
+    commit_inner(repo, message, paths, Some(at))
+}
+fn commit_inner(repo: &Path, message: &str, paths: &[&str], at: Option<&str>) -> Result<()> {
     let mut args = vec!["add", "--"];
     for path in paths {
         if repo.join(path).exists() || !git::git(repo, &["ls-files", "--", path])?.trim().is_empty()
@@ -35,7 +41,10 @@ pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
     {
         return Ok(());
     }
-    git::git(
+    let env = at
+        .map(|t| vec![("GIT_AUTHOR_DATE", t), ("GIT_COMMITTER_DATE", t)])
+        .unwrap_or_default();
+    git::git_env(
         repo,
         &[
             "-c",
@@ -46,6 +55,7 @@ pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
             "-m",
             message,
         ],
+        &env,
     )?;
     Ok(())
 }

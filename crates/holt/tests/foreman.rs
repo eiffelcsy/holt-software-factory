@@ -251,7 +251,13 @@ fn build_trial(gated: bool, hosted: bool) {
         api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
         "built"
     );
-    assert_eq!(api(&home, "usage", json!({}))[0]["units"], 15.);
+    assert_eq!(
+        api(&home, "usage", json!({}))[0]["units"],
+        15.,
+        "runs: {}; events: {}",
+        api(&home, "runs", json!({})),
+        api(&home, "ui_snapshot", json!({"project":"trial"}))["events"]
+    );
     assert!(api(&home, "needs_you", json!({}))
         .as_array()
         .unwrap()
@@ -948,7 +954,7 @@ fn existing_review_trial(failing: bool) {
         "new_item",
         json!({"project":"trial","title":"Existing result","kind":"plan"}),
     );
-    let text="---\nid: T-1\ntitle: Existing result\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists]\nsteps:\n  - {n: 1, title: Existing result, effort: S, status: building}\n---\nReview existing code.\n";
+    let text="---\nid: T-1\ntitle: Existing result\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists, README documents the result]\nsteps:\n  - {n: 1, title: Existing result, effort: S, status: building}\n  - {n: 2, title: Document the result in README, effort: S, status: planned, owner: true}\n---\nReview existing code.\n";
     api(
         &home,
         "write_item",
@@ -987,6 +993,14 @@ fn existing_review_trial(failing: bool) {
         ],
     );
     let original_head = holt::git::git(&worktree, &["rev-parse", "HEAD"]).unwrap();
+    // This fake reviewer reads the implementation from disk, just like a real model.
+    // It must fail if its worktree was created from main or from another commit.
+    let fixture = dir.path().join("stage-command.json");
+    let mut command: Value =
+        serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+    command["argv"][2] = json!(format!("cat >/dev/null; test \"$(cat result.txt)\" = 'existing implementation' && test \"$(git rev-parse HEAD)\" = '{}' && cat \"$1\"", original_head.trim()));
+    std::fs::write(&fixture, command.to_string()).unwrap();
+
     let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
     db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',1,'cancelled',?1,'builder')",[branch]).unwrap();
     let source = db.last_insert_rowid();
@@ -1035,13 +1049,19 @@ fn existing_review_trial(failing: bool) {
         )
         .unwrap();
         assert_eq!(request["verification"]["head"], original_head.trim());
+        assert_eq!(request["current_step"]["n"], 1);
+        assert_eq!(request["later_steps"][0]["n"], 2);
+        assert_eq!(
+            request["later_steps"][0]["title"],
+            "Document the result in README"
+        );
         assert!(request["verification"]["output"]
             .as_str()
             .unwrap()
             .contains("VERIFIED"));
-        assert_eq!(
-            api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
-            "built"
-        );
+        let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+        assert_eq!(item["record"]["status"], "building");
+        assert_eq!(item["record"]["steps"][0]["status"], "built");
+        assert_eq!(item["record"]["steps"][1]["status"], "planned");
     }
 }

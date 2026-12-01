@@ -57,11 +57,29 @@ pub fn check(repo: &Path) -> Result<()> {
     let commit = crate::git::git(repo, &["log", "-1", "--format=%ct"])?;
     let last = commit.trim().parse::<i64>()?;
     ensure!(
-        updated.as_second() >= last,
+        updated.as_second() >= last || verified_clean_commit(repo)?,
         "update the work log: timestamp is older than the last commit"
     );
     Ok(())
 }
+// The foreman may commit already-checked worker output after the worker wrote its log.
+// Its head-bound verification receipt is valid only while that entire tree remains clean.
+fn verified_clean_commit(repo: &Path) -> Result<bool> {
+    let dir = crate::git::git(repo, &["rev-parse", "--absolute-git-dir"])?;
+    let Some(value) = std::fs::read_to_string(Path::new(dir.trim()).join("holt-verification.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return Ok(false);
+    };
+    Ok(value["passed"] == true
+        && value["level"] == "standard"
+        && value["head"].as_str() == Some(crate::git::git(repo, &["rev-parse", "HEAD"])?.trim())
+        && crate::git::git(repo, &["status", "--porcelain"])?
+            .trim()
+            .is_empty())
+}
+
 pub fn log(repo: &Path, branch: &str) -> Result<String> {
     ensure!(step_branch(branch).is_some(), "not a step branch");
     let text = crate::git::git(
@@ -79,4 +97,57 @@ pub fn log(repo: &Path, branch: &str) -> Result<String> {
         "{text}\n{}",
         crate::git::git(repo, &["log", "--oneline", &format!("main..{branch}")])?
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_verified_foreman_commit_keeps_its_log_valid_until_any_source_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        crate::git::git(repo, &["init", "-b", "t-1/1-test"]).unwrap();
+        crate::git::git(repo, &["config", "user.name", "Test"]).unwrap();
+        crate::git::git(repo, &["config", "user.email", "test@local"]).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/work")).unwrap();
+        std::fs::write(repo.join(".factory/work/t-1-1-test.md"), "---\nitem: T-1\nstep: 1\nagent: worker\nupdated: 2000-01-01T00:00:00Z\n---\nDone: code and checks\nNext: review\nOpen: none\n").unwrap();
+        std::fs::write(repo.join("code"), "checked").unwrap();
+        crate::git::git(repo, &["add", "."]).unwrap();
+        crate::git::git(
+            repo,
+            &["commit", "-m", "Foreman records checked worker output"],
+        )
+        .unwrap();
+        assert!(check(repo).is_err());
+        crate::foreman::verification::record(repo, "standard passed").unwrap();
+        check(repo).unwrap();
+        std::fs::write(repo.join("code"), "changed").unwrap();
+        assert!(check(repo).is_err());
+        crate::git::git(repo, &["restore", "code"]).unwrap();
+        std::fs::write(repo.join("new-source"), "untracked").unwrap();
+        assert!(check(repo).is_err());
+        std::fs::remove_file(repo.join("new-source")).unwrap();
+        check(repo).unwrap();
+        crate::git::git(repo, &["commit", "--allow-empty", "-m", "Later change"]).unwrap();
+        assert!(check(repo).is_err());
+    }
+    #[test]
+    fn foreman_log_refresh_and_commit_share_the_same_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        crate::git::git(repo, &["init", "-b", "t-1/1-test"]).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/work")).unwrap();
+        let at = "2026-12-01T10:01:02.123Z";
+        std::fs::write(repo.join(".factory/work/t-1-1-test.md"),format!("---\nitem: T-1\nstep: 1\nagent: worker\nupdated: {at}\n---\nDone: checked\nNext: review\nOpen: none\n")).unwrap();
+        crate::foreman::run::commit_at(repo, "Refresh work log after rebase", &[".factory"], at)
+            .unwrap();
+        let expected: jiff::Timestamp = at.parse().unwrap();
+        assert_eq!(
+            crate::git::git(repo, &["log", "-1", "--format=%ct"])
+                .unwrap()
+                .trim(),
+            expected.as_second().to_string()
+        );
+        check(repo).unwrap();
+    }
 }

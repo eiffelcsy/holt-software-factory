@@ -11,6 +11,39 @@ fn number(v: &Value, key: &str) -> u64 {
 fn usage(v: &Value, input: &str, output: &str, cache: &str) -> Value {
     json!({"t":"usage","input":number(v,input),"output":number(v,output),"cache_read":number(v,cache),"cache_write":number(v,"cache_creation_input_tokens"),"unit":"tokens"})
 }
+// Antigravity's quota result uses a compact relative duration, e.g. 161h21m26s.
+fn reset_delay(text: &str) -> Option<u64> {
+    let duration = text
+        .split_once("resets in ")?
+        .1
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(['.', ',', ';']);
+    let mut number = 0u64;
+    let mut digits = false;
+    let mut total = 0u64;
+    for c in duration.chars() {
+        if let Some(n) = c.to_digit(10) {
+            number = number.checked_mul(10)?.checked_add(n as u64)?;
+            digits = true;
+        } else {
+            if !digits {
+                return None;
+            }
+            let scale = match c {
+                'd' => 86400,
+                'h' => 3600,
+                'm' => 60,
+                's' => 1,
+                _ => return None,
+            };
+            total = total.checked_add(number.checked_mul(scale)?)?;
+            number = 0;
+            digits = false;
+        }
+    }
+    (!digits && total > 0).then_some(total)
+}
 pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     match vendor {
@@ -128,12 +161,19 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
     } else {
         None
     };
-    if error.is_some_and(|s| {
+    if error.as_ref().is_some_and(|s| {
         ["rate_limit", "rate limit", "quota", "usage limit"]
             .iter()
             .any(|k| s.contains(k))
     }) {
-        out.push(json!({"t":"limit","reset_at":v["reset_at"].as_str()}));
+        let delay = if vendor == "antigravity" {
+            error.as_deref().and_then(reset_delay)
+        } else {
+            None
+        };
+        out.push(
+            json!({"t":"limit","reset_at":v["reset_at"].as_str(),"reset_after_seconds":delay}),
+        );
     }
     out
 }

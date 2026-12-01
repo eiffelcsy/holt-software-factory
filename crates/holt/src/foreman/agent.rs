@@ -202,14 +202,13 @@ pub fn execute(
                                 summary = s;
                             }
                         }
-                        Event::Limit { reset_at } => {
+                        Event::Limit {
+                            reset_at,
+                            reset_after_seconds,
+                        } => {
                             limited = true;
-                            let reset = reset_at
-                                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                                .unwrap_or(
-                                    jiff::Timestamp::now()
-                                        .checked_add(jiff::SignedDuration::from_hours(5))?,
-                                );
+                            let reset =
+                                limit_reset(reset_at, reset_after_seconds, jiff::Timestamp::now())?;
                             if let Some(a) =
                                 run.account.as_ref().and_then(|n| machine.accounts.get(n))
                             {
@@ -263,6 +262,21 @@ pub fn execute(
     Ok(Some(summary))
 }
 
+fn limit_reset(
+    reset_at: Option<String>,
+    reset_after_seconds: Option<u64>,
+    now: jiff::Timestamp,
+) -> Result<jiff::Timestamp> {
+    Ok(reset_at
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        .or_else(|| {
+            reset_after_seconds
+                .and_then(|s| i64::try_from(s).ok())
+                .and_then(|s| now.checked_add(jiff::SignedDuration::from_secs(s)).ok())
+        })
+        .unwrap_or(now.checked_add(jiff::SignedDuration::from_hours(5))?))
+}
+
 /// Exec handshake: read only the argv header, leaving prompt bytes on fd 0 for the agent.
 pub fn worker() -> Result<()> {
     let mut header = Vec::new();
@@ -290,4 +304,39 @@ pub fn worker() -> Result<()> {
         .stderr(Stdio::inherit())
         .exec();
     Err(error.into())
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    #[test]
+    fn provider_reset_uses_absolute_then_relative_then_legacy_fallback() {
+        let now: jiff::Timestamp = "2026-12-01T16:35:07Z".parse().unwrap();
+        let weekly = now
+            .checked_add(jiff::SignedDuration::from_secs(580886))
+            .unwrap();
+        assert_eq!(limit_reset(None, Some(580886), now).unwrap(), weekly);
+        assert_eq!(
+            limit_reset(Some(weekly.to_string()), Some(1), now).unwrap(),
+            weekly
+        );
+        assert_eq!(
+            limit_reset(Some("unknown".into()), Some(580886), now).unwrap(),
+            weekly
+        );
+        let legacy: crate::adapter::Event =
+            serde_json::from_str(r#"{"t":"limit","reset_at":null}"#).unwrap();
+        let crate::adapter::Event::Limit {
+            reset_at,
+            reset_after_seconds,
+        } = legacy
+        else {
+            panic!("limit")
+        };
+        assert_eq!(
+            limit_reset(reset_at, reset_after_seconds, now).unwrap(),
+            now.checked_add(jiff::SignedDuration::from_hours(5))
+                .unwrap()
+        );
+    }
 }

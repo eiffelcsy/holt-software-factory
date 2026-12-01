@@ -56,6 +56,8 @@ pub enum Event {
     },
     Limit {
         reset_at: Option<String>,
+        #[serde(default)]
+        reset_after_seconds: Option<u64>,
     },
     Done {
         ok: bool,

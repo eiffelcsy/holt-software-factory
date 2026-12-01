@@ -137,6 +137,24 @@ pub fn execute(
         .map(|(path, i)| Ok((i.id, (path.clone(), std::fs::read_to_string(path)?))))
         .collect::<Result<_>>()?;
     let item = initial.get(&r.item).map(|(_, t)| t.as_str()).unwrap_or("");
+    // Reviewers must inspect the verified implementation, not the unmerged main tree.
+    let base = if r.stage == "review" {
+        let head = request["verification"]["head"]
+            .as_str()
+            .context("review verification commit missing; retry checks and review")?;
+        ensure!(
+            matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid verified review commit"
+        );
+        ensure!(
+            request["verification"]["passed"] == true
+                && request["verification"]["level"] == "standard",
+            "review requires passing standard verification"
+        );
+        head
+    } else {
+        "main"
+    };
     let branch = format!("stage/{id}-{}", r.stage);
     let worktree = core
         .home
@@ -156,9 +174,18 @@ pub fn execute(
                     "-b",
                     &branch,
                     worktree.to_str().context("stage path")?,
-                    "main",
+                    base,
                 ],
             )?;
+        } else if r.stage == "review" {
+            ensure!(
+                git::git(&worktree, &["branch", "--show-current"])?.trim() == branch
+                    && git::git(&worktree, &["status", "--porcelain"])?
+                        .trim()
+                        .is_empty()
+                    && git::git(&worktree, &["rev-parse", "HEAD"])?.trim() == base,
+                "review worktree changed; inspect it and retry checks and review"
+            );
         }
     }
     core.store()?.db.execute(
@@ -202,6 +229,12 @@ pub fn execute(
             .is_empty(),
         "read-only stage edited files"
     );
+    if r.stage == "review" {
+        ensure!(
+            git::git(&worktree, &["rev-parse", "HEAD"])?.trim() == base,
+            "read-only reviewer changed the verified commit"
+        );
+    }
     let output = json_result(&output)?;
     let lock = core.repo_lock(&r.project)?;
     let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
