@@ -536,6 +536,8 @@ retrying and spending more on the same work. Vendor usage can arrive only at com
 H-5 report continuation: expose recorded per-run verification output in item/release reports, and test sitting
 cutoffs so a question created after a missed sitting waits for the next one. Notifier errors remain nonfatal.
 
+Trial launcher: describe each launch as making no model calls while preserving existing history and pause state.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

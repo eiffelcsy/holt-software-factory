@@ -105,8 +105,8 @@ Add a short About section to index.html in its current style. Use semantic HTML 
     with (HOME / 'app.log').open('ab') as log:
         process=subprocess.Popen([str(APP)],env=env,stdout=log,stderr=log,start_new_session=True)
         (HOME / 'app.pid').write_text(str(process.pid))
-    print(f'Opened Holt with the paused demo: {DEMO}')
-    print('No model calls have been made. Review direction in Bridge, approve it, then Start project to try the prepared task.')
+    print(f'Opened Holt local trial: {DEMO}')
+    print('This launch makes no model calls. Existing project history and pause settings are preserved; review Bridge before starting work.')
 
 if __name__ == '__main__':
     main()
