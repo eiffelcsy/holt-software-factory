@@ -3,10 +3,13 @@ set -eu
 cd "$(dirname "$0")/.."
 cargo build --release --workspace
 cargo build --manifest-path app/src-tauri/Cargo.toml --release
-app="dist/Holt.app/Contents"
+package_dir=$(mktemp -d "${TMPDIR:-/tmp}/holt-package.XXXXXX")
+trap 'rm -rf "$package_dir"' EXIT
+bundle="$package_dir/Holt.app"
+app="$bundle/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/bin"
 cp app/src-tauri/target/release/holt-ui "$app/MacOS/Holt"
-for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-host-github holt-notify-macos; do
+for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-agent-antigravity holt-host-github holt-notify-macos; do
     cp "target/release/$binary" "$app/Resources/bin/$binary"
 done
 cp app/src-tauri/icons/icon.png "$app/Resources/icon.png"
@@ -26,8 +29,18 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-xattr -cr dist/Holt.app
-codesign --force --deep --sign - dist/Holt.app
-xattr -cr dist/Holt.app
-codesign --verify --deep --strict dist/Holt.app
-printf 'Built %s/dist/Holt.app\n' "$(pwd)"
+xattr -cr "$bundle"
+codesign --force --deep --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
+mkdir -p dist "$HOME/Applications"
+install="$HOME/Applications/Holt.app"
+if test -e "$install/Contents/Info.plist"; then
+    identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$install/Contents/Info.plist")
+    test "$identifier" = dev.holt.app || { printf 'Another app already exists at %s\n' "$install" >&2; exit 1; }
+fi
+ditto --noextattr --norsrc "$bundle" "$install"
+xattr -cr "$install"
+codesign --verify --deep --strict "$install"
+ditto --noextattr --norsrc "$bundle" dist/Holt.app
+ditto -c -k --keepParent --noextattr --norsrc "$bundle" dist/Holt-local.zip
+printf 'Installed %s; packaged %s/dist/Holt-local.zip\n' "$install" "$(pwd)"

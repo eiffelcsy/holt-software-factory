@@ -12,7 +12,8 @@ TRIAL = ROOT / 'trial'
 HOME = TRIAL / 'state'
 DEMO = TRIAL / 'demo'
 BIN = ROOT / 'target/release'
-APP = ROOT / 'dist/Holt.app/Contents/MacOS/Holt'
+INSTALLED_APP = Path.home() / 'Applications/Holt.app/Contents/MacOS/Holt'
+APP = INSTALLED_APP if INSTALLED_APP.exists() else ROOT / 'dist/Holt.app/Contents/MacOS/Holt'
 
 
 def call(method, params=None):
@@ -59,7 +60,7 @@ test('the page has a title, heading and language',()=>{
         git('-c', 'user.name=Holt', '-c', 'user.email=holt@localhost', 'commit', '-qm', 'Start the local trial')
     env = dict(os.environ)
     env['HOLT_HOME'] = str(HOME)
-    env['PATH'] = f'{BIN}:{Path.home()}/.cargo/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:{env.get("PATH", "")} '
+    env['PATH'] = f'{ROOT}/trial/tools/antigravity:{Path.home()}/.local/bin:{ROOT}/trial/tools/gemini/node_modules/.bin:{BIN}:{Path.home()}/.cargo/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:{env.get("PATH", "")} '
     env['PATH'] = env['PATH'].rstrip()
     try:
         call('status')

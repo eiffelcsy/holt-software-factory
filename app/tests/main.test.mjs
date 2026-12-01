@@ -40,3 +40,8 @@ test('a queued review shows its blocking reason instead of claiming no worker ex
  const {node,hooks}=await app();hooks.state.runs=[{id:8,item:'D-3',stage:'review',status:'queued',project:'demo',summary:'Waiting for account capacity or an account reset'}];
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
 });
+
+test('reconnecting Codex preserves existing account limits and adapter routing',async()=>{
+ const {hooks,responses,calls}=await app();responses.machine_config={agents:{codex:{adapter:'/custom/adapter',accounts:['personal']}},accounts:{personal:{reserve:0.7,windows:['5h'],guess:{'5h':12345}}}};responses.write_machine_config=true;
+ await hooks.act('connect-codex',{});const saved=calls.find(([,a])=>a?.method==='write_machine_config')[1].params;assert.equal(saved.agents.codex.adapter,'/custom/adapter');assert.equal(saved.accounts.personal.reserve,0.7);assert.equal(saved.accounts.subscription,undefined);
+});
