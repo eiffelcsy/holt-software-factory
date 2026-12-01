@@ -35,3 +35,8 @@ test('owner review displays escaped code and submits the exact opened diff',asyn
  node('#review-note').value='Checked the code and tests';await hooks.act('approve-review',{});
  const approval=calls.find(([,a])=>a?.method==='approve_review')[1].params;assert.equal(approval.diff,responses.run_diff.diff);assert.equal(approval.note,'Checked the code and tests');
 });
+
+test('a queued review shows its blocking reason instead of claiming no worker exists',async()=>{
+ const {node,hooks}=await app();hooks.state.runs=[{id:8,item:'D-3',stage:'review',status:'queued',project:'demo',summary:'Waiting for account capacity or an account reset'}];
+ await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
+});

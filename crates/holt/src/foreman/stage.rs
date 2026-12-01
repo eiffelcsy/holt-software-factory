@@ -97,6 +97,7 @@ fn json_result(text: &str) -> Result<Value> {
 }
 fn schema(stage: &str) -> &'static str {
     match stage {
+        "review" => r#"{"pass":true,"findings":[]}"#,
         "plan" => {
             r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null}],"body":"short design"}"#
         }
@@ -458,14 +459,17 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             |r| r.get(0),
         )?;
         if paused && r.stage != "direction" {
+            core.waiting(r.id, "Waiting: project is paused")?;
             continue;
         }
         let path = core.store()?.project_path(&r.project)?;
         let config = ProjectConfig::load(&path)?;
         let Some(resources) = super::resource::locks(machine, &config, &[&r.stage]) else {
+            core.waiting(r.id, "Waiting for required runner labels or devices")?;
             continue;
         };
         if !super::resource::available(&*core.store()?, &resources, r.id)? {
+            core.waiting(r.id, "Waiting for a device or resource in use")?;
             continue;
         }
         let request: Value = serde_json::from_str(&std::fs::read_to_string(
@@ -480,6 +484,21 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             super::schedule::select(core, machine, &config, &r.stage, "S", excluded)?;
         wait = wait.min(due);
         let Some(selected) = selected else {
+            core.waiting(
+                r.id,
+                if excluded.is_some()
+                    && !machine
+                        .agents
+                        .values()
+                        .any(|a| Some(a.adapter.as_str()) != excluded)
+                {
+                    "Waiting for a different review agent"
+                } else if machine.agents.is_empty() {
+                    "No coding agent configured; connect one in Setup"
+                } else {
+                    "Waiting for account capacity or an account reset"
+                },
+            )?;
             continue;
         };
         let super::schedule::Selection {
@@ -562,4 +581,15 @@ pub fn automatic(
         &json!({"goal":"Propose useful ideas grounded in the direction and repo. Distinguish external evidence from inference.","count":research.idea_floor-waiting}),
     )?;
     Ok(std::time::Duration::from_secs(research.every_seconds))
+}
+
+#[cfg(test)]
+mod schema_tests {
+    #[test]
+    fn review_prompt_uses_the_review_validator_contract() {
+        let value: serde_json::Value = serde_json::from_str(super::schema("review")).unwrap();
+        assert!(value["pass"].is_boolean());
+        assert!(value["findings"].is_array());
+        assert!(value.get("items").is_none());
+    }
 }

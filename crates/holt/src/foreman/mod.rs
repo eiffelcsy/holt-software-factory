@@ -76,6 +76,21 @@ impl Foreman {
         self.notify();
         Ok(())
     }
+    pub fn waiting(&self, id: i64, reason: &str) -> Result<()> {
+        let store = self.store()?;
+        let changed = store.db.execute(
+            "UPDATE run SET summary=?2 WHERE id=?1 AND status='queued' AND summary IS NOT ?2",
+            rusqlite::params![id, reason],
+        )?;
+        if changed > 0 {
+            store.db.execute("INSERT INTO event(at,run,project,kind,detail) SELECT ?2,id,project,'waiting',?3 FROM run WHERE id=?1",rusqlite::params![id,crate::state::now(),reason])?;
+        }
+        drop(store);
+        if changed > 0 {
+            self.notify();
+        }
+        Ok(())
+    }
     pub fn scheduler(self: Arc<Self>) {
         while !self.stopping.load(Ordering::Relaxed) {
             let wait = match schedule::tick(&self) {

@@ -240,7 +240,12 @@ pub fn select(
             let estimate = pace::estimate_for(&store, account_name, account, effort)?;
             let due = pace::next_due(&store, account_name, account, now)?;
             let urgency = if due <= 2700 { due } else { u64::MAX };
-            if pace::can_start(&store, account_name, account, estimate, now)? {
+            let available = if stage == "review" {
+                pace::can_finish(&store, account_name, account, estimate, now)?
+            } else {
+                pace::can_start(&store, account_name, account, estimate, now)?
+            };
+            if available {
                 candidates.push((
                     (account.monthly_cap_usd.is_some(), urgency, order),
                     Selection {
@@ -280,4 +285,55 @@ fn project_ratio(store: &crate::state::Store, machine: &MachineConfig, name: &st
         ratio += (actual + reserved) / denominator;
     }
     Ok(ratio / share)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_review_finishes_existing_work_without_relaxing_account_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":2000000}}}})).unwrap();
+        let config = ProjectConfig::parse("checks: {quick: []}").unwrap();
+        let now = jiff::Timestamp::now();
+        pace::initialise(&core.store().unwrap(), "a", &machine.accounts["a"], now).unwrap();
+        core.store().unwrap().db.execute("INSERT INTO usage(at,account,stage,effort,units) VALUES(?1,'a','build','L',300000)",[now.to_string()]).unwrap();
+        assert!(select(&core, &machine, &config, "build", "S", None)
+            .unwrap()
+            .0
+            .is_none());
+        assert!(select(&core, &machine, &config, "review", "S", None)
+            .unwrap()
+            .0
+            .is_some());
+        core.store()
+            .unwrap()
+            .db
+            .execute("UPDATE usage SET units=1999999", [])
+            .unwrap();
+        assert!(select(&core, &machine, &config, "review", "S", None)
+            .unwrap()
+            .0
+            .is_none());
+        core.store()
+            .unwrap()
+            .db
+            .execute("UPDATE usage SET units=0", [])
+            .unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE account_state SET empty_until=?1",
+                [now.checked_add(jiff::SignedDuration::from_hours(1))
+                    .unwrap()
+                    .to_string()],
+            )
+            .unwrap();
+        assert!(select(&core, &machine, &config, "review", "S", None)
+            .unwrap()
+            .0
+            .is_none());
+    }
 }

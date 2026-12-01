@@ -138,6 +138,26 @@ pub fn can_start(
     estimate: f64,
     now: Timestamp,
 ) -> Result<bool> {
+    available(store, name, a, estimate, now, true)
+}
+/// Finish verification of already-built work without waiting on the soft pacing line.
+pub fn can_finish(
+    store: &Store,
+    name: &str,
+    a: &Account,
+    estimate: f64,
+    now: Timestamp,
+) -> Result<bool> {
+    available(store, name, a, estimate, now, false)
+}
+fn available(
+    store: &Store,
+    name: &str,
+    a: &Account,
+    estimate: f64,
+    now: Timestamp,
+    paced: bool,
+) -> Result<bool> {
     ensure!(
         estimate.is_finite() && estimate >= 0.,
         "invalid usage estimate"
@@ -162,7 +182,7 @@ pub fn can_start(
         let (start, end) = month(now)?;
         let used = spent(store, name, start, end)? + outstanding;
         let allowed = cap * (now.as_second() - start) as f64 / (end - start) as f64;
-        return Ok(used <= allowed + estimate && used + estimate <= cap);
+        return Ok((!paced || used <= allowed + estimate) && used + estimate <= cap);
     }
     let data = state(store, name)?;
     let mut windows = a
@@ -198,7 +218,12 @@ pub fn can_start(
         } else {
             share * elapsed + estimate
         };
-        if used > allowed || used + estimate > size(&data, a, w) {
+        let capacity = if !paced && elapsed < 0.85 {
+            size(&data, a, w) * (1. - a.reserve * overlap(a, begin, end)?)
+        } else {
+            size(&data, a, w)
+        };
+        if (paced && used > allowed) || used + estimate > capacity {
             return Ok(false);
         }
     }
@@ -350,6 +375,7 @@ mod tests {
         assert!(can_start(&s, "a", &free, 10., later).unwrap());
         free.reserve = 0.8;
         assert!(!can_start(&s, "a", &free, 10., later).unwrap());
+        assert!(!can_finish(&s, "a", &free, 10., later).unwrap());
     }
     #[test]
     fn empty_accounts_and_monthly_caps_wait() {
@@ -369,5 +395,14 @@ mod tests {
             ..Account::default()
         };
         assert!(!can_start(&s, "usd", &monthly, 2., now).unwrap());
+        assert!(!can_finish(&s, "usd", &monthly, 2., now).unwrap());
+        s.db.execute(
+            "INSERT INTO usage(at,account,stage,units) VALUES(?1,'usd','build',0.5)",
+            [now.to_string()],
+        )
+        .unwrap();
+        assert!(!can_start(&s, "usd", &monthly, 0.2, now).unwrap());
+        assert!(can_finish(&s, "usd", &monthly, 0.2, now).unwrap());
+        assert!(!can_finish(&s, "usd", &monthly, 0.6, now).unwrap());
     }
 }

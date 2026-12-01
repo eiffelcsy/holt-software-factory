@@ -12,8 +12,8 @@ A separate review handoff binds owner approval to the inspected code diff and ca
 
 ## Automated verification
 
-- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`: 64 passing Rust tests.
-- `node --experimental-vm-modules --test app/tests/main.test.mjs`: four passing bridge/render/action tests.
+- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`: 67 passing Rust tests.
+- `node --experimental-vm-modules --test app/tests/main.test.mjs`: five passing bridge/render/action tests.
 - `npm test` in the demo: three passing tests.
 - Native workspace formatting/clippy and local macOS application build are checked separately.
 - Host checks/merge/publication and issue-import deduplication use a throwaway bare Git remote and fake host adapter. No live GitHub PR, release or issue write was performed.
@@ -25,3 +25,5 @@ overnight unattended operation, physical device checks, and live Git-host accept
 Developer ID signing, notarisation and an update feed are not configured. Python dependency parsing, failed-step
 splitting and owner-branch merging remain tracked in H-6; full health/complexity actions remain in H-9.
 This is a usable supervised local preview; milestone records retain those unfinished checks.
+
+D-3 review recovery: real Codex review returned pass/findings, passed validation and merged. The build ran once; four demo tests pass. Automated HTML checks confirm the footer link targets the unique h1 and keyboard focus styling is present. Browser interaction was blocked for local file URLs, so this does not claim a browser click/visual pass.

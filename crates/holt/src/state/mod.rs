@@ -220,6 +220,7 @@ pub fn can_move(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
         ("queued", "starting")
+            | ("queued", "waiting_review")
             | ("starting", "running")
             | ("running", "checking")
             | ("checking", "passed")

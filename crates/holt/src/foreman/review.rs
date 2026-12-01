@@ -162,6 +162,28 @@ pub fn after(core: &Foreman, r: &Run, request: &Value) -> Result<()> {
 /// Reconcile a crash between persisting a review and advancing its parent.
 pub fn reconcile(core: &Foreman) -> Result<()> {
     let runs = core.store()?.runs(false)?;
+    // Recover the previous version's explicit reviewer-failure requeue, without rerunning code generation.
+    for reviewer in runs
+        .iter()
+        .filter(|r| r.stage == "review" && r.status == "needs_owner")
+    {
+        let request: Value = serde_json::from_str(&std::fs::read_to_string(
+            core.home
+                .join("requests")
+                .join(format!("{}.json", reviewer.id)),
+        )?)?;
+        if let Some(parent) = request["build_run"].as_i64() {
+            let eligible:bool=core.store()?.db.query_row("SELECT status='queued' AND stage='build' AND project=?2 AND item=?3 AND retry_note='Review did not complete; retry this build or take ownership' FROM run WHERE id=?1",params![parent,reviewer.project,reviewer.item],|r|r.get(0))?;
+            if eligible {
+                core.change(
+                    parent,
+                    "waiting_review",
+                    "recover verified build after reviewer failure",
+                )?;
+            }
+        }
+    }
+    let runs = core.store()?.runs(false)?;
     for parent in runs
         .iter()
         .filter(|r| r.stage == "build" && r.status == "waiting_review")
@@ -189,7 +211,7 @@ pub fn reconcile(core: &Foreman) -> Result<()> {
                     after(core, review, &request)?;
                 }
             }
-            Some(review) if !matches!(review.status.as_str(), "needs_owner" | "cancelled") => {}
+            Some(review) if review.status != "cancelled" => {}
             _ => super::run::fail(
                 core,
                 parent.id,
@@ -254,5 +276,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(changes, 1);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    #[test]
+    fn reviewer_failure_keeps_verified_build_waiting_and_recovers_legacy_requeue() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let parent = core.store().unwrap().enqueue("test", "T-1", 1).unwrap();
+        let reviewer = core
+            .store()
+            .unwrap()
+            .enqueue_stage("test", "T-1", "review")
+            .unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='needs_owner' WHERE id=?1",
+                [reviewer],
+            )
+            .unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='waiting_review' WHERE id=?1",
+                [parent],
+            )
+            .unwrap();
+        crate::records::write_atomic(
+            &dir.path().join(format!("requests/{reviewer}.json")),
+            &json!({"build_run":parent}).to_string(),
+        )
+        .unwrap();
+        reconcile(&core).unwrap();
+        assert_eq!(
+            core.store()
+                .unwrap()
+                .runs(false)
+                .unwrap()
+                .iter()
+                .find(|r| r.id == parent)
+                .unwrap()
+                .status,
+            "waiting_review"
+        );
+        core.store().unwrap().db.execute("UPDATE run SET status='queued',retry_note='Review did not complete; retry this build or take ownership' WHERE id=?1",[parent]).unwrap();
+        reconcile(&core).unwrap();
+        reconcile(&core).unwrap();
+        assert_eq!(
+            core.store()
+                .unwrap()
+                .runs(false)
+                .unwrap()
+                .iter()
+                .find(|r| r.id == parent)
+                .unwrap()
+                .status,
+            "waiting_review"
+        );
     }
 }

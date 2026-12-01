@@ -540,6 +540,12 @@ Trial launcher: describe each launch as making no model calls while preserving e
 
 Local packaging: remove bundle metadata after ad-hoc signing and verify the complete signature before reporting a successful build.
 
+Review queue correction: reviews finishing an existing build may use remaining account capacity beyond the
+soft pacing line; retain hard window/monthly caps, owner reserve and provider cooldowns. Show queued reasons
+for capacity, pause and resource waits instead of implying an absent worker.
+
+Review format/recovery fix: give review its own JSON schema; keep verified builds waiting when a reviewer needs attention, and recover only legacy build requeues explicitly caused by reviewer failure.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
