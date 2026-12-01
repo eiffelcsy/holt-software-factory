@@ -27,10 +27,9 @@ new draft is approved. Failed runs offer Retry; inspect their worktrees and `.gi
 
 ## Verified on this computer
 
-On 2026-12-01, the actual signed-in Codex CLI completed D-1 (About section), D-2 planning, and D-2 building
-(semantic local-only footer). All three demo tests passed; both branches merged locally. D-1 was released as
-v0.1.0; D-2 was released as v0.2.0. Captured plan/build events are regression fixtures in `crates/adapters/tests/fixtures/`.
-The launcher reconnects to this existing demo; the initial D-1 instructions apply to a fresh trial.
+On 2026-12-01, the actual signed-in Codex CLI completed D-1 (About section), D-2 planning/building (semantic local-only footer), and D-3 (back-to-top with real Codex review and recovery). Four demo tests pass; D-1 (`v0.1.0`) and D-2 (`v0.2.0`) are tagged locally. Captured plan/build events are regression fixtures in `crates/adapters/tests/fixtures/`.
+In the private GitHub acceptance fixture (`shiangking/holt-acceptance-20261201-175819`), real Codex planning, `research`, `prioritise`, owner-branch PR/CI/release (`v0.1.0`, issue `#1`), and cross-vendor guarded review (Codex build → Antigravity `agy` 1.5.21 general + security passes → local merge + passing `node --test`) all completed.
+The launcher reconnects to the existing `demo` and `holt` trial projects; the initial D-1 instructions apply to a fresh trial.
 
 ## Stop and reopen
 
@@ -41,15 +40,9 @@ pausing. The normal service is separate: `holt foreman install` / `holt foreman 
 
 ## Current limits
 
-Actual Codex planning/build acceptance passed. Claude/Gemini need their own installation and sign-in before
-cross-vendor live acceptance can run. Recorded CLI usage excludes your other sessions and arrives only when
-the CLI reports it; wall-clock and per-run token limits also bound work.
+Actual Codex planning/build/research/prioritise/review, GitHub PR/release host integration, and Antigravity (`agy`) cross-vendor guarded review passed in local/private acceptance. Claude and Gemini are not required for the trial when using Codex + Antigravity; `holt-agent-claude` remains unverified against a live CLI. Recorded CLI usage excludes your other sessions and arrives only when the CLI reports it; wall-clock and per-run token limits also bound work.
 
-Pacing/reserves, sittings, typed stage orchestration, measured health, local PR-queue integration, device locks
-and process-identity recovery now have implementations and targeted checks. Live remote-host acceptance,
-physical device acceptance, complete native flow/visual acceptance and signed updates remain pending
-in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review
-if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
+Pacing/reserves, sittings, typed stage orchestration, Python/Go/PlatformIO/npm/Cargo manifest gates, failed-step splitting, owner-branch submission, measured health/complexity checks, local PR-queue integration, device locks, and process-identity recovery all have implementations and automated tests. Complete native visual/interactive flow acceptance, H-4 mid-step agent switching, live `direction` drafting, unattended overnight soak, physical device acceptance, Developer ID signing/notarisation, and signed updates remain open in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
 
 The project selector also contains **holt**, an isolated self-hosting clone. H-14 was built there by the real
 Codex worker and merged after full foreman verification and an authorized review. Both trial projects are left
