@@ -31,6 +31,9 @@ fn hash(text: &str) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim().into())
 }
 fn deps(path: &str, text: &str) -> Option<BTreeSet<String>> {
+    if path.ends_with("pyproject.toml") {
+        return super::python::dependencies(text);
+    }
     if path.ends_with("go.mod") {
         return go_deps(text);
     }
@@ -249,6 +252,18 @@ pub fn detect(repo: &Path, base: &str, head: &str, config: &ProjectConfig) -> Re
             });
         }
     }
+    let decisions = git::git(repo, &["log", "--format=%B", &format!("{base}..{head}")])?;
+    for line in decisions
+        .lines()
+        .filter(|l| l.starts_with("Decision:") && l.contains("| irreversible"))
+    {
+        findings.push(Finding {
+            kind: "decision".into(),
+            path: "commit".into(),
+            name: line.into(),
+            fingerprint: hash(&format!("decision\n{line}"))?,
+        });
+    }
     Ok(findings)
 }
 
@@ -328,8 +343,15 @@ mod tests {
     }
 
     #[test]
-    fn dependency_gate_go_and_platformio() {
+    fn dependency_gates_go_platformio_and_python() {
         for (path, old, bumped, added, ambiguous) in [
+            (
+                "pyproject.toml",
+                "[project]\ndependencies = ['a>=1']\n",
+                "[project]\ndependencies = ['a>=2']\n",
+                "[project]\ndependencies = ['b>=1']\n",
+                "[project]\ndependencies = unknown\n",
+            ),
             (
                 "go.mod",
                 "require example.com/a v1.0.0\n",
@@ -375,6 +397,21 @@ mod tests {
             let findings = detect(repo, &base, &head, &config).unwrap();
             assert_eq!(findings.len(), 1);
             assert_eq!(findings[0].kind, "manifest");
+            git::git(
+                repo,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "Owner decision",
+                    "-m",
+                    "Decision: external contract | irreversible",
+                ],
+            )
+            .unwrap();
+            let findings = detect(repo, "HEAD~1", "HEAD", &config).unwrap();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].kind, "decision");
         }
     }
 }

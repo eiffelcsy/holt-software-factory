@@ -278,8 +278,7 @@ fn apply(
             let mut item = Item::parse(old)?;
             item.kind = Kind::Plan;
             item.status = Status::Planned;
-            item.done_when = plan.done_when;
-            item.steps = plan
+            let replacements: Vec<Step> = plan
                 .steps
                 .into_iter()
                 .map(|s| Step {
@@ -291,6 +290,51 @@ fn apply(
                     owner: false,
                 })
                 .collect();
+            if let Some(target) = request["split_step"].as_u64() {
+                let target = u32::try_from(target)?;
+                ensure!(
+                    replacements.len() >= 2 && replacements.len() <= 10,
+                    "split needs two to ten smaller steps"
+                );
+                let count = u32::try_from(replacements.len())?;
+                let old_step = item
+                    .steps
+                    .iter()
+                    .find(|s| s.n == target)
+                    .context("split step missing")?;
+                ensure!(
+                    replacements
+                        .iter()
+                        .all(|s| s.effort.weight() < old_step.effort.weight()
+                            || (old_step.effort == Effort::S && s.effort == Effort::S)),
+                    "split steps must be smaller than the failed step"
+                );
+                let mut updated = Vec::new();
+                for s in &item.steps {
+                    if s.n == target {
+                        for (index, mut replacement) in replacements.clone().into_iter().enumerate()
+                        {
+                            replacement.n =
+                                target.checked_add(index as u32).context("step overflow")?;
+                            updated.push(replacement);
+                        }
+                    } else {
+                        let mut s = s.clone();
+                        if s.n > target {
+                            ensure!(
+                                s.status == Status::Planned,
+                                "later steps have already started"
+                            );
+                            s.n = s.n.checked_add(count - 1).context("step overflow")?;
+                        }
+                        updated.push(s);
+                    }
+                }
+                item.steps = updated;
+            } else {
+                item.done_when = plan.done_when;
+                item.steps = replacements;
+            }
             item.validate()?;
             crate::check::stale::no_time_estimate(&serde_json::to_string(&item)?)?;
             if let Some(body) = &plan.body {
@@ -298,7 +342,11 @@ fn apply(
             }
             records::write_atomic(
                 path,
-                &item.render(&plan.body.unwrap_or(frontmatter::split(old)?.1.into()))?,
+                &item.render(&if request["split_step"].is_number() {
+                    frontmatter::split(old)?.1.into()
+                } else {
+                    plan.body.unwrap_or(frontmatter::split(old)?.1.into())
+                })?,
             )?;
         }
         "direction" => {
@@ -539,6 +587,13 @@ pub fn automatic(
         research.every_seconds > 0 && research.idea_floor > 0 && research.idea_floor <= 10,
         "invalid research schedule"
     );
+    if config.budget.overhead == 0. {
+        return Ok(std::time::Duration::from_secs(86400));
+    }
+    let multiplier:f64=core.store()?.db.query_row("SELECT coalesce((SELECT value FROM metric WHERE project=?1 AND name='research_interval_multiplier' ORDER BY rowid DESC LIMIT 1),1)",[project],|r|r.get(0))?;
+    let interval = research
+        .every_seconds
+        .saturating_mul(multiplier.clamp(1., 8.).ceil() as u64);
     let waiting = records::item::load(path)?
         .iter()
         .filter(|(_, i)| matches!(i.status, Status::Idea | Status::Considering))
@@ -562,15 +617,11 @@ pub fn automatic(
     {
         let due = at
             .as_second()
-            .saturating_add(research.every_seconds.min(i64::MAX as u64) as i64)
+            .saturating_add(interval.min(i64::MAX as u64) as i64)
             - jiff::Timestamp::now().as_second();
         if due > 0 {
             return Ok(std::time::Duration::from_secs(due as u64));
         }
-    }
-    let (overhead,total):(f64,f64)=store.db.query_row("SELECT coalesce(sum(CASE WHEN u.stage!='build' THEN units ELSE 0 END),0),coalesce(sum(units),0) FROM usage u JOIN run r ON u.run=r.id WHERE r.project=?1",[project],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    if total > 0. && overhead / total > config.budget.overhead {
-        return Ok(std::time::Duration::from_secs(86400));
     }
     drop(store);
     enqueue(
@@ -580,7 +631,7 @@ pub fn automatic(
         "research",
         &json!({"goal":"Propose useful ideas grounded in the direction and repo. Distinguish external evidence from inference.","count":research.idea_floor-waiting}),
     )?;
-    Ok(std::time::Duration::from_secs(research.every_seconds))
+    Ok(std::time::Duration::from_secs(interval))
 }
 
 #[cfg(test)]

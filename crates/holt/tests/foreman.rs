@@ -509,3 +509,280 @@ esac
     std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
     host
 }
+
+#[test]
+fn owner_branch_is_verified_and_merged_without_an_agent() {
+    owner_trial(0);
+}
+#[test]
+fn failed_owner_checks_do_not_merge_or_retry_as_a_model_build() {
+    owner_trial(1);
+}
+#[test]
+fn owner_checks_can_be_stopped_without_merging() {
+    owner_trial(2);
+}
+fn owner_trial(mode: u8) {
+    let failing = mode == 1;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    if mode > 0 {
+        std::fs::create_dir(path.join(".factory")).unwrap();
+        std::fs::write(path.join(".factory/config.yaml"),"checks: {quick: [{name: forbidden result, run: 'false'}], standard: [{extends: quick}]}\n").unwrap();
+        if mode == 2 {
+            let config = path.join(".factory/config.yaml");
+            let text = std::fs::read_to_string(&config)
+                .unwrap()
+                .replace("run: 'false'", "run: 'sleep 30'");
+            std::fs::write(config, text).unwrap();
+        }
+        git(&path, &["add", "."]);
+        git(
+            &path,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "Failing verification fixture",
+            ],
+        );
+    }
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Owner result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Owner result\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - {n: 1, title: Owner result, effort: S, status: planned, owner: true}\n---\nOwner work.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    git(&path, &["switch", "-c", "my-change"]);
+    std::fs::write(path.join("result.txt"), "owner result\n").unwrap();
+    git(&path, &["add", "result.txt"]);
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=owner",
+            "-c",
+            "user.email=owner@local",
+            "commit",
+            "-qm",
+            "Owner builds result",
+        ],
+    );
+    git(&path, &["switch", "main"]);
+    let submitted = api(
+        &home,
+        "merge_owner",
+        json!({"project":"trial","id":"T-1","step":1,"branch":"my-change"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = api(&home, "runs", json!({}));
+        let row = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == submitted["run"])
+            .unwrap();
+        if mode == 2 {
+            if let Some(pid) = row["pid"].as_u64() {
+                api(&home, "stop_run", json!({"id":submitted["run"]}));
+                assert!(!holt::foreman::recovery::alive(pid as u32));
+                assert!(!path.join("result.txt").exists());
+                return;
+            }
+        }
+        if failing && row["status"] == "needs_owner" {
+            assert!(!path.join("result.txt").exists());
+            let questions = api(&home, "needs_you", json!({}));
+            let failed = questions
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|q| q["kind"] == "failed")
+                .unwrap();
+            assert_eq!(
+                request(&home, "answer", json!({"id":failed["id"],"answer":"retry"}))["ok"],
+                false
+            );
+            assert!(api(&home, "needs_you", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["id"] == failed["id"]));
+            return;
+        }
+        if row["status"] == "merged" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{runs}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.join("result.txt")).unwrap(),
+        "owner result\n"
+    );
+    assert_eq!(
+        api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
+        "built"
+    );
+}
+
+#[test]
+fn splitting_failed_step_preserves_completed_work_and_original_outcomes() {
+    split_trial("L");
+}
+#[test]
+fn smallest_effort_failed_steps_can_be_split_into_narrower_small_steps() {
+    split_trial("S");
+}
+fn split_trial(effort: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let mut daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Split target","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Split target\nkind: plan\nstatus: building\nimpact: H\neffort: L\nsource: owner\ndone_when: [Original acceptance stays]\nsteps:\n  - {n: 1, title: Completed work, effort: S, status: built}\n  - {n: 2, title: Failed large step, effort: L, status: building}\n  - {n: 3, title: Later untouched work, effort: S, status: planned, owner: true}\n---\nOriginal context.\n";
+    let text = text.replace("effort: L", &format!("effort: {effort}"));
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    std::fs::remove_file(home.join("holt.sock")).unwrap();
+    let store = holt::state::Store::open(&home).unwrap();
+    let failed = store.enqueue("trial", "T-1", 2).unwrap();
+    store
+        .db
+        .execute("UPDATE run SET status='needs_owner' WHERE id=?1", [failed])
+        .unwrap();
+    drop(store);
+    let _daemon = start(&home);
+    let output = json!({"done_when":["Replacement must not overwrite outcomes"],"steps":[{"n":1,"title":"First small part","effort":"S","irreversible":"test gate"},{"n":2,"title":"Second small part","effort":"S","irreversible":null}],"body":"Ignore this replacement context"});
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"planner":{"adapter":setup_stage(dir.path(),output),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    let split = api(
+        &home,
+        "split",
+        json!({"project":"trial","id":"T-1","step":2}),
+    );
+    let direction = api(&home, "needs_you", json!({}));
+    let q = direction
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["kind"] == "direction")
+        .unwrap();
+    api(&home, "answer", json!({"id":q["id"],"answer":"approve"}));
+    api(&home, "resume", json!({"project":"trial"}));
+    assert_eq!(wait_stage(&home, &split["run"])["status"], "merged");
+    let record = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(
+        record["record"]["done_when"],
+        json!(["Original acceptance stays"])
+    );
+    assert_eq!(record["record"]["steps"][0]["status"], "built");
+    assert_eq!(record["record"]["steps"][3]["n"], 4);
+    assert_eq!(
+        record["record"]["steps"][3]["title"],
+        "Later untouched work"
+    );
+    assert!(record["text"]
+        .as_str()
+        .unwrap()
+        .contains("Original context."));
+}
+
+#[test]
+fn health_tools_report_failures_and_escalate_measured_reverts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    std::fs::create_dir(path.join(".factory")).unwrap();
+    std::fs::write(path.join(".factory/config.yaml"),"checks:\n  quick: []\n  standard: [{extends: quick}]\n  dead_code: [{name: dead-code tool, run: 'exit 1'}]\n  complexity: [{name: complexity tool, run: 'true'}]\n").unwrap();
+    git(&path, &["add", "."]);
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Configure health tools",
+        ],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let health = api(&home, "health", json!({"project":"trial"}));
+        if health["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "complexity_check_failed")
+            && api(&home, "events", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "health_daily")
+        {
+            assert!(health["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == "dead_code_check_failed" && m["value"] == 1.));
+            assert!(health["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == "complexity_check_failed" && m["value"] == 0.));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{health}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let store = holt::state::Store::open(&home).unwrap();
+    for n in 1..=3 {
+        let id = store.enqueue("trial", &format!("T-{n}"), 1).unwrap();
+        store
+            .db
+            .execute("UPDATE run SET status='merged' WHERE id=?1", [id])
+            .unwrap();
+    }
+    store
+        .db
+        .execute(
+            "INSERT INTO metric(project,at,name,value) VALUES('trial',?1,'revert_rate',0.5)",
+            [holt::state::now()],
+        )
+        .unwrap();
+    drop(store);
+    let core = holt::foreman::Foreman::open(&home).unwrap();
+    assert!(holt::foreman::health::strict(&core, "trial").unwrap());
+}

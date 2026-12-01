@@ -136,6 +136,11 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         run::commit(&worktree, "Refresh work log after rebase", &[&log])?;
     }
     run::check_for(&worktree, "standard", core, id)?;
+    let status: String =
+        core.store()?
+            .db
+            .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+    ensure!(status == "passed", "verification stopped");
     let head = git::git(&repo, &["rev-parse", &branch])?;
     core.store()?.db.execute(
         "UPDATE run SET merge_head=?2 WHERE id=?1",
@@ -191,12 +196,7 @@ pub(super) fn finish(
         .join(format!("{}.md", r.item));
     records::write_atomic(&out, &reports)?;
     super::release::queue(core, &r.project)?;
-    if r.item
-        .rsplit('-')
-        .next()
-        .and_then(|n| n.parse::<u64>().ok())
-        .is_some_and(|n| n % 10 == 0)
-    {
+    if ProjectConfig::load(repo)?.audit.sample(&r.item) {
         core.store()?.ask(
             &r.project,
             "audit",

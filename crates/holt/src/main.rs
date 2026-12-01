@@ -10,12 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// CLI commands (SPEC §12) not built yet, and the roadmap item that builds each (.factory/items/).
-const LATER: &[(&str, &str)] = &[
-    ("merge", "H-6"),
-    ("audit", "H-6"),
-    ("direction", "H-8"),
-    ("ui", "H-10"),
-];
+const LATER: &[(&str, &str)] = &[];
 
 #[derive(Parser)]
 #[command(name = "holt", about = "A lean, agent-agnostic software factory")]
@@ -46,6 +41,31 @@ enum Cli {
         #[arg(long)]
         step: Option<u32>,
     },
+    /// Verify and merge a committed owner branch for an owned step.
+    Merge {
+        branch: String,
+        #[arg(long)]
+        item: String,
+        #[arg(long)]
+        step: u32,
+    },
+    /// Split a failed build step into smaller steps.
+    Split {
+        id: String,
+        #[arg(long)]
+        step: u32,
+    },
+    /// Draft project direction from a brief for owner approval.
+    Direction { brief: String },
+    /// Record an audit answer (ok or missed) for a Needs you question.
+    Audit {
+        id: i64,
+        answer: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Open the native desktop application.
+    Ui,
     /// Read decision trailers.
     Decisions,
     /// Report a local project item.
@@ -231,6 +251,59 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
         }
         Cli::Give { id, step } => {
             owner_action("give", id, step)?;
+            Ok(0)
+        }
+        Cli::Split { id, step } => {
+            owner_action("split", id, Some(step))?;
+            Ok(0)
+        }
+        Cli::Merge { branch, item, step } => {
+            let project = holt::api::managed_project(&repo_here()?)?
+                .ok_or_else(|| anyhow::anyhow!("register the project first"))?;
+            println!(
+                "{}",
+                holt::api::call(
+                    "merge_owner",
+                    serde_json::json!({"project":project,"id":item,"step":step,"branch":branch})
+                )?
+            );
+            Ok(0)
+        }
+        Cli::Audit { id, answer, note } => {
+            holt::api::call(
+                "answer",
+                serde_json::json!({"id":id,"answer":answer,"note":note}),
+            )?;
+            Ok(0)
+        }
+        Cli::Direction { brief } => {
+            let project = holt::api::managed_project(&repo_here()?)?
+                .ok_or_else(|| anyhow::anyhow!("register the project first"))?;
+            println!(
+                "{}",
+                holt::api::call(
+                    "draft_direction",
+                    serde_json::json!({"project":project,"brief":brief})
+                )?
+            );
+            Ok(0)
+        }
+        Cli::Ui => {
+            let exe = std::env::current_exe()?;
+            let candidates = [
+                exe.parent()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("../dist/Holt.app/Contents/MacOS/Holt")),
+                exe.parent().map(|p| p.join("../../MacOS/Holt")),
+            ];
+            if let Some(path) = candidates.into_iter().flatten().find(|p| p.exists()) {
+                std::process::Command::new(path).spawn()?;
+            } else {
+                let status = std::process::Command::new("open")
+                    .args(["-a", "Holt"])
+                    .status()?;
+                anyhow::ensure!(status.success(), "build or install the native app first");
+            }
             Ok(0)
         }
         Cli::Decisions => {

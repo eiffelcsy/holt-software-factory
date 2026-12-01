@@ -505,11 +505,38 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .map(|r| r.id)
                         .collect();
                     for id in interrupted {
-                        core.change(id, "queued", "owner resumed")?;
+                        let agent: Option<String> = core.store()?.db.query_row(
+                            "SELECT agent FROM run WHERE id=?1",
+                            [id],
+                            |r| r.get(0),
+                        )?;
+                        if agent.as_deref() == Some("owner") {
+                            core.change(
+                                id,
+                                "needs_owner",
+                                "resubmit owner branch for verification",
+                            )?;
+                        } else {
+                            core.change(id, "queued", "owner resumed")?;
+                        }
                     }
                 }
                 core.store()?.event(Some(name), method, "")?;
             }
+            core.notify();
+            Ok(json!(true))
+        }
+        "cancel_stage" => {
+            let id = p["id"].as_i64().context("run id")?;
+            let mut store = core.store()?;
+            let run = store
+                .runs(false)?
+                .into_iter()
+                .find(|r| r.id == id)
+                .context("run missing")?;
+            ensure!(run.status=="queued" && matches!(run.stage.as_str(),"plan"|"research"|"prioritise"|"direction"),"only queued proposal stages can be cancelled; stop an active run or take ownership of a build");
+            store.change(id, "cancelled", "owner cancelled queued stage")?;
+            drop(store);
             core.notify();
             Ok(json!(true))
         }
@@ -524,18 +551,19 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.store()?
                 .db
                 .execute("UPDATE project SET paused=1 WHERE name=?1", [&run.project])?;
+            core.change(id, "interrupted", "owner stopped run and paused project")?;
             if let Some(pid) = run.pid {
                 let token: Option<String> = core.store()?.db.query_row(
                     "SELECT process_token FROM run WHERE id=?1",
                     [id],
                     |r| r.get(0),
                 )?;
-                ensure!(
-                    foreman::recovery::stop(pid, token.as_deref()),
-                    "could not verify that worker process stopped"
-                );
+                if !foreman::recovery::stop(pid, token.as_deref()) {
+                    core.change(id, "needs_owner", "worker identity could not be verified")?;
+                    core.store()?.ask(&run.project,"failed",Some(&run.item),Some(run.step),&json!({"run":id,"owner":run.agent.as_deref()==Some("owner"),"report":"The previous process could not be verified. Inspect it before resubmitting or retrying."}))?;
+                    anyhow::bail!("could not verify that worker process stopped");
+                }
             }
-            core.change(id, "interrupted", "owner stopped run and paused project")?;
             Ok(json!(true))
         }
         "needs_you" => {
@@ -597,6 +625,18 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 required(p, "diff")?,
             )?;
             Ok(json!(true))
+        }
+        "merge_owner" => {
+            let (name, _) = project(core, p)?;
+            Ok(
+                json!({"run":foreman::owner::submit(core,&name,required(p,"id")?,u32::try_from(p["step"].as_u64().context("step required")?)?,required(p,"branch")?)?}),
+            )
+        }
+        "split" => {
+            let (name, _) = project(core, p)?;
+            Ok(
+                json!({"run":foreman::owner::split(core,&name,required(p,"id")?,u32::try_from(p["step"].as_u64().context("step required")?)?)?}),
+            )
         }
         "take" | "give" => {
             let (name, _) = project(core, p)?;
@@ -671,10 +711,26 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             ensure!(answer == "approve", "only approve resumes this change");
         }
         "failed" => {
+            if answer == "retry" {
+                if let Some(run_id) = payload["run"].as_i64() {
+                    let agent: Option<String> = core.store()?.db.query_row(
+                        "SELECT agent FROM run WHERE id=?1",
+                        [run_id],
+                        |r| r.get(0),
+                    )?;
+                    ensure!(
+                        agent.as_deref() != Some("owner"),
+                        "resubmit the owner branch to verify it again"
+                    );
+                }
+            }
             ensure!(
                 matches!(answer, "retry" | "park" | "take"),
                 "choose retry, park or take"
             );
+        }
+        "health" => {
+            ensure!(answer == "approve", "acknowledge the report");
         }
         "audit" => {
             ensure!(
@@ -803,6 +859,14 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 core.notify();
             });
         } else if kind == "failed" && answer == "retry" {
+            let agent: Option<String> =
+                core.store()?
+                    .db
+                    .query_row("SELECT agent FROM run WHERE id=?1", [run_id], |r| r.get(0))?;
+            ensure!(
+                agent.as_deref() != Some("owner"),
+                "resubmit the owner branch to verify it again"
+            );
             if let Some(branch) = core
                 .store()?
                 .runs(false)?

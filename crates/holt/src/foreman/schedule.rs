@@ -103,6 +103,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 })
                 .count();
             if active >= machine.limits.max_parallel_runs {
+                core.waiting(run.id, "Waiting for another worker to finish")?;
                 break;
             }
             let items = item::load(&path)?;
@@ -145,6 +146,25 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             let (selected, due) = select(core, &machine, &config, "build", &effort, None)?;
             wait = wait.min(due);
             let Some(selected) = selected else {
+                let eligible = match config.route.get("build") {
+                    Some(crate::config::AgentRoute::Agents(names)) => names.iter().any(|n| {
+                        machine
+                            .agents
+                            .contains_key(n.split(':').next().unwrap_or(n))
+                    }),
+                    _ => !machine.agents.is_empty(),
+                };
+                core.waiting(
+                    run.id,
+                    &if eligible {
+                        format!(
+                            "Waiting for account pacing or reset; scheduler retries in {} seconds",
+                            due.as_secs()
+                        )
+                    } else {
+                        "No eligible build agent configured".into()
+                    },
+                )?;
                 continue;
             };
             let Selection {
@@ -240,7 +260,7 @@ pub fn select(
             let estimate = pace::estimate_for(&store, account_name, account, effort)?;
             let due = pace::next_due(&store, account_name, account, now)?;
             let urgency = if due <= 2700 { due } else { u64::MAX };
-            let available = if stage == "review" {
+            let available = if matches!(stage, "review" | "prioritise") {
                 pace::can_finish(&store, account_name, account, estimate, now)?
             } else {
                 pace::can_start(&store, account_name, account, estimate, now)?
@@ -257,6 +277,11 @@ pub fn select(
                     },
                 ));
             } else {
+                let due = if matches!(stage, "review" | "prioritise") {
+                    due
+                } else {
+                    pace::next_start(&store, account_name, account, estimate, now)?
+                };
                 wait = wait.min(Duration::from_secs(due));
             }
         }
@@ -304,6 +329,10 @@ mod tests {
             .0
             .is_none());
         assert!(select(&core, &machine, &config, "review", "S", None)
+            .unwrap()
+            .0
+            .is_some());
+        assert!(select(&core, &machine, &config, "prioritise", "S", None)
             .unwrap()
             .0
             .is_some());

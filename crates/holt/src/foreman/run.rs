@@ -53,23 +53,125 @@ pub fn check(repo: &Path, level: &str) -> Result<String> {
     check_inner(repo, level, None)
 }
 pub fn check_for(repo: &Path, level: &str, core: &Foreman, id: i64) -> Result<String> {
-    check_inner(repo, level, Some((&core.home, id)))
+    check_inner(repo, level, Some((core, id)))
 }
-fn check_inner(repo: &Path, level: &str, context: Option<(&Path, i64)>) -> Result<String> {
+struct CheckProcess {
+    child: std::process::Child,
+    token: Option<String>,
+}
+impl Drop for CheckProcess {
+    fn drop(&mut self) {
+        let pid = self.child.id();
+        if super::recovery::identity(pid).is_none() || super::recovery::identity(pid) == self.token
+        {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+        let _ = self.child.wait();
+    }
+}
+fn check_inner(repo: &Path, level: &str, context: Option<(&Foreman, i64)>) -> Result<String> {
+    use std::{
+        io::{Read, Write},
+        os::unix::process::CommandExt,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    if let Some((core, id)) = context {
+        let status: String =
+            core.store()?
+                .db
+                .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+        ensure!(
+            matches!(status.as_str(), "checking" | "passed"),
+            "verification stopped"
+        );
+    }
     let mut command = Command::new(binary()?);
-    command.args(["check", level]).current_dir(repo);
-    if let Some((home, id)) = context {
+    command
+        .arg("__worker")
+        .current_dir(repo)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some((core, id)) = context {
         command
-            .env("HOLT_HOME", home)
+            .env("HOLT_HOME", &core.home)
             .env("HOLT_RUN_ID", id.to_string());
     }
-    let out = command.output()?;
+    let child = command.spawn()?;
+    let pid = child.id();
+    let mut process = CheckProcess {
+        token: super::recovery::identity(pid),
+        child,
+    };
+    if let Some((core, id)) = context {
+        let updated = core.store()?.db.execute(
+            "UPDATE run SET pid=?2,process_token=?3 WHERE id=?1 AND status IN ('checking','passed')",
+            params![id, pid, process.token],
+        )?;
+        ensure!(updated > 0, "verification stopped");
+    }
+    let mut input = process.child.stdin.take().context("check stdin")?;
+    serde_json::to_writer(
+        &mut input,
+        &vec![binary()?.to_str().context("binary path")?, "check", level],
+    )?;
+    input.write_all(b"\n")?;
+    drop(input);
+    let output = process.child.stdout.take().context("check stdout")?;
+    let errors = process.child.stderr.take().context("check stderr")?;
+    let read = |stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stream
+                .take(16 * 1024 * 1024)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        })
+    };
+    let stdout = read(Box::new(output));
+    let stderr = read(Box::new(errors));
+    let limit = if let Some((core, _)) = context {
+        MachineConfig::load(&core.home)?.limits.run_timeout_seconds
+    } else {
+        900
+    };
+    let start = Instant::now();
+    let mut timeout = false;
+    let status = loop {
+        if let Some(status) = process.child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(limit) {
+            timeout = true;
+            let _ = super::recovery::stop(pid, process.token.as_deref());
+            break process.child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(process);
+    if let Some((core, id)) = context {
+        core.store()?.db.execute(
+            "UPDATE run SET pid=NULL,process_token=NULL WHERE id=?1 AND pid=?2",
+            params![id, pid],
+        )?;
+    }
+    let stdout = stdout
+        .join()
+        .map_err(|_| anyhow::anyhow!("check output thread"))??;
+    let stderr = stderr
+        .join()
+        .map_err(|_| anyhow::anyhow!("check error thread"))??;
     let text = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
     );
-    ensure!(out.status.success(), "{level} failed:\n{text}");
+    ensure!(!timeout, "run timed out during {level}");
+    ensure!(status.success(), "{level} failed:\n{text}");
     Ok(text)
 }
 fn slug(text: &str) -> String {
@@ -95,7 +197,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         .context("run missing")?;
     if matches!(
         run.status.as_str(),
-        "cancelled" | "merged" | "waiting_owner" | "interrupted" | "queued"
+        "cancelled" | "merged" | "waiting_owner" | "interrupted" | "queued" | "needs_owner"
     ) {
         return Ok(());
     }
@@ -116,7 +218,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
             "failed",
             Some(&run.item),
             Some(run.step),
-            &serde_json::json!({"run":id,"report":detail,"options":["retry","park","take"]}),
+            &serde_json::json!({"run":id,"report":detail,"owner":run.agent.as_deref()==Some("owner"),"options":["retry","park","take"]}),
         )?;
     }
     Ok(())
@@ -162,7 +264,7 @@ pub fn execute(
             .iter()
             .find(|s| s.n == run.step)
             .context("step missing")?;
-        let branch = run.branch.clone().unwrap_or_else(|| {
+        let mut branch = run.branch.clone().unwrap_or_else(|| {
             format!(
                 "{}/{}-{}",
                 run.item.to_ascii_lowercase(),
@@ -170,6 +272,15 @@ pub fn execute(
                 slug(&step.title)
             )
         });
+        if run.branch.is_none()
+            && git::git(
+                &repo,
+                &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+            )
+            .is_ok()
+        {
+            branch = format!("{branch}-run-{id}");
+        }
         if step.status == Status::Planned {
             let mut text = frontmatter::set_step_field(
                 &std::fs::read_to_string(path)?,
@@ -281,6 +392,11 @@ pub fn execute(
     );
     check_for(&worktree, "quick", core, id)?;
     let checks = check_for(&worktree, "standard", core, id)?;
+    let status: String =
+        core.store()?
+            .db
+            .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+    ensure!(status == "checking", "verification stopped");
     // Agent sandboxes may protect git metadata; the foreman records verified output in that case.
     if !git::git(&worktree, &["status", "--porcelain"])?
         .trim()
@@ -320,6 +436,39 @@ mod tests {
             let r = runs.iter().find(|r| r.id == id).unwrap();
             assert_eq!(r.status, "needs_owner");
             assert_eq!(r.tries, 1);
+        }
+    }
+    #[test]
+    fn check_for_refuses_to_register_or_execute_when_run_was_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".factory")).unwrap();
+        std::fs::write(
+            repo.join(".factory/config.yaml"),
+            "checks:\n  quick:\n    - name: sentinel\n      run: touch check-ran\n  standard:\n    - extends: quick\n",
+        )
+        .unwrap();
+        let core = super::Foreman::open(&dir.path().join("home")).unwrap();
+        for status in ["interrupted", "cancelled", "queued"] {
+            let id = core.store().unwrap().enqueue("test", status, 1).unwrap();
+            core.store()
+                .unwrap()
+                .db
+                .execute(
+                    "UPDATE run SET status=?2 WHERE id=?1",
+                    rusqlite::params![id, status],
+                )
+                .unwrap();
+            let err = super::check_for(&repo, "quick", &core, id).unwrap_err();
+            assert!(err.to_string().contains("verification stopped"));
+            let pid: Option<u32> = core
+                .store()
+                .unwrap()
+                .db
+                .query_row("SELECT pid FROM run WHERE id=?1", [id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(pid, None);
+            assert!(!repo.join("check-ran").exists());
         }
     }
 }

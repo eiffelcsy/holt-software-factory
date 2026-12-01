@@ -26,6 +26,8 @@ pub struct ProjectConfig {
     #[serde(default)]
     pub review: Review,
     #[serde(default)]
+    pub audit: Audit,
+    #[serde(default)]
     pub budget: Budget,
     #[serde(default)]
     pub irreversible: Irreversible,
@@ -144,6 +146,10 @@ impl ProjectConfig {
         anyhow::ensure!(
             config.git.merge != "pr" || config.git.adapter.is_some(),
             "PR merge mode requires a host adapter"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&config.audit.rate),
+            "audit.rate must be between 0 and 1"
         );
         if let Some(r) = &config.research {
             anyhow::ensure!(
@@ -473,4 +479,37 @@ impl Default for Review {
 pub enum AgentRoute {
     Agents(Vec<String>),
     ReviewPolicy { vendor: String },
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Audit {
+    pub rate: f64,
+}
+impl Default for Audit {
+    fn default() -> Self {
+        Self { rate: 0.1 }
+    }
+}
+impl Audit {
+    pub fn sample(&self, item: &str) -> bool {
+        let hash = item.bytes().fold(2166136261u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(16777619)
+        });
+        f64::from(hash) / 4294967296.0 < self.rate
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    #[test]
+    fn audit_sampling_is_configurable_and_deterministic() {
+        let none = super::Audit { rate: 0. };
+        let all = super::Audit { rate: 1. };
+        assert!(!none.sample("H-1"));
+        assert!(all.sample("H-1"));
+        let a = super::Audit::default();
+        assert_eq!(a.sample("H-10"), a.sample("H-10"));
+        assert!(super::ProjectConfig::parse("audit: {rate: 2}").is_err());
+    }
 }

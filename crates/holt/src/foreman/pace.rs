@@ -287,6 +287,40 @@ pub fn next_due(store: &Store, name: &str, a: &Account, now: Timestamp) -> Resul
     }
     Ok(due.max(1) as u64)
 }
+pub fn next_start(
+    store: &Store,
+    name: &str,
+    a: &Account,
+    estimate: f64,
+    now: Timestamp,
+) -> Result<u64> {
+    let mut high = next_due(store, name, a, now)?;
+    if !can_start(
+        store,
+        name,
+        a,
+        estimate,
+        now.checked_add(jiff::SignedDuration::from_secs(high as i64))?,
+    )? {
+        return Ok(high);
+    }
+    let mut low = 1;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if can_start(
+            store,
+            name,
+            a,
+            estimate,
+            now.checked_add(jiff::SignedDuration::from_secs(middle as i64))?,
+        )? {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Ok(high)
+}
 pub fn estimate_for(store: &Store, name: &str, a: &Account, effort: &str) -> Result<f64> {
     let mut q=store.db.prepare("SELECT sum(units) FROM usage WHERE effort=?1 AND account=?2 GROUP BY run ORDER BY max(id) DESC LIMIT 20")?;
     let mut rows = q
@@ -404,5 +438,41 @@ mod tests {
         assert!(!can_start(&s, "usd", &monthly, 0.2, now).unwrap());
         assert!(can_finish(&s, "usd", &monthly, 0.2, now).unwrap());
         assert!(!can_finish(&s, "usd", &monthly, 0.6, now).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    #[test]
+    fn pacing_wakes_when_capacity_returns_before_window_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
+        let mut account = Account {
+            windows: vec!["5h".into()],
+            ..Account::default()
+        };
+        account.guess.insert("5h".into(), 2000000.);
+        initialise(&store, "a", &account, now).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO usage(at,account,units) VALUES(?1,'a',300000)",
+                [now.to_string()],
+            )
+            .unwrap();
+        assert!(!can_start(&store, "a", &account, 150000., now).unwrap());
+        let due = next_start(&store, "a", &account, 150000., now).unwrap();
+        assert!(due < 18000);
+        assert!(can_start(
+            &store,
+            "a",
+            &account,
+            150000.,
+            now.checked_add(jiff::SignedDuration::from_secs(due as i64))
+                .unwrap()
+        )
+        .unwrap());
     }
 }

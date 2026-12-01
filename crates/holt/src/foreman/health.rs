@@ -24,10 +24,12 @@ pub fn strict(core: &Foreman, project: &str) -> Result<bool> {
         [project],
         |r| r.get(0),
     )?;
-    Ok(count > 0)
+    let reverted:bool=core.store()?.db.query_row("SELECT coalesce((SELECT value FROM metric WHERE project=?1 AND name='revert_rate' ORDER BY rowid DESC LIMIT 1),0)>0.2 AND (SELECT count(*) FROM run WHERE project=?1 AND stage='build' AND status='merged')>=3",[project],|r|r.get(0))?;
+    Ok(count > 0 || reverted)
 }
 pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()> {
     let repo = core.store()?.project_path(project)?;
+    let config = crate::config::ProjectConfig::load(&repo)?;
     let (input,output,overhead):(f64,f64,f64)=core.store()?.db.query_row("SELECT coalesce(sum(u.input),0),coalesce(sum(u.output),0),coalesce(sum(CASE WHEN u.stage!='build' THEN u.input+u.output ELSE 0 END),0) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1",[project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let builds: i64 = core.store()?.db.query_row(
         "SELECT count(*) FROM run WHERE project=?1 AND stage='build' AND status='merged'",
@@ -35,7 +37,7 @@ pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()
         |r| r.get(0),
     )?;
     let failures: i64 = core.store()?.db.query_row(
-        "SELECT count(*) FROM event WHERE project=?1 AND to_status='failed'",
+        "SELECT count(*) FROM event e JOIN run r ON r.id=e.run WHERE e.project=?1 AND e.to_status='failed' AND r.stage='build'",
         [project],
         |r| r.get(0),
     )?;
@@ -48,6 +50,49 @@ pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()
         overhead / (input + output).max(1.),
     )?;
     metric(core, project, "verify_failure_rate", failure_rate)?;
+    let overhead_ratio = overhead / (input + output).max(1.);
+    let stretch = if overhead_ratio > config.budget.overhead {
+        if config.budget.overhead > 0. {
+            (overhead_ratio / config.budget.overhead)
+                .ceil()
+                .clamp(2., 8.)
+        } else {
+            8.
+        }
+    } else {
+        1.
+    };
+    metric(core, project, "research_interval_multiplier", stretch)?;
+    let mut health_failures = Vec::new();
+    for level in ["dead_code", "complexity"] {
+        if config.checks.contains_key(level) {
+            let result = run::check(&repo, level);
+            metric(
+                core,
+                project,
+                &format!("{level}_check_failed"),
+                if result.is_ok() { 0. } else { 1. },
+            )?;
+            if let Err(error) = result {
+                health_failures.push(format!("{level}: {error:#}"));
+                core.store()?.event(
+                    Some(project),
+                    "health_check_failed",
+                    &format!("{level}: {error:#}"),
+                )?;
+            }
+        }
+    }
+
+    if !health_failures.is_empty() {
+        core.store()?.ask(
+            project,
+            "health",
+            None,
+            None,
+            &json!({"title":"Health checks need attention","report":health_failures.join("\n\n")}),
+        )?;
+    }
     let shipped = records::item::load(&repo)?
         .iter()
         .filter(|(_, i)| i.status == Status::Shipped)
@@ -200,4 +245,61 @@ pub fn nightly(
     Ok(std::time::Duration::from_secs(
         (tomorrow.as_second() - now.timestamp().as_second()).max(1) as u64,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measured_overhead_stretches_research_instead_of_immediately_repeating_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git::git(&repo, &["init", "-b", "main"]).unwrap();
+        records::write_atomic(
+            &repo.join(".factory/config.yaml"),
+            "budget: {overhead: 0.15}\nresearch: {every_seconds: 60, idea_floor: 1}\n",
+        )
+        .unwrap();
+        run::commit(&repo, "initial", &["."]).unwrap();
+        let core = Foreman::open(&dir.path().join("home")).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path) VALUES('test',?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let id = core
+            .store()
+            .unwrap()
+            .enqueue_stage("test", "@research", "research")
+            .unwrap();
+        let now = crate::state::now();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='merged',ended=?2 WHERE id=?1",
+                params![id, now],
+            )
+            .unwrap();
+        core.store().unwrap().db.execute("INSERT INTO usage(at,run,account,stage,input,output,units) VALUES(?1,?2,'test','research',900,100,1000)",params![now,id]).unwrap();
+        record(&core, "test", None).unwrap();
+        let multiplier: f64 = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT value FROM metric WHERE name='research_interval_multiplier'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(multiplier, 7.);
+        let config = crate::config::ProjectConfig::load(&repo).unwrap();
+        let due = super::super::stage::automatic(&core, "test", &repo, &config).unwrap();
+        assert!(due.as_secs() > 360);
+    }
 }

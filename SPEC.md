@@ -546,6 +546,32 @@ for capacity, pause and resource waits instead of implying an absent worker.
 
 Review format/recovery fix: give review its own JSON schema; keep verified builds waiting when a reviewer needs attention, and recover only legacy build requeues explicitly caused by reviewer failure.
 
+H-6 continuation: conservatively parse Python dependency names; split only a failed build step into validated smaller steps while preserving completed/later steps; accept owner branches through isolated verification and existing merge gates. Add native and CLI entry points with integration coverage.
+
+H-9 continuation: run configured dead_code/complexity levels during health checks, record failures explicitly, raise review after repeated reverts, and stretch automatic research intervals when measured overhead exceeds budget.
+
+H-6 completion checks: honor configurable deterministic audit sampling and gate irreversible Decision trailers as fingerprinted findings.
+
+H-12 live acceptance correction: an empty host check list is pending, never green; PR merging requires an observed completed check set.
+
+Desktop continuation: connecting an existing agent preserves its adapter/accounts and limits; expose the native app through holt ui.
+
+Verification recovery: persist check subprocess identities before execution, bound check duration, and prevent stopped verification from later advancing to merge.
+
+Research completion: dependent prioritisation may finish an existing research batch beyond the soft pacing line while retaining hard account caps, reserves and cooldowns.
+
+Gemini compatibility: parse complete JSON documents (including pretty-printed output), request plan approval mode for read-only stages and auto_edit for builds, and keep the installed trial CLI discoverable through the launcher.
+
+Local distribution: stage and verify the app outside synced Documents, install a verified copy in ~/Applications, and produce a metadata-free ZIP; retain Developer ID/notarisation as external prerequisites.
+
+Split effort floor: S steps may split into narrower S steps; larger steps must split into strictly smaller effort classes.
+
+Antigravity connection: add a separate agy JSON adapter, using plan mode for read-only stages and accept-edits for builds, preserving sandboxing and canonical token/error reporting. User selected it instead of Gemini CLI for live cross-agent acceptance.
+
+Queue usability: wake at the earliest pacing eligibility time rather than only at a window reset, and allow cancellation of queued proposal stages without changing build steps.
+
+Antigravity & verification resilience: pass explicit headless read-only/shell permission settings for agy, fail clearly when headless permission denials leave empty output, ignore non-JSON diagnostic lines in streaming JSON parsers, and guard verification process registration and owner submission against concurrent stops.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

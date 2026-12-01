@@ -120,6 +120,18 @@ pub fn recover(store: &mut Store) -> Result<()> {
                     r.get(0)
                 })?;
         let stopped = r.pid.map_or(true, |pid| stop(pid, token.as_deref()));
+        if r.agent.as_deref() == Some("owner") {
+            if r.status != "interrupted" {
+                store.change(r.id, "interrupted", "owner verification interrupted")?;
+            }
+            store.change(
+                r.id,
+                "needs_owner",
+                "resubmit the owner branch for verification",
+            )?;
+            store.ask(&r.project,"failed",Some(&r.item),Some(r.step),&serde_json::json!({"run":r.id,"owner":true,"report":"Owner verification was interrupted. Resubmit your committed branch; do not retry as a model build."}))?;
+            continue;
+        }
         if r.status != "interrupted" {
             store.change(
                 r.id,
@@ -186,6 +198,21 @@ mod tests {
         assert_eq!(store.runs(true).unwrap()[0].status, "queued");
         assert!(child.wait().is_ok());
         assert!(!alive(pid));
+    }
+    #[test]
+    fn owner_verification_waits_for_resubmission_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let id = store.enqueue("test", "T-1", 1).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE run SET status='checking',agent='owner' WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+        recover(&mut store).unwrap();
+        assert_eq!(store.runs(false).unwrap()[0].status, "needs_owner");
     }
     #[test]
     fn a_reused_pid_is_not_signalled() {
