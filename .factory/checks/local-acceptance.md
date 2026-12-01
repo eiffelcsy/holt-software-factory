@@ -1,4 +1,4 @@
-# Local acceptance — 2026-12-01
+# Local acceptance — updated 2026-12-02
 
 ## Actual signed-in Codex and cross-agent runs
 
@@ -21,8 +21,15 @@
 
 ## Remaining acceptance
 
-- H-4 mid-step agent switch (one agent starts a step, stops mid-step, and a second vendor finishes from the work log) remains open; cross-vendor review is distinct from a mid-step switch.
-- Live `direction` model drafting (`run 6` was cancelled while queued to reserve capacity), long unattended overnight operation, native window visual/interactive flow pass (local-file browser action blocked by URL policy), physical device / HIL acceptance, and Developer ID signing, notarisation, and signed updater feed remain open.
+- H-4: actual mid-step cross-vendor continuation remains open. The new attempt reached Antigravity's
+  administrator-set weekly quota (161h21m26s until reset). No cooldown/capacity bypass is used; an exact
+  relative reset is now retained. The earlier cross-vendor guarded review remains a separate verified result.
+- H-5/H-7: extended unattended overnight work and live multi-account/review-pruning calibration remain open.
+- H-10: Developer ID identity, notarisation and a signed updater feed remain external prerequisites. This
+  computer has no valid signing identity. Native WebKit navigation/render acceptance is now exercised below;
+  full OS interaction/accessibility acceptance remains separate.
+- H-13: physical serial/HIL acceptance still needs an actual test device; detected Bluetooth/debug ports are
+  not counted as devices. Cloud runners are a later extension.
 
 
 ## H-10 design implementation — native UI
@@ -71,3 +78,45 @@ Regression checks: 95 Rust tests, 17 frontend tests and 20 native WebKit render 
 Regression cases cover partial idea-batch cleanup, branch-preserving owner return, evidence bound to HEAD,
 verification-only success/failure/retry, restart recovery and correct review-verdict labels. Local run/hash
 proof is saved in `trial/checks/d5-recovery.json` (ignored operational evidence).
+
+
+## Navigation and workflow continuation — 2026-12-02
+
+- Compact Start now/Stop/review controls; whole Board preview, cards and idea titles open items. Run and
+  merge references open run details with recorded model/account/review/check/log evidence. Bridge instruments
+  navigate to their measured views; engine nodes support click and keyboard navigation.
+- Queue controls use the run's configured eligible accounts. All eligible accounts in hard provider cooldown
+  means Start now is disabled with the local reset time; an available fallback keeps it enabled.
+- Reviews check out the head-bound verified implementation rather than main, reject changed review worktrees,
+  and receive current/later steps so a future README step is not rejected prematurely. Verification-only retry
+  retains code. A clean verified receipt accepts logs predating a foreman commit; post-rebase log/commit times
+  are fixed together to avoid second-boundary check failures and unnecessary rebuilds.
+- Live direction run 10 held its draft until explicit approval 8; approved main text equals that exact draft.
+- Health fixture: owner-submitted 216-line repeated implementation measured 32.6% duplication; generated H-2
+  refactor build 14 reduced it to 29 lines. Existing-code verification 16 → review 17 → merge passed with the
+  same implementation blob and all six tests; measured duplication became 0%.
+- Owner fixture: owner run 18 merged multiply, incomplete division run 19 failed without merging, live plan 20
+  split only that failed step and retained completed/later steps and original outcomes. Verification-only 24 →
+  review 25 accepted the existing partial implementation. Remaining runs 26/28 and reviews 27/30 completed the
+  split steps; owner documentation run 31 completed the item. Audits recorded ok and release v0.1.0 shipped O-1.
+
+Local operational proof is in `trial/milestone-acceptance/proof.json` (ignored). Read-only verification:
+`python3 scripts/check-live-acceptance.py --home /private/tmp/holt-live-acceptance-20261201 --fixtures "$PWD/trial/milestone-acceptance"`.
+Native output is retained in `trial/ui-acceptance/ready` and `real-cooldown`: 28 checks each, including both
+window sizes, popover, actual card/run/instrument clicks and engine keyboard navigation. The demo layout pass
+adds a labelled queued-run fixture only to its private read-only seed. The cooldown pass uses real fixture runs.
+Current regression verification: 99 Rust tests, 23 frontend tests, root/native fmt and clippy; local signed bundle
+and ZIP checks. Main demo's six tests pass and its project remains paused.
+
+- Configured dependency acceptance: initial G-1 exercised owner review with no manifest policy and is not
+  counted as a dependency-gate pass. After configuring `irreversible.manifests: [package.json]`, G-2 build 33
+  hit the configured token ceiling after writing tested code; the owner inspected/saved that same output.
+  Verification-only 34 reran checks, queued review 35 (held by the real provider cooldown), and the authorized
+  owner reviewed the exact diff. The merge stopped at dependency question 35 with fingerprint
+  `fffb2f002c1626dd7d163e19c445c8f234b11307`; main did not contain `fixture-proof-next` before that answer.
+  Approval released the merge; all three tests passed offline, audits recorded ok, and v0.1.0 shipped G-1/G-2.
+  No further coding-agent run was used to recover build 33. All acceptance projects are paused with no queued
+  or active runs; original demo/self-host pause state and implementation history are preserved.
+
+H-6, H-8, H-9 and H-12 acceptance records are now marked built. H-4/H-5/H-7/H-10/H-13 retain the specific open
+checks listed above; no overnight, hardware or Developer ID/notarisation result is implied by this checkpoint.

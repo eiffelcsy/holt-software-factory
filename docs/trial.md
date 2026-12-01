@@ -42,7 +42,7 @@ pausing. The normal service is separate: `holt foreman install` / `holt foreman 
 
 Actual Codex planning/build/research/prioritise/review, GitHub PR/release host integration, and Antigravity (`agy`) cross-vendor guarded review passed in local/private acceptance. Claude and Gemini are not required for the trial when using Codex + Antigravity; `holt-agent-claude` remains unverified against a live CLI. Recorded CLI usage excludes your other sessions and arrives only when the CLI reports it; wall-clock and per-run token limits also bound work.
 
-Pacing/reserves, sittings, typed stage orchestration, Python/Go/PlatformIO/npm/Cargo manifest gates, failed-step splitting, owner-branch submission, measured health/complexity checks, local PR-queue integration, device locks, and process-identity recovery all have implementations and automated tests. Complete native visual/interactive flow acceptance, H-4 mid-step agent switching, live `direction` drafting, unattended overnight soak, physical device acceptance, Developer ID signing/notarisation, and signed updates remain open in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
+Pacing/reserves, sittings, typed stage orchestration, Python/Go/PlatformIO/npm/Cargo manifest gates, failed-step splitting, owner-branch submission, measured health/complexity checks, local PR-queue integration, device locks, and process-identity recovery all have implementations and automated tests. Native rendering/navigation, live direction drafting, health refactoring and owner/split/release workflows now pass acceptance. H-4 mid-step agent switching, full OS interaction acceptance, unattended overnight soak, physical device acceptance, Developer ID signing/notarisation, and signed updates remain open in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
 
 The project selector also contains **holt**, an isolated self-hosting clone. H-14 was built there by the real
 Codex worker and merged after full foreman verification and an authorized review. Both trial projects are left
@@ -61,3 +61,16 @@ until learned, and traces show only actual provider reports. Setup has account r
 controls; Add project walks through folder, config, direction, standard checks and share without starting work.
 Unsaved direction/document drafts survive navigation. The menu-bar glyph opens a compact quick view; right-click
 retains Show/Pause/Quit. Closing the main window keeps the tray alive. This local build remains ad-hoc signed.
+
+## Workflow and navigation checkpoint — 2026-12-02
+
+Board cards, the selected preview and idea titles open their item. Run references open model/account/status,
+review and retained check/work-log details. Bridge instruments and keyboard-accessible engine stages lead to
+the relevant view. Start now and adjacent controls stay compact. A hard provider cooldown shows its local
+reset time; Start now is disabled only when every configured eligible account is cooling down.
+
+Reviews now inspect the exact verified implementation commit and receive the current and later steps.
+A later documentation step is not required prematurely. Re-review checks an existing branch without a new
+coding run; a clean, head-bound verification receipt keeps a foreman-recorded work log valid.
+Live direction approval and a measured health/refactor loop passed; current evidence and remaining external
+checks are in `.factory/checks/local-acceptance.md`.

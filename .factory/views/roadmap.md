@@ -5,10 +5,6 @@
 | --- | --- | --- | --- | --- | --- |
 | H-4 | Work log, stop check, adapters, a real agent switch | H | S | 3.00 | planned |
 | H-13 | Runners, needs, device locks | H | S–M | 2.00 | planned |
-| H-9 | Health metrics and self-throttling | H | S–M | 2.00 | planned |
-| H-12 | Git host adapter | H | M | 1.50 | planned |
 | H-5 | Foreman core | H | M | 1.50 | planned |
-| H-6 | Irreversible changes, Needs you, merge gates, owner work, audits, releases | H | M | 1.50 | planned |
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
-| H-8 | Direction, research, prioritise | H | M | 1.50 | planned |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
