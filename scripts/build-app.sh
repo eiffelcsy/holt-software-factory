@@ -28,4 +28,6 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 xattr -cr dist/Holt.app
 codesign --force --deep --sign - dist/Holt.app
+xattr -cr dist/Holt.app
+codesign --verify --deep --strict dist/Holt.app
 printf 'Built %s/dist/Holt.app\n' "$(pwd)"

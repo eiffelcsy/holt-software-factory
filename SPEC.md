@@ -538,6 +538,8 @@ cutoffs so a question created after a missed sitting waits for the next one. Not
 
 Trial launcher: describe each launch as making no model calls while preserving existing history and pause state.
 
+Local packaging: remove bundle metadata after ad-hoc signing and verify the complete signature before reporting a successful build.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
