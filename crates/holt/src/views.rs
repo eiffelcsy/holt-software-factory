@@ -55,6 +55,7 @@ pub fn run(repo: &Path, check: bool) -> Result<()> {
                 .next()
                 .and_then(|l| l.strip_prefix("Released in "))
                 .map(|l| l.trim_end_matches('.').to_string())
+                .or_else(|| tagged_release(repo, path).ok().flatten())
                 .unwrap_or_else(|| "Untagged".into());
             releases.entry(release).or_default().push(i);
         }
@@ -80,4 +81,27 @@ fn put(repo: &Path, name: &str, text: &str, check: bool) -> Result<()> {
     } else {
         write_atomic(&path, text)
     }
+}
+
+/// Older releases had no body label. Recover their first shipped tag without rewriting history.
+fn tagged_release(repo: &Path, path: &Path) -> Result<Option<String>> {
+    let relative = path.strip_prefix(repo)?.to_string_lossy();
+    let tags = crate::git::git(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=creatordate",
+            "--format=%(refname:short)",
+            "refs/tags",
+        ],
+    )?;
+    for tag in tags.lines() {
+        if let Ok(text) = crate::git::git(repo, &["show", &format!("{tag}:{relative}")]) {
+            if item::Item::parse(&text).is_ok_and(|i| i.status == Status::Shipped) {
+                let date = crate::git::git(repo, &["log", "-1", "--format=%cs", tag])?;
+                return Ok(Some(format!("{tag} ({})", date.trim())));
+            }
+        }
+    }
+    Ok(None)
 }

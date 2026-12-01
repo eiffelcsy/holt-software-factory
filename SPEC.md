@@ -488,37 +488,38 @@ Its other docs get a header (§4.6): DESIGN and REQUIREMENTS are `reference`; AU
 
 ## 15. Roadmap
 
-How to build each item, in build order: [docs/implementation.md](docs/implementation.md); code layout:
-[docs/architecture.md](docs/architecture.md).
+The canonical milestone plans, implementation detail and acceptance evidence live in
+[.factory/items/](.factory/items/). See the [generated roadmap](.factory/views/roadmap.md),
+[build conventions](docs/building.md) and [code layout](docs/architecture.md).
 
-| ID | Item | Effort | Depends on |
-| --- | --- | --- | --- |
-| H-1 | Verify kit ported from Otty to Rust as `holt check`; Otty calls the binary | S–M | — |
-| H-2 | Record schemas (doc headers too), `holt check`, `holt init`, generated views, Otty importer | M | H-1 |
-| H-3 | `AGENTS.md`, `sync-agents` (with reference-doc links), portable skills, knowledge import | S | H-2 |
-| H-4 | Work log + stop check; a real Claude → Codex switch on one branch | S | H-3 |
-| H-5 | Foreman core and `foreman install`, machine-wide `state.db` and config, pause, one account, build stage overnight, decision trailers, reports, digest | M | H-4 |
-| H-6 | Irreversible-change detection with manifest parsers, Needs you, merge queue, owner work (§7.8), audits, release gate | M | H-5 |
-| H-7 | All accounts, reserve, project shares, routing, cross-vendor review, review pruning | M | H-5 |
-| H-8 | Direction drafting (stage 0), research and prioritise stages against direction.md | M | H-6 |
-| H-9 | Health metrics and self-throttling, bloat checks | S–M | H-7 |
-| H-10 | Tauri app per [docs/design](docs/design/README.md): menu bar and views (Docs and Direction editable), read-only then editing, Setup and Add project; signing and updates | M–L | H-6 |
-| H-11 | Holt builds Holt: its own roadmap moves into `.factory/items/` | S | H-5 |
-| H-12 | Git host adapter: `pr` merging, host CI as a gate, release publishing, issue import (§7.7) | M | H-6 |
-| H-13 | Runner labels, `needs`, device locks (§7.4) | S–M | H-5 |
+H-1–H-3 are built. H-4–H-13 have implemented slices with remaining acceptance held explicitly in their records.
+Real Codex demo planning, builds, checks, local merges and owner release tagging passed on 2026-12-01.
+External account setup, physical devices and signed distribution still need their corresponding environment.
 
-H-2 built (2026-11-30): typed records, preserving field edits, project initialization, views, ready ordering and
-record/path/drift checks. H-1 config-only projects remain supported. Next: H-3.
+H-8 implementation: reuse the bounded agent runner in read-only mode for typed direction, planning, research
+and prioritisation results; validate and apply only stage-permitted record fields in code. Idea approval is
+required before planning. Existing projects without a research schedule stay unchanged.
 
-H-3 built: generated scoped instructions, root reference include, hooks and portable skills, with drift checks.
-Implementation in progress: H-4 work-log enforcement and
-external agent adapters; then H-5/H-6 local foreman and owner gates toward an interactive trial.
+H-7 implementation: anchor account windows persistently, reserve estimated in-flight usage, apply owner-hour
+reserves and weekly window shares, rank projects by normalised spend/share, and enforce monthly USD caps only
+with metered dollar usage. Keep reset wakeups deterministic.
 
-Local trial slice: deliver the H-5/H-6 local build/verify/merge and owner gates with an early H-10 native client
-before advanced scheduling. The preview supports owner-written one-step plans; it does not claim H-4 real
-cross-agent acceptance, H-7/H-8/H-9/H-11/H-12/H-13 completion. Native assets are plain modules embedded by
-Tauri (no frontend bundler is needed yet). Remote pushes, signing and updates remain disabled for the trial.
-When an agent sandbox protects git metadata, the foreman records the verified worker output as its step commit.
+H-13 implementation: select the local runner by stage/check labels and claim device locks atomically with
+run dispatch, releasing them on interruption/failure/completion. Surface unavailable needs as waiting, not green.
+
+H-9 implementation: enforce effort-sized diffs, record usage/failure/churn/duplication metrics after merges
+and nightly, and apply conservative smaller-step/refactor/review actions from measured signals.
+
+H-12 implementation: a host-neutral persisted PR queue and external GitHub CLI adapter; match-head merges,
+required green checks, rebased local main recovery, and explicit release publishing. Default mode remains local.
+
+H-7 review implementation: run bounded read-only diff/outcome reviews after deterministic checks; require a
+different adapter and a security pass for guarded work, fall back to an owner gate when no such vendor exists,
+and prune only measured zero-yield normal reviews. Preserve retry diagnostics independently of display status.
+
+H-11 implementation: migrate every milestone and its acceptance notes into typed `.factory/items/` records,
+retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
+self-hosting clone before applying its verified patch to this development branch.
 
 ## 16. Open questions
 

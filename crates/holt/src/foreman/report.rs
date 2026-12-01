@@ -58,5 +58,5 @@ pub fn digest(core: &super::Foreman) -> Result<String> {
     let tokens: f64 = store
         .db
         .query_row("SELECT coalesce(sum(units),0) FROM usage", [], |r| r.get(0))?;
-    Ok(format!("# Holt digest\n\nMerged steps: {}\nNeeds you: {needs}\nRecorded usage: {tokens:.0} units\n",runs.iter().filter(|r|r.status=="merged").count()))
+    Ok(format!("# Holt digest\n\nMerged steps: {}\nNeeds you: {needs}\nRecorded usage: {tokens:.0} units\n",runs.iter().filter(|r|r.status=="merged" && r.stage=="build").count()))
 }

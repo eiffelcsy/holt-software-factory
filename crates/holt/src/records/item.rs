@@ -147,6 +147,24 @@ impl Item {
         }
         Ok(())
     }
+    /// Keep steps as flow maps so individual field edits preserve owner comments and order.
+    pub fn render(&self, body: &str) -> Result<String> {
+        let mut value = serde_yaml_ng::to_value(self)?;
+        value
+            .as_mapping_mut()
+            .context("item header")?
+            .remove(serde_yaml_ng::Value::String("steps".into()));
+        let mut yaml = serde_yaml_ng::to_string(&value)?;
+        if self.steps.is_empty() {
+            yaml.push_str("steps: []\n");
+        } else {
+            yaml.push_str("steps:\n");
+            for step in &self.steps {
+                yaml.push_str(&format!("  - {}\n", serde_json::to_string(step)?));
+            }
+        }
+        Ok(format!("---\n{yaml}---\n{body}\n"))
+    }
     pub fn value_per_effort(&self) -> f64 {
         (match self.impact {
             Impact::H => 3.,
@@ -165,7 +183,7 @@ pub fn load(repo: &Path) -> Result<Vec<(PathBuf, Item)>> {
         })
         .collect()
 }
-pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<()> {
+pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<String> {
     ensure!(
         crate::git::git(repo, &["branch", "--show-current"])?.trim() == "main",
         "ids are allocated on main"
@@ -216,7 +234,7 @@ pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<()>
     )?;
     crate::views::run(repo, false)?;
     println!("{}", i.id);
-    Ok(())
+    Ok(i.id)
 }
 pub fn move_item(repo: &Path, id: &str, status: Status, reason: Option<String>) -> Result<()> {
     let (path, mut i) = load(repo)?

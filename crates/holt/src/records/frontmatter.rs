@@ -111,7 +111,9 @@ pub fn set_step_field(text: &str, n: u32, key: &str, value: &str) -> Result<Stri
         for (i, &a) in cuts.iter().enumerate() {
             let b = cuts.get(i + 1).map_or(inner.len(), |x| x - 1);
             let part = &inner[a..b];
-            if part.trim_start().starts_with(&format!("{key}:")) {
+            if part.trim_start().starts_with(&format!("{key}:"))
+                || part.trim_start().starts_with(&format!("\"{key}\":"))
+            {
                 let left = a + part.find(':').unwrap() + 1;
                 let right = a + part.trim_end().len();
                 replacement = Some(format!("{} {value}{}", &inner[..left], &inner[right..]));

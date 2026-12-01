@@ -1,12 +1,22 @@
 //! The daemon: one timer, picks work, starts runs, merges, reports (SPEC §7). H-5 onward.
 
+pub mod agent;
+pub mod health;
+pub mod host;
 pub mod merge;
+pub mod owner;
 pub mod pace;
 pub mod prompt;
+pub mod recovery;
+pub mod release;
 pub mod report;
+pub mod resource;
+pub mod review;
 pub mod run;
 pub mod schedule;
 pub mod service;
+pub mod sitting;
+pub mod stage;
 
 use crate::state::Store;
 use anyhow::{Context, Result};
@@ -32,24 +42,7 @@ impl Foreman {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
         let mut store = Store::open(home)?;
-        for r in store.runs(true)? {
-            if matches!(
-                r.status.as_str(),
-                "starting" | "running" | "checking" | "merging"
-            ) {
-                store.change(
-                    r.id,
-                    "interrupted",
-                    "foreman restarted; resume from work log",
-                )?;
-            }
-        }
-        for r in store.runs(true)? {
-            if r.status == "interrupted" {
-                store.change(r.id, "queued", "recovered")?;
-            }
-        }
-        store.db.execute("DELETE FROM lock", [])?;
+        recovery::recover(&mut store)?;
         Ok(Arc::new(Self {
             home: home.into(),
             store: Mutex::new(store),

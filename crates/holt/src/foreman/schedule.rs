@@ -9,9 +9,38 @@ use rusqlite::{params, OptionalExtension};
 use std::{sync::Arc, time::Duration};
 pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
     let machine = MachineConfig::load(&core.home)?;
-    let mut wait = Duration::from_secs(86400);
+    super::review::reconcile(core)?;
+    let passed: Vec<_> = core
+        .store()?
+        .runs(true)?
+        .into_iter()
+        .filter(|r| r.stage == "build" && r.status == "passed")
+        .collect();
+    for run in passed {
+        if let Err(e) = super::merge::merge(core, run.id) {
+            super::run::fail(core, run.id, &e.to_string(), machine.limits.verify_tries)?;
+        }
+    }
+
+    let mut wait = super::host::tick(core)?.min(
+        super::sitting::tick(core, &machine)?
+            .min(super::stage::tick(core, &machine)?)
+            .min(super::health::nightly(core, &machine)?),
+    );
     let projects = core.store()?.projects()?;
-    for project in projects.as_array().into_iter().flatten() {
+    let mut ordered = projects
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            Ok((
+                p.clone(),
+                project_ratio(&*core.store()?, &machine, p["name"].as_str().unwrap_or(""))?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ordered.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for (project, _) in &ordered {
         let Some(name) = project["name"].as_str() else {
             continue;
         };
@@ -46,6 +75,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             continue;
         }
         let config = ProjectConfig::load(&path)?;
+        wait = wait.min(super::stage::automatic(core, name, &path, &config)?);
         let steps = crate::records::ready::list(&path)?;
         for step in steps {
             let store = core.store()?;
@@ -58,7 +88,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             .store()?
             .runs(true)?
             .into_iter()
-            .filter(|r| r.project == name && r.status == "queued")
+            .filter(|r| r.project == name && r.status == "queued" && r.stage == "build")
             .collect();
         for run in queued.into_iter().rev() {
             let active = core
@@ -82,7 +112,12 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             let Some(step) = item.steps.iter().find(|s| s.n == run.step) else {
                 continue;
             };
-            if step.owner {
+            if step.owner
+                || !matches!(
+                    item.status,
+                    crate::records::item::Status::Planned | crate::records::item::Status::Building
+                )
+            {
                 continue;
             }
             if step.irreversible.is_some() {
@@ -98,69 +133,33 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                     continue;
                 }
             }
-            let effort = serde_yaml_ng::to_string(&step.effort)?.trim().to_string();
-            let route = config
-                .route
-                .get("build")
-                .cloned()
-                .unwrap_or_else(|| machine.agents.keys().cloned().collect());
-            let mut selected = None;
-            for worker in route {
-                let (agent, model) = worker
-                    .split_once(':')
-                    .map_or((worker.as_str(), None), |(a, m)| (a, Some(m.to_string())));
-                let Some(a) = machine.agents.get(agent) else {
-                    continue;
-                };
-                for account_name in &a.accounts {
-                    let Some(account) = machine.accounts.get(account_name) else {
-                        continue;
-                    };
-                    let store = core.store()?;
-                    let estimate = pace::estimate(&store, &effort)?;
-                    if pace::can_start(
-                        &store,
-                        account_name,
-                        account,
-                        estimate,
-                        jiff::Timestamp::now(),
-                    )? {
-                        selected = Some((
-                            agent.to_string(),
-                            a.adapter.clone(),
-                            account_name.clone(),
-                            model.clone(),
-                        ));
-                        break;
-                    }
-                    let reset: Option<String> = store
-                        .db
-                        .query_row(
-                            "SELECT empty_until FROM account_state WHERE account=?1",
-                            [account_name],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .flatten();
-                    let due = reset
-                        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                        .map(|t| t.as_second() - jiff::Timestamp::now().as_second())
-                        .unwrap_or(300)
-                        .max(1);
-                    wait = wait.min(Duration::from_secs(due as u64));
-                }
-                if selected.is_some() {
-                    break;
-                }
-            }
-            let Some((agent, adapter, account, model)) = selected else {
+            let Some(resources) =
+                super::resource::locks(&machine, &config, &["build", "quick", "standard"])
+            else {
                 continue;
             };
+            if !super::resource::available(&*core.store()?, &resources, run.id)? {
+                continue;
+            }
+            let effort = serde_yaml_ng::to_string(&step.effort)?.trim().to_string();
+            let (selected, due) = select(core, &machine, &config, "build", &effort, None)?;
+            wait = wait.min(due);
+            let Some(selected) = selected else {
+                continue;
+            };
+            let Selection {
+                agent,
+                adapter,
+                account,
+                model,
+                estimate,
+            } = selected;
             core.store()?.db.execute(
-                "UPDATE run SET agent=?2,account=?3,model=?4 WHERE id=?1",
-                params![run.id, agent, account, model],
+                "UPDATE run SET agent=?2,account=?3,model=?4,estimated_units=?5 WHERE id=?1",
+                params![run.id, agent, account, model, estimate],
             )?;
-            core.change(run.id, "starting", "dispatching worker")?;
+            core.store()?.start(run.id, &resources)?;
+            core.notify();
             let core = core.clone();
             let name = name.to_string();
             let machine = machine.clone();
@@ -184,7 +183,101 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 }
                 core.notify();
             });
+            break;
         }
     }
     Ok(wait)
+}
+
+pub struct Selection {
+    pub agent: String,
+    pub adapter: String,
+    pub account: String,
+    pub model: Option<String>,
+    pub estimate: f64,
+}
+pub fn select(
+    core: &Foreman,
+    machine: &MachineConfig,
+    config: &ProjectConfig,
+    stage: &str,
+    effort: &str,
+    excluded: Option<&str>,
+) -> Result<(Option<Selection>, Duration)> {
+    let route = match config.route.get(stage) {
+        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
+        _ => machine.agents.keys().cloned().collect(),
+    };
+    let now = jiff::Timestamp::now();
+    let mut candidates = Vec::new();
+    let mut wait = Duration::from_secs(86400);
+    for (order, worker) in route.iter().enumerate() {
+        let (name, model) = worker
+            .split_once(':')
+            .map_or((worker.as_str(), None), |(a, m)| (a, Some(m.to_string())));
+        let Some(agent) = machine.agents.get(name) else {
+            continue;
+        };
+        if excluded == Some(agent.adapter.as_str()) {
+            continue;
+        }
+        for account_name in &agent.accounts {
+            let Some(account) = machine.accounts.get(account_name) else {
+                continue;
+            };
+            if account.monthly_cap_usd.is_some() {
+                let status: serde_json::Value =
+                    crate::adapter::call(&agent.adapter, "status", &serde_json::json!({}))?;
+                if !status["units"]
+                    .as_array()
+                    .is_some_and(|units| units.iter().any(|u| u == "usd"))
+                {
+                    continue;
+                }
+            }
+            let store = core.store()?;
+            pace::initialise(&store, account_name, account, now)?;
+            let estimate = pace::estimate_for(&store, account_name, account, effort)?;
+            let due = pace::next_due(&store, account_name, account, now)?;
+            let urgency = if due <= 2700 { due } else { u64::MAX };
+            if pace::can_start(&store, account_name, account, estimate, now)? {
+                candidates.push((
+                    (account.monthly_cap_usd.is_some(), urgency, order),
+                    Selection {
+                        agent: name.into(),
+                        adapter: agent.adapter.clone(),
+                        account: account_name.clone(),
+                        model: model.clone(),
+                        estimate,
+                    },
+                ));
+            } else {
+                wait = wait.min(Duration::from_secs(due));
+            }
+        }
+    }
+    candidates.sort_by_key(|(key, _)| *key);
+    Ok((candidates.into_iter().next().map(|(_, s)| s), wait))
+}
+fn project_ratio(store: &crate::state::Store, machine: &MachineConfig, name: &str) -> Result<f64> {
+    let share = machine.projects.get(name).map_or(1., |p| p.share);
+    let now = jiff::Timestamp::now();
+    let since = now
+        .checked_sub(jiff::SignedDuration::from_hours(168))?
+        .to_string();
+    let mut ratio = 0.;
+    for (account, a) in &machine.accounts {
+        let denominator = a.monthly_cap_usd.unwrap_or_else(|| {
+            a.windows
+                .iter()
+                .filter_map(|w| pace::seconds(w).ok().map(|s| (s, w)))
+                .max_by_key(|(s, _)| *s)
+                .and_then(|(_, w)| a.guess.get(w).copied())
+                .unwrap_or(20_000_000.)
+        });
+        let actual:f64=store.db.query_row("SELECT coalesce(sum(u.units),0) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1 AND u.account=?2 AND julianday(u.at)>=julianday(?3)",params![name,account,since],|r|r.get(0))?;
+        let reserved:f64=store.db.query_row("SELECT coalesce(sum(max(0,estimated_units-coalesce((SELECT sum(units) FROM usage WHERE usage.run=run.id),0))),0) FROM run WHERE project=?1 AND account=?2 AND status IN ('starting','running','checking','passed','merging')",params![name,account],|r|r.get(0))?;
+        ratio += (actual + reserved) / denominator;
+    }
+    Ok(ratio / share)
 }

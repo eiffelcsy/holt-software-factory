@@ -19,6 +19,7 @@ pub fn run(
 ) -> Result<u8> {
     if !routes_only {
         super::stale::run(repo, config)?;
+        crate::foreman::resource::check(repo, config, level.unwrap_or(config.default_level()))?;
         if let Err(e) = crate::records::worklog::check(repo) {
             eprintln!("{e:#}");
             return Ok(2);

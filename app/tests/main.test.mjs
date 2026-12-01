@@ -23,3 +23,8 @@ test('Board and Item render real records while escaping outside HTML',async()=>{
  const {node,hooks}=await app();await hooks.act('go-board',{});assert.match(node('#content').innerHTML,/D-1/);assert.match(node('#content').innerHTML,/&lt;img src=x&gt;/);assert.doesNotMatch(node('#content').innerHTML,/<img src=x>/);
  await hooks.openItem('D-1');assert.match(node('#content').innerHTML,/Done when/);assert.match(node('#content').innerHTML,/Tests pass/);assert.match(node('#content').innerHTML,/Build and verify/);
 });
+
+test('Health follows the native history contract and keeps the latest metric',async()=>{
+ const {node,hooks,responses}=await app();responses.health={history:[{name:'net_lines',value:42,at:'2026-12-01T00:00:00Z'},{name:'net_lines',value:12,at:'2026-11-30T00:00:00Z'}]};
+ await hooks.act('view',{dataset:{view:'health'}});assert.match(node('#content').innerHTML,/net lines/);assert.match(node('#content').innerHTML,/>42</);assert.doesNotMatch(node('#content').innerHTML,/>12</);
+});

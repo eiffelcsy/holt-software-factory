@@ -17,7 +17,16 @@ pub struct ProjectConfig {
     /// Item id prefix (H-2); default: the repo name's first letter.
     pub id_prefix: Option<String>,
     #[serde(default)]
-    pub route: BTreeMap<String, Vec<String>>,
+    pub route: BTreeMap<String, AgentRoute>,
+    pub research: Option<Research>,
+    #[serde(default)]
+    pub needs: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub git: GitConfig,
+    #[serde(default)]
+    pub review: Review,
+    #[serde(default)]
+    pub budget: Budget,
     #[serde(default)]
     pub irreversible: Irreversible,
     /// Check levels by name, plus `default: <level>`.
@@ -124,6 +133,35 @@ impl ProjectConfig {
 
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = serde_yaml_ng::from_str(text)?;
+        anyhow::ensure!(
+            (0.0..=1.).contains(&config.budget.overhead),
+            "budget.overhead must be between 0 and 1"
+        );
+        anyhow::ensure!(
+            matches!(config.git.merge.as_str(), "local" | "pr"),
+            "git.merge must be local or pr"
+        );
+        anyhow::ensure!(
+            config.git.merge != "pr" || config.git.adapter.is_some(),
+            "PR merge mode requires a host adapter"
+        );
+        if let Some(r) = &config.research {
+            anyhow::ensure!(
+                r.every_seconds > 0
+                    && r.every_seconds <= i64::MAX as u64
+                    && (1..=10).contains(&r.idea_floor),
+                "invalid research schedule"
+            );
+        }
+
+        for (stage, route) in &config.route {
+            if let AgentRoute::ReviewPolicy { vendor } = route {
+                anyhow::ensure!(
+                    stage == "review" && vendor == "different_from_builder",
+                    "only review supports vendor: different_from_builder"
+                );
+            }
+        }
         for (name, level) in &config.checks {
             if (name == "default") != matches!(level, Level::Default(_)) {
                 bail!("checks.{name}: a level is a list of {{name, run}} or {{extends}}; only `default` is a name");
@@ -212,6 +250,10 @@ pub struct MachineConfig {
     pub accounts: BTreeMap<String, Account>,
     pub projects: BTreeMap<String, Project>,
     pub limits: Limits,
+    pub owner: Owner,
+    pub notifier: Option<String>,
+    pub runners: BTreeMap<String, Runner>,
+    pub devices: BTreeMap<String, Device>,
 }
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,7 +345,22 @@ impl MachineConfig {
                 );
             }
         }
+        for sitting in &c.owner.sittings {
+            crate::foreman::pace::minutes(sitting)?;
+        }
+        if c.owner.tz != "local" {
+            jiff::tz::TimeZone::get(&c.owner.tz)?;
+        }
         for a in c.accounts.values() {
+            crate::foreman::pace::validate_hours(a)?;
+            anyhow::ensure!(
+                a.monthly_cap_usd.map_or(true, |v| v.is_finite() && v > 0.),
+                "monthly cap must be positive"
+            );
+            anyhow::ensure!(
+                !a.windows.is_empty() || a.monthly_cap_usd.is_some(),
+                "an account needs windows or a monthly cap"
+            );
             for w in &a.windows {
                 crate::foreman::pace::seconds(w)?;
             }
@@ -314,6 +371,12 @@ impl MachineConfig {
             anyhow::ensure!(
                 (0.0..=1.0).contains(&a.reserve),
                 "reserve must be between 0 and 1"
+            );
+        }
+        for device in c.devices.values() {
+            anyhow::ensure!(
+                device.runner == "local" || c.runners.contains_key(&device.runner),
+                "unknown device runner"
             );
         }
         for p in c.projects.values() {
@@ -328,4 +391,86 @@ impl MachineConfig {
         self.validate()?;
         crate::records::write_atomic(&home.join("config.yaml"), &serde_yaml_ng::to_string(self)?)
     }
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Research {
+    pub every_seconds: u64,
+    #[serde(default = "three")]
+    pub idea_floor: usize,
+}
+fn three() -> usize {
+    3
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Budget {
+    pub overhead: f64,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self { overhead: 0.15 }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Owner {
+    pub sittings: Vec<String>,
+    pub tz: String,
+}
+impl Default for Owner {
+    fn default() -> Self {
+        Self {
+            sittings: vec![],
+            tz: "local".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runner {
+    pub labels: Vec<String>,
+}
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    pub runner: String,
+    pub port: String,
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitConfig {
+    pub merge: String,
+    pub adapter: Option<String>,
+}
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            merge: "local".into(),
+            adapter: None,
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Review {
+    pub prune_after: usize,
+}
+impl Default for Review {
+    fn default() -> Self {
+        Self { prune_after: 10 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum AgentRoute {
+    Agents(Vec<String>),
+    ReviewPolicy { vendor: String },
 }

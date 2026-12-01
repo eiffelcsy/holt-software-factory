@@ -1,5 +1,5 @@
 //! Holt's library: everything the `holt` binary does, so the app (H-10) and tests reuse it.
-//! Module map and boundaries: docs/architecture.md. What to build in each: docs/implementation.md.
+//! Module map and boundaries: docs/architecture.md. What to build in each: .factory/items/.
 
 pub mod adapter;
 pub mod api;

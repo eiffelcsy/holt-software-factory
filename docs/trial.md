@@ -17,10 +17,20 @@ registers a small website in `trial/demo`, and leaves it paused. Nothing is push
 5. Once merged, inspect `trial/demo/index.html` and its Git history. The item becomes built.
 6. Approve its release in Bridge to create an explicit local version tag, or leave it waiting.
 
-New idea accepts a title and context. Select the idea on Board, then Plan a contained task to supply an outcome.
-The preview creates an owner-written S step. Automatic model planning and research are not implemented yet.
+New idea accepts a title and context. Select it on Board, then **Approve and plan** to request a read-only model
+plan; the foreman validates and applies its typed output before scheduling the build. Plan manually remains
+available. Direction can be drafted from a brief and still requires approval. Board also offers research and
+prioritisation; only approved ideas become work. Health displays measured history.
+
 Direction and Docs save through the daemon and make Git commits. Editing direction pauses the project until its
 new draft is approved. Failed runs offer Retry; inspect their worktrees and `.git`-directory check/error logs.
+
+## Verified on this computer
+
+On 2026-12-01, the actual signed-in Codex CLI completed D-1 (About section), D-2 planning, and D-2 building
+(semantic local-only footer). All three demo tests passed; both branches merged locally. D-1 was released as
+v0.1.0. Captured plan/build events are regression fixtures in `crates/adapters/tests/fixtures/`.
+The launcher reconnects to this existing demo; the initial D-1 instructions apply to a fresh trial.
 
 ## Stop and reopen
 
@@ -31,12 +41,12 @@ pausing. The normal service is separate: `holt foreman install` / `holt foreman 
 
 ## Current limits
 
-This preview has a tested local worker/check/merge path. The acceptance suite uses deterministic fake workers;
-a real Claude → Codex switch and overnight real-agent acceptance have not been performed. Codex is detected and
-signed in here; Claude/Gemini require their own installation and sign-in. Parser support uses documented events;
-usage caps can react only when the CLI reports usage. A wall-clock timeout also stops stalled runs.
+Actual Codex planning/build acceptance passed. Claude/Gemini need their own installation and sign-in before
+cross-vendor live acceptance can run. Recorded CLI usage excludes your other sessions and arrives only when
+the CLI reports it; wall-clock and per-run token limits also bound work.
 
-Advanced pool pacing/reserves, scheduled batches/digests, automatic planning/research, health actions, host PRs,
-device locks, complete restart/orphan recovery, tray UI, and signed updates remain open. Unknown manifest formats
-ask conservatively. Guarded paths ask for an owner review. This is a supervised local trial, not an unattended
-production factory. Adding another project runs its own configured check commands; review detected commands first.
+Pacing/reserves, sittings, typed stage orchestration, measured health, local PR-queue integration, device locks
+and process-identity recovery now have implementations and targeted checks. Remote release/issue workflows,
+physical device acceptance, complete native flow/visual acceptance, tray UI and signed updates remain pending
+in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review
+if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.

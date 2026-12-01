@@ -9,10 +9,8 @@ use holt::config::ProjectConfig;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// CLI commands (SPEC §12) not built yet, and the roadmap item that builds each (docs/implementation.md).
+/// CLI commands (SPEC §12) not built yet, and the roadmap item that builds each (.factory/items/).
 const LATER: &[(&str, &str)] = &[
-    ("take", "H-6"),
-    ("give", "H-6"),
     ("merge", "H-6"),
     ("audit", "H-6"),
     ("direction", "H-8"),
@@ -22,6 +20,8 @@ const LATER: &[(&str, &str)] = &[
 #[derive(Parser)]
 #[command(name = "holt", about = "A lean, agent-agnostic software factory")]
 enum Cli {
+    #[command(name = "__worker", hide = true)]
+    Worker,
     /// Manage the local foreman service.
     #[command(subcommand)]
     Foreman(ForemanCmd),
@@ -34,6 +34,18 @@ enum Cli {
     /// Start or resume approved work.
     #[command(alias = "start")]
     Resume { project: Option<String> },
+    /// Reserve an item or step for owner work.
+    Take {
+        id: String,
+        #[arg(long)]
+        step: Option<u32>,
+    },
+    /// Return an item or step to workers.
+    Give {
+        id: String,
+        #[arg(long)]
+        step: Option<u32>,
+    },
     /// Read decision trailers.
     Decisions,
     /// Report a local project item.
@@ -156,7 +168,7 @@ enum ImportCmd {
 fn main() -> ExitCode {
     let first = std::env::args().nth(1).unwrap_or_default();
     if let Some((name, item)) = LATER.iter().find(|(n, _)| *n == first) {
-        eprintln!("holt {name}: not built yet ({item} in docs/implementation.md)");
+        eprintln!("holt {name}: not built yet ({item} in .factory/items/)");
         return ExitCode::from(2);
     }
     match run(Cli::parse()) {
@@ -174,6 +186,10 @@ fn repo_here() -> anyhow::Result<PathBuf> {
 
 fn run(cli: Cli) -> anyhow::Result<u8> {
     match cli {
+        Cli::Worker => {
+            holt::foreman::agent::worker()?;
+            Ok(0)
+        }
         Cli::Foreman(cmd) => {
             match cmd {
                 ForemanCmd::Run => holt::foreman::run(&holt::config::home()?)?,
@@ -207,6 +223,14 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
                 "{}",
                 holt::api::call("resume", serde_json::json!({"project":project}))?
             );
+            Ok(0)
+        }
+        Cli::Take { id, step } => {
+            owner_action("take", id, step)?;
+            Ok(0)
+        }
+        Cli::Give { id, step } => {
+            owner_action("give", id, step)?;
             Ok(0)
         }
         Cli::Decisions => {
@@ -320,6 +344,16 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             holt::records::knowledge::import_memory(&dir, &repo)
         }
     }
+}
+
+fn owner_action(method: &str, id: String, step: Option<u32>) -> anyhow::Result<()> {
+    let project = holt::api::managed_project(&repo_here()?)?
+        .ok_or_else(|| anyhow::anyhow!("register the project with the foreman first"))?;
+    holt::api::call(
+        method,
+        serde_json::json!({"project":project,"id":id,"step":step}),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

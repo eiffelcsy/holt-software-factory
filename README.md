@@ -4,7 +4,7 @@ A lean, agent-agnostic software factory: it researches, plans, schedules, builds
 coding agent, spends your usage limits well, and reports decisions to you instead of code.
 
 A native macOS preview is ready for a local trial. It has live Bridge, Board, Item, Runs, Usage, Direction,
-Docs and Setup screens backed by the foreman's owner-only Unix socket.
+Health, Docs and Setup screens backed by the foreman's owner-only Unix socket.
 
 ```sh
 scripts/build-app.sh
@@ -15,10 +15,15 @@ The launcher opens `dist/Holt.app` with an isolated, paused demo repo in `trial/
 It makes no model calls. In Bridge, review and approve the direction, then Start project to run the prepared
 one-step task with your signed-in Codex CLI. See [the trial guide](docs/trial.md).
 
-Implemented: H-1/H-2 checks and records, H-3 generated agent instructions and skills, work-log enforcement,
-external adapter protocol, and a local foreman build/verify/merge workflow with owner approvals and release tags.
-H-4/H-5/H-6/H-10 have a usable preview slice, not full milestone acceptance. Cross-agent acceptance, automatic
-research/planning, advanced pacing, health actions, host PRs, device runners and signed distribution remain open.
+Real Codex acceptance passed: one prepared build, then an approved idea → model plan → build → tests → local
+merge. The demo now has About and local-only footer sections, with three passing Node tests. Its changes remain
+in the isolated demo repository.
+
+The next implementation slices include typed direction/research/prioritisation, account pacing and reservations,
+risk-based reviews, measured health, scheduled owner sittings, local device claims and a persisted host PR queue.
+The latter passes tests against a temporary bare Git remote; no GitHub PR was created. Full acceptance is tracked
+honestly in [.factory/items/](.factory/items/); signed updates, live cross-vendor runs and physical hardware trials
+are still pending.
 
 Core build and validation:
 
@@ -39,4 +44,4 @@ registered projects route new/move through the foreman. Plans are git records in
 refresh with `holt views`. Machine state defaults to `~/.holt`, overridable with `HOLT_HOME` for an isolated trial.
 
 Read [SPEC.md](SPEC.md), [docs/architecture.md](docs/architecture.md) and
-[docs/implementation.md](docs/implementation.md) for the remaining milestones.
+[.factory/items/](.factory/items/) for the remaining milestones.

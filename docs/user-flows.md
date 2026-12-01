@@ -1,3 +1,7 @@
+---
+kind: reference
+paths: [app/**, crates/holt/src/api/**]
+---
 # Holt — user flows
 
 How the owner uses Holt day to day, through the app (§13), the CLI and notifications. The spec is the source of

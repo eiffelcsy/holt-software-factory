@@ -174,19 +174,6 @@ fn project(core: &Foreman, p: &Value) -> Result<(String, PathBuf)> {
     let path = core.store()?.project_path(&name)?;
     Ok((name, path))
 }
-fn clean_main(repo: &Path) -> Result<()> {
-    ensure!(
-        git::git(repo, &["branch", "--show-current"])?.trim() == "main",
-        "project must be on main"
-    );
-    ensure!(
-        git::git(repo, &["status", "--porcelain"])?
-            .trim()
-            .is_empty(),
-        "commit or stash owner changes first"
-    );
-    Ok(())
-}
 pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
     match method {
         "status" => {
@@ -208,6 +195,22 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             MachineConfig::load(&core.home)?;
             core.notify();
             Ok(json!(true))
+        }
+        "serial_ports" => {
+            let mut ports = Vec::new();
+            for entry in std::fs::read_dir("/dev")? {
+                let p = entry?.path();
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with("tty.usb")
+                    || name.starts_with("cu.usb")
+                    || name.starts_with("ttyACM")
+                    || name.starts_with("ttyUSB")
+                {
+                    ports.push(p);
+                }
+            }
+            ports.sort();
+            Ok(json!(ports))
         }
         "agents_status" => {
             let config = MachineConfig::load(&core.home)?;
@@ -240,7 +243,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             );
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            clean_main(&path)?;
+            foreman::owner::clean_main(&path)?;
             records::init::run(&path)?;
             foreman::run::commit(
                 &path,
@@ -275,6 +278,28 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .event(Some(&name), "project", "project registered, paused")?;
             core.notify();
             Ok(json!({"name":name,"path":path,"paused":true}))
+        }
+        "refresh_project" => {
+            let (name, path) = project(core, p)?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            crate::views::run(&path, false)?;
+            crate::sync_agents::run(&path, false)?;
+            foreman::run::commit(
+                &path,
+                "Refresh generated project files",
+                &[
+                    ".factory",
+                    ".agents",
+                    ".claude",
+                    "AGENTS.md",
+                    "CLAUDE.md",
+                    "GEMINI.md",
+                ],
+            )?;
+            core.notify();
+            Ok(json!(true))
         }
         "items" => {
             let (_, path) = project(core, p)?;
@@ -320,7 +345,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let (name, path) = project(core, p)?;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            clean_main(&path)?;
+            foreman::owner::clean_main(&path)?;
             match method {
                 "new_item" => {
                     let kind: Kind =
@@ -488,20 +513,65 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .db
                 .execute("UPDATE project SET paused=1 WHERE name=?1", [&run.project])?;
             if let Some(pid) = run.pid {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGTERM);
-                }
+                let token: Option<String> = core.store()?.db.query_row(
+                    "SELECT process_token FROM run WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    foreman::recovery::stop(pid, token.as_deref()),
+                    "could not verify that worker process stopped"
+                );
             }
             core.change(id, "interrupted", "owner stopped run and paused project")?;
             Ok(json!(true))
         }
         "needs_you" => {
             let store = core.store()?;
-            let mut q=store.db.prepare("SELECT id,project,kind,item,step,payload,created FROM needs_you WHERE answered_at IS NULL ORDER BY id")?;
+            let mut q=store.db.prepare("SELECT id,project,kind,item,step,payload,created FROM needs_you WHERE answered_at IS NULL AND shown_at IS NOT NULL ORDER BY id")?;
             let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"project":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"item":r.get::<_,Option<String>>(3)?,"step":r.get::<_,Option<u32>>(4)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(5)?).unwrap_or(Value::Null),"created":r.get::<_,String>(6)?})))?;
             Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
         }
+        "draft_direction" | "research" | "prioritise" | "approve_idea" => {
+            let (name, path) = project(core, p)?;
+            let (item, stage) = match method {
+                "draft_direction" => ("@direction", "direction"),
+                "approve_idea" => (required(p, "id")?, "plan"),
+                "research" => ("@research", "research"),
+                _ => ("@prioritise", "prioritise"),
+            };
+            if stage == "plan" {
+                let records = records::item::load(&path)?;
+                let i = &records
+                    .iter()
+                    .find(|(_, i)| i.id == item)
+                    .context("unknown idea")?
+                    .1;
+                ensure!(
+                    matches!(i.status, Status::Idea | Status::Considering),
+                    "only an idea can be approved for planning"
+                );
+            }
+            let id = foreman::stage::enqueue(core, &name, item, stage, p)?;
+            core.store()?.event(Some(&name), "stage_requested", stage)?;
+            Ok(json!({"run":id}))
+        }
+        "take" | "give" => {
+            let (name, _) = project(core, p)?;
+            foreman::owner::take(
+                core,
+                &name,
+                required(p, "id")?,
+                p["step"].as_u64().map(|n| n as u32),
+                method == "take",
+            )?;
+            Ok(json!(true))
+        }
         "answer" => answer(core, p),
+        "health" => {
+            let (name, _) = project(core, p)?;
+            foreman::health::view(core, &name)
+        }
         "usage" => {
             let store = core.store()?;
             let mut q = store.db.prepare(
@@ -516,7 +586,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
 fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
     let id = p["id"].as_i64().context("answer id")?;
     let answer = required(p, "answer")?;
-    let (name,kind,item,step,payload):(String,String,Option<String>,Option<u32>,String)=core.store()?.db.query_row("SELECT project,kind,item,step,payload FROM needs_you WHERE id=?1 AND answered_at IS NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let (name,kind,item,step,payload):(String,String,Option<String>,Option<u32>,String)=core.store()?.db.query_row("SELECT project,kind,item,step,payload FROM needs_you WHERE id=?1 AND answered_at IS NULL AND shown_at IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
     let payload: Value = serde_json::from_str(&payload)?;
     let path = core.store()?.project_path(&name)?;
     match kind.as_str() {
@@ -526,10 +596,25 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 "edit direction and approve, or leave it pending"
             );
             let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
-            ensure!(
-                text == payload["draft"].as_str().unwrap_or(""),
-                "direction changed; review current draft"
-            );
+            if payload["generated"] == true {
+                ensure!(
+                    payload["base"].as_str() == Some(text.as_str()),
+                    "direction changed while drafting"
+                );
+                let draft = payload["draft"].as_str().context("draft missing")?;
+                let lock = core.repo_lock(&name)?;
+                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                foreman::owner::clean_main(&path)?;
+                records::direction::Direction::parse(draft)?;
+                records::write_atomic(&path.join(".factory/direction.md"), draft)?;
+                foreman::run::commit(&path, "Owner approves drafted direction", &[".factory"])?;
+            } else {
+                ensure!(
+                    text == payload["draft"].as_str().unwrap_or(""),
+                    "direction changed; review current draft"
+                );
+            }
+            let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
             core.store()?.db.execute(
                 "UPDATE project SET approved_direction=?2 WHERE name=?1",
                 params![name, text],
@@ -544,6 +629,63 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 "choose retry, park or take"
             );
         }
+        "audit" => {
+            ensure!(
+                matches!(answer, "ok" | "missed"),
+                "audit answer must be ok or missed"
+            );
+            ensure!(
+                answer != "missed" || p["note"].as_str().is_some_and(|s| !s.trim().is_empty()),
+                "a missed audit needs a note"
+            );
+            foreman::health::metric(
+                core,
+                &name,
+                if answer == "missed" {
+                    "audit_missed"
+                } else {
+                    "audit_ok"
+                },
+                1.,
+            )?;
+            core.store()?
+                .event(Some(&name), "audit", p["note"].as_str().unwrap_or("ok"))?;
+        }
+        "ideas" => {
+            ensure!(
+                answer == "approve",
+                "approve selected ideas, or reject individual items with a reason"
+            );
+            let ids = p
+                .get("approved")
+                .unwrap_or(&payload["items"])
+                .as_array()
+                .context("idea ids required")?;
+            let items = records::item::load(&path)?;
+            for id in ids {
+                let id = id.as_str().context("invalid idea id")?;
+                ensure!(
+                    payload["items"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|i| i == id)),
+                    "idea is not in this batch"
+                );
+                ensure!(
+                    items.iter().any(|(_, i)| i.id == id
+                        && matches!(i.status, Status::Idea | Status::Considering)),
+                    "idea is no longer available"
+                );
+            }
+            for id in ids {
+                foreman::stage::enqueue(
+                    core,
+                    &name,
+                    id.as_str().context("idea id")?,
+                    "plan",
+                    &json!({"approval":p}),
+                )?;
+            }
+        }
         "release" => {
             ensure!(
                 matches!(answer, "approve" | "hold"),
@@ -554,28 +696,33 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             }
             let version = p["version"]
                 .as_str()
-                .context("release version required, e.g. v0.1.0")?;
-            ensure!(
-                version.starts_with('v')
-                    && version[1..].split('.').count() == 3
-                    && version[1..].split('.').all(|n| n.parse::<u32>().is_ok()),
-                "version must be vX.Y.Z"
-            );
-            ensure!(
-                git::git(&path, &["tag", "--list", version])?
-                    .trim()
-                    .is_empty(),
-                "tag already exists"
-            );
-            let id = item.as_deref().context("release item")?;
-            let lock = core.repo_lock(&name)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            clean_main(&path)?;
-            records::item::move_item(&path, id, Status::Shipped, None)?;
-            foreman::run::commit(&path, &format!("Release {id}"), &[".factory"])?;
-            git::git(&path, &["tag", version])?;
+                .or_else(|| payload["version"].as_str())
+                .context("release version required")?;
+            foreman::release::approve(core, &name, &payload, item.as_deref(), version)?;
         }
         _ => anyhow::bail!("unsupported answer kind {kind}"),
+    }
+    if kind == "failed" && matches!(answer, "park" | "take") {
+        let id = item.as_deref().context("item required")?;
+        if answer == "take" {
+            foreman::owner::take(core, &name, id, step, true)?;
+        } else {
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            records::item::move_item(
+                &path,
+                id,
+                Status::Parked,
+                Some(
+                    p["note"]
+                        .as_str()
+                        .unwrap_or("parked after verification failure")
+                        .into(),
+                ),
+            )?;
+            foreman::run::commit(&path, &format!("Park {id}"), &[".factory"])?;
+        }
     }
     let saved = if kind == "irreversible" && payload["findings"].is_array() {
         json!({"approved":payload["findings"].as_array().unwrap().iter().filter_map(|f|f["fingerprint"].as_str()).collect::<Vec<_>>()} ).to_string()
@@ -601,11 +748,33 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 core.notify();
             });
         } else if kind == "failed" && answer == "retry" {
-            core.change(run_id, "cancelled", "retry requested")?;
-            core.store()?.enqueue(
-                &name,
-                item.as_deref().context("item")?,
-                step.context("step")?,
+            if let Some(branch) = core
+                .store()?
+                .runs(false)?
+                .iter()
+                .find(|r| r.id == run_id)
+                .and_then(|r| r.branch.clone())
+            {
+                foreman::owner::note(core, &name, &branch, p["note"].as_str().unwrap_or(answer))?;
+            }
+            let process: (Option<u32>, Option<String>) = core.store()?.db.query_row(
+                "SELECT pid,process_token FROM run WHERE id=?1",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if let Some(pid) = process.0 {
+                ensure!(
+                    foreman::recovery::stop(pid, process.1.as_deref()),
+                    "previous worker is still alive and unverified"
+                );
+            }
+            core.store()?
+                .db
+                .execute("UPDATE run SET tries=0 WHERE id=?1", [run_id])?;
+            core.change(
+                run_id,
+                "queued",
+                p["note"].as_str().unwrap_or("owner requested retry"),
             )?;
         }
     }

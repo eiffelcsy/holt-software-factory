@@ -1,3 +1,7 @@
+---
+kind: reference
+paths: [app/**]
+---
 # Holt UI — design
 
 The design for `holt ui` (SPEC §13, roadmap H-10). Build from this file; `holt-ui/` is the exact reference.

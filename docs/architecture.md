@@ -5,7 +5,7 @@ paths: [crates/**, app/**, Cargo.toml]
 # Holt — architecture
 
 How the spec (`SPEC.md`) maps onto code. The build order and the detail of each part are in
-[implementation.md](implementation.md).
+[milestone records](../.factory/items/).
 
 ## Shape
 

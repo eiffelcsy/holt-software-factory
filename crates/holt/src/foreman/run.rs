@@ -1,7 +1,7 @@
 //! Execute one isolated step, stream normalized usage, enforce caps and verify before merging.
 use super::Foreman;
 use crate::{
-    adapter::{self, AgentCommand, Allow, Caps, CommandRequest, Event},
+    adapter::{Allow, Caps, CommandRequest},
     config::MachineConfig,
     git,
     records::{self, frontmatter, item::Status},
@@ -10,36 +10,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{mpsc, Arc},
-    time::{Duration, Instant},
+    process::Command,
+    sync::Arc,
 };
-struct Process(std::process::Child, bool);
-impl std::ops::Deref for Process {
-    type Target = std::process::Child;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for Process {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.1 {
-            unsafe {
-                libc::kill(-(self.0.id() as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 fn binary() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
@@ -76,10 +50,20 @@ pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 pub fn check(repo: &Path, level: &str) -> Result<String> {
-    let out = Command::new(binary()?)
-        .args(["check", level])
-        .current_dir(repo)
-        .output()?;
+    check_inner(repo, level, None)
+}
+pub fn check_for(repo: &Path, level: &str, core: &Foreman, id: i64) -> Result<String> {
+    check_inner(repo, level, Some((&core.home, id)))
+}
+fn check_inner(repo: &Path, level: &str, context: Option<(&Path, i64)>) -> Result<String> {
+    let mut command = Command::new(binary()?);
+    command.args(["check", level]).current_dir(repo);
+    if let Some((home, id)) = context {
+        command
+            .env("HOLT_HOME", home)
+            .env("HOLT_RUN_ID", id.to_string());
+    }
+    let out = command.output()?;
     let text = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -118,8 +102,8 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
     core.change(id, "failed", detail)?;
     let attempt = run.tries + 1;
     core.store()?.db.execute(
-        "UPDATE run SET tries=?2,pid=NULL WHERE id=?1",
-        params![id, attempt],
+        "UPDATE run SET tries=?2,pid=NULL,retry_note=?3 WHERE id=?1",
+        params![id, attempt, detail],
     )?;
     if attempt < tries {
         core.change(id, "queued", detail)?;
@@ -251,7 +235,13 @@ pub fn execute(
         &worktree,
         &run.item,
         run.step,
-        run.summary.as_deref().unwrap_or(""),
+        core.store()?
+            .db
+            .query_row("SELECT retry_note FROM run WHERE id=?1", [id], |r| {
+                r.get::<_, Option<String>>(0)
+            })?
+            .as_deref()
+            .unwrap_or(""),
     )?;
     let gitdir = git::git(&worktree, &["rev-parse", "--absolute-git-dir"])?;
     let prompt_file = PathBuf::from(gitdir.trim()).join("holt-prompt.txt");
@@ -270,144 +260,25 @@ pub fn execute(
             max_tokens: machine.limits.run_max_tokens,
         },
     };
-    let command: AgentCommand = adapter::call(adapter_name, "command", &request)?;
-    ensure!(!command.argv.is_empty(), "adapter returned empty command");
-    let mut cmd = Command::new(&command.argv[0]);
-    cmd.args(&command.argv[1..])
-        .current_dir(&worktree)
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    for key in ["PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR"] {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
-    cmd.envs(&command.env).process_group(0);
-    let stderr = std::fs::File::create(PathBuf::from(gitdir.trim()).join("holt-stderr.log"))?;
-    cmd.stderr(stderr);
-    let mut child = Process(cmd.spawn()?, true);
-    let pid = child.id();
-    core.store()?
-        .db
-        .execute("UPDATE run SET pid=?2 WHERE id=?1", params![id, pid])?;
-    core.change(id, "running", "worker started")?;
-    if let Some(prompt) = command.stdin {
-        let mut input = child.stdin.take().context("worker stdin")?;
-        input.write_all(prompt.as_bytes())?;
-    }
-    let mut parser = Process(
-        Command::new(adapter_name)
-            .arg("parse")
-            .stdin(child.stdout.take().context("worker stdout")?)
-            .stdout(Stdio::piped())
-            .spawn()?,
-        false,
-    );
-    let output = parser.stdout.take().context("parser stdout")?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(output).lines() {
-            match line {
-                Ok(line) => {
-                    if tx.send(line).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(machine.limits.run_timeout_seconds);
-    let mut tokens = 0u64;
-    let mut limited = false;
-    let mut summary = String::new();
-    let mut done = false;
-    loop {
-        if Instant::now() > deadline {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            };
-            let _ = child.wait();
-            let _ = parser.kill();
-            let _ = parser.wait();
-            anyhow::bail!("run timed out");
-        }
-        match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(line) => {
-                if let Ok(event) = serde_json::from_str::<Event>(&line) {
-                    match event {
-                        Event::Usage {
-                            input,
-                            output,
-                            cache_read,
-                            cache_write,
-                            ..
-                        } => {
-                            let units = input.saturating_add(output);
-                            tokens = tokens.saturating_add(units);
-                            core.store()?.db.execute("INSERT INTO usage(at,run,account,stage,effort,input,output,cache_read,cache_write,units) VALUES(?1,?2,?3,'build',?4,?5,?6,?7,?8,?9)",params![now(),id,run.account,effort,input as i64,output as i64,cache_read as i64,cache_write as i64,units as f64])?;
-                            if tokens > machine.limits.run_max_tokens {
-                                unsafe {
-                                    libc::kill(-(pid as i32), libc::SIGKILL);
-                                };
-                                let _ = child.wait();
-                                let _ = parser.kill();
-                                let _ = parser.wait();
-                                anyhow::bail!("run token cap exceeded");
-                            }
-                        }
-                        Event::Text { s } => {
-                            summary = s;
-                        }
-                        Event::Done { ok, summary: s } => {
-                            done = ok;
-                            if !s.is_empty() {
-                                summary = s;
-                            }
-                        }
-                        Event::Limit { reset_at } => {
-                            limited = true;
-                            let reset = reset_at
-                                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                                .unwrap_or(
-                                    jiff::Timestamp::now()
-                                        .checked_add(jiff::SignedDuration::from_hours(5))?,
-                                );
-                            core.store()?.db.execute("INSERT INTO account_state(account,empty_until) VALUES(?1,?2) ON CONFLICT(account) DO UPDATE SET empty_until=excluded.empty_until",params![run.account,reset.to_string()])?;
-                        }
-                    }
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if child.try_wait()?.is_some() {
-                    continue;
-                }
-            }
-        }
-    }
-    let exit = child.wait()?;
-    let parsed = parser.wait()?;
-    core.store()?
-        .db
-        .execute("UPDATE run SET pid=NULL WHERE id=?1", [id])?;
-    if limited {
-        core.change(id, "interrupted", "account limit hit; work log saved")?;
-        core.change(id, "queued", "wait for account or next route")?;
+    let Some(summary) = super::agent::execute(
+        core,
+        machine,
+        id,
+        adapter_name,
+        request,
+        effort,
+        Path::new(gitdir.trim()),
+    )?
+    else {
         return Ok(());
-    }
-    ensure!(
-        exit.success() && parsed.success() && done,
-        "worker failed: {summary}"
-    );
+    };
     core.change(id, "checking", &summary)?;
     ensure!(
         std::fs::read_to_string(&log_path)? != starting_log,
         "worker did not update its work log"
     );
-    check(&worktree, "quick")?;
-    let checks = check(&worktree, "standard")?;
+    check_for(&worktree, "quick", core, id)?;
+    let checks = check_for(&worktree, "standard", core, id)?;
     // Agent sandboxes may protect git metadata; the foreman records verified output in that case.
     if !git::git(&worktree, &["status", "--porcelain"])?
         .trim()
@@ -425,6 +296,9 @@ pub fn execute(
         &PathBuf::from(gitdir.trim()).join("holt-checks.txt"),
         &checks,
     )?;
+    if super::review::request(core, id)? {
+        return Ok(());
+    }
     core.change(id, "passed", &summary)?;
     super::merge::merge(core, id)
 }

@@ -9,6 +9,7 @@ pub fn now() -> String {
 }
 pub struct Store {
     pub db: Connection,
+    home: std::path::PathBuf,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Run {
@@ -31,7 +32,10 @@ impl Store {
         let db = Connection::open(home.join("state.db"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        db.execute_batch("BEGIN;
+        let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(version <= 6, "state database is newer than this binary");
+        if version == 0 {
+            db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
 CREATE TABLE IF NOT EXISTS run(id INTEGER PRIMARY KEY,project TEXT NOT NULL,item TEXT NOT NULL,step INTEGER NOT NULL,stage TEXT NOT NULL DEFAULT 'build',branch TEXT,agent TEXT,account TEXT,model TEXT,runner TEXT,status TEXT NOT NULL,tries INTEGER NOT NULL DEFAULT 0,pid INTEGER,started TEXT,ended TEXT,summary TEXT);
 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY,at TEXT NOT NULL,run INTEGER,project TEXT,kind TEXT NOT NULL,from_status TEXT,to_status TEXT,detail TEXT,undo TEXT);
@@ -42,7 +46,49 @@ CREATE TABLE IF NOT EXISTS lock(name TEXT PRIMARY KEY,run INTEGER NOT NULL,since
 CREATE TABLE IF NOT EXISTS metric(project TEXT,at TEXT,name TEXT,value REAL);
 CREATE UNIQUE INDEX IF NOT EXISTS active_step ON run(project,item,step) WHERE status NOT IN ('merged','cancelled','needs_owner');
 PRAGMA user_version=1;COMMIT;")?;
-        Ok(Self { db })
+        }
+        if version < 2 {
+            db.execute_batch("BEGIN;ALTER TABLE run ADD COLUMN process_token TEXT; PRAGMA user_version=2;COMMIT;")?;
+        }
+        if version < 3 {
+            db.execute_batch("BEGIN;ALTER TABLE run ADD COLUMN estimated_units REAL NOT NULL DEFAULT 0;PRAGMA user_version=3;COMMIT;")?;
+        }
+        if version < 4 {
+            db.execute_batch(
+                "BEGIN;ALTER TABLE run ADD COLUMN merge_head TEXT;PRAGMA user_version=4;COMMIT;",
+            )?;
+        }
+        if version < 5 {
+            db.execute_batch(
+                "BEGIN;ALTER TABLE run ADD COLUMN host_state TEXT;PRAGMA user_version=5;COMMIT;",
+            )?;
+        }
+        if version < 6 {
+            db.execute_batch("BEGIN;ALTER TABLE run ADD COLUMN retry_note TEXT;CREATE TABLE review(id INTEGER PRIMARY KEY,project TEXT NOT NULL,build_run INTEGER NOT NULL,review_run INTEGER NOT NULL,risk TEXT NOT NULL,mode TEXT NOT NULL,passed INTEGER NOT NULL,caught INTEGER NOT NULL,findings TEXT NOT NULL,diff TEXT NOT NULL);PRAGMA user_version=6;COMMIT;")?;
+        }
+        Ok(Self {
+            db,
+            home: home.into(),
+        })
+    }
+    pub fn claim(&mut self, id: i64, names: &[String]) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        for name in names {
+            let owner: Option<i64> = tx
+                .query_row("SELECT run FROM lock WHERE name=?1", [name], |r| r.get(0))
+                .optional()?;
+            if owner.is_some_and(|owner| owner != id) {
+                return Ok(false);
+            }
+        }
+        for name in names {
+            tx.execute(
+                "INSERT OR IGNORE INTO lock(name,run,since) VALUES(?1,?2,?3)",
+                params![name, id, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
     pub fn event(&self, project: Option<&str>, kind: &str, detail: &str) -> Result<()> {
         self.db.execute(
@@ -52,10 +98,41 @@ PRAGMA user_version=1;COMMIT;")?;
         Ok(())
     }
     pub fn change(&mut self, id: i64, to: &str, detail: &str) -> Result<()> {
+        self.change_with_locks(id, to, detail, &[])
+    }
+    pub fn start(&mut self, id: i64, locks: &[String]) -> Result<()> {
+        self.change_with_locks(id, "starting", "dispatching with resource claims", locks)
+    }
+    fn change_with_locks(
+        &mut self,
+        id: i64,
+        to: &str,
+        detail: &str,
+        locks: &[String],
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         let from: String =
             tx.query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
         ensure!(can_move(&from, to), "illegal run transition {from} → {to}");
+        for name in locks {
+            tx.execute(
+                "INSERT INTO lock(name,run,since) VALUES(?1,?2,?3)",
+                params![name, id, now()],
+            )?;
+        }
+        if matches!(
+            to,
+            "merged"
+                | "cancelled"
+                | "failed"
+                | "needs_owner"
+                | "interrupted"
+                | "queued"
+                | "waiting_owner"
+                | "waiting_review"
+        ) {
+            tx.execute("DELETE FROM lock WHERE run=?1", [id])?;
+        }
         tx.execute("UPDATE run SET status=?2,summary=?3,ended=CASE WHEN ?2 IN ('merged','cancelled','needs_owner') THEN ?4 ELSE ended END WHERE id=?1",params![id,to,detail,now()])?;
         tx.execute("INSERT INTO event(at,run,project,kind,from_status,to_status,detail,undo) SELECT ?1,id,project,'run',?2,?3,?4,'reopen item or revert merge' FROM run WHERE id=?5",params![now(),from,to,detail,id])?;
         tx.commit()?;
@@ -103,6 +180,13 @@ PRAGMA user_version=1;COMMIT;")?;
         )?;
         Ok(self.db.last_insert_rowid())
     }
+    pub fn enqueue_stage(&self, project: &str, item: &str, stage: &str) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO run(project,item,step,stage,status) VALUES(?1,?2,0,?3,'queued')",
+            params![project, item, stage],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
     pub fn ask(
         &self,
         project: &str,
@@ -119,7 +203,13 @@ PRAGMA user_version=1;COMMIT;")?;
             )?;
             return Ok(id);
         }
-        self.db.execute("INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",params![project,kind,item,step,payload.to_string(),now()])?;
+        let machine = crate::config::MachineConfig::load(&self.home)?;
+        let shown = if kind == "direction" || machine.owner.sittings.is_empty() {
+            Some(now())
+        } else {
+            None
+        };
+        self.db.execute("INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![project,kind,item,step,payload.to_string(),now(),shown])?;
         Ok(self.db.last_insert_rowid())
     }
 }
@@ -130,8 +220,14 @@ pub fn can_move(from: &str, to: &str) -> bool {
             | ("starting", "running")
             | ("running", "checking")
             | ("checking", "passed")
+            | ("checking", "waiting_review")
+            | ("waiting_review", "passed")
+            | ("waiting_review", "failed")
+            | ("waiting_review", "waiting_owner")
             | ("passed", "merging")
             | ("merging", "merged")
+            | ("merging", "passed")
+            | ("merging", "waiting_owner")
             | ("passed", "waiting_owner")
             | ("waiting_owner", "passed")
             | ("waiting_owner", "queued")
@@ -142,7 +238,11 @@ pub fn can_move(from: &str, to: &str) -> bool {
             | ("merging", "failed")
             | ("failed", "queued")
             | ("failed", "needs_owner")
+            | ("needs_owner", "queued")
             | ("interrupted", "queued")
+            | ("interrupted", "needs_owner")
+            | ("interrupted", "passed")
+            | ("passed", "interrupted")
     ) || (matches!(from, "starting" | "running" | "checking" | "merging") && to == "interrupted")
         || (!matches!(from, "merged" | "cancelled") && to == "cancelled")
 }
@@ -166,5 +266,31 @@ mod tests {
             s.change(id, status, "test").unwrap();
         }
         assert!(s.runs(true).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    #[test]
+    fn resource_claim_and_dispatch_are_atomic() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::open(d.path()).unwrap();
+        let a = s.enqueue("p", "P-1", 1).unwrap();
+        let b = s.enqueue("q", "Q-1", 1).unwrap();
+        let locks = vec!["device:board".to_string()];
+        s.start(a, &locks).unwrap();
+        assert!(s.start(b, &locks).is_err());
+        assert_eq!(
+            s.runs(false)
+                .unwrap()
+                .iter()
+                .find(|r| r.id == b)
+                .unwrap()
+                .status,
+            "queued"
+        );
+        s.change(a, "interrupted", "test").unwrap();
+        s.start(b, &locks).unwrap();
     }
 }

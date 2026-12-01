@@ -3,9 +3,11 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    io::Write,
+    io::{Read, Write},
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Allow {
@@ -47,6 +49,10 @@ pub enum Event {
         #[serde(default)]
         cache_write: u64,
         unit: String,
+        #[serde(default)]
+        units: Option<f64>,
+        #[serde(default)]
+        cost_usd: Option<f64>,
     },
     Limit {
         reset_at: Option<String>,
@@ -61,23 +67,101 @@ pub fn call<T: Serialize, R: serde::de::DeserializeOwned>(
     method: &str,
     input: &T,
 ) -> Result<R> {
+    call_bounded(adapter, method, input, Duration::from_secs(30))
+}
+fn call_bounded<T: Serialize, R: serde::de::DeserializeOwned>(
+    adapter: &str,
+    method: &str,
+    input: &T,
+    timeout: Duration,
+) -> Result<R> {
     let mut child = Command::new(adapter)
         .arg(method)
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("start adapter {adapter}"))?;
-    child
-        .stdin
-        .take()
-        .context("missing adapter stdin")?
-        .write_all(&serde_json::to_vec(input)?)?;
-    let out = child.wait_with_output()?;
+    let pid = child.id();
+    let data = serde_json::to_vec(input)?;
+    let mut stdin = child.stdin.take().context("adapter stdin")?;
+    let write = std::thread::spawn(move || stdin.write_all(&data));
+    let stdout = child.stdout.take().context("adapter stdout")?;
+    let stderr = child.stderr.take().context("adapter stderr")?;
+    let output = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut buf)
+            .map(|_| buf)
+    });
+    let errors = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stderr
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut buf)
+            .map(|_| buf)
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() >= timeout {
+            timed_out = true;
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // A command adapter must not leave background descendants holding its output pipes.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    let written = write
+        .join()
+        .map_err(|_| anyhow::anyhow!("adapter input thread failed"))?;
+    let out = output
+        .join()
+        .map_err(|_| anyhow::anyhow!("adapter output thread failed"))??;
+    let err = errors
+        .join()
+        .map_err(|_| anyhow::anyhow!("adapter error thread failed"))??;
+    ensure!(!timed_out, "adapter {adapter} {method} timed out");
+    written?;
     ensure!(
-        out.status.success(),
-        "adapter {adapter} {method}: {}",
-        String::from_utf8_lossy(&out.stderr)
+        out.len() <= 8 * 1024 * 1024,
+        "adapter response exceeds 8 MiB"
     );
-    Ok(serde_json::from_slice(&out.stdout)?)
+    ensure!(
+        status.success(),
+        "adapter {adapter} {method}: {}",
+        String::from_utf8_lossy(&err)
+    );
+    Ok(serde_json::from_slice(&out)?)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn a_hung_adapter_is_terminated() {
+        let d = tempfile::tempdir().unwrap();
+        let script = d.path().join("hung");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let result: Result<serde_json::Value> = call_bounded(
+            script.to_str().unwrap(),
+            "command",
+            &serde_json::json!({}),
+            Duration::from_millis(30),
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 }

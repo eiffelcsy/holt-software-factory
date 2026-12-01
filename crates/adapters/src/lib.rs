@@ -22,7 +22,7 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
                     "output_tokens",
                     "cached_input_tokens",
                 ));
-                out.push(json!({"t":"done","ok":true,"summary":"Turn completed"}));
+                out.push(json!({"t":"done","ok":true,"summary":""}));
             }
             "turn.failed" => {
                 out.push(json!({"t":"done","ok":false,"summary":v["error"]["message"].as_str().unwrap_or("Turn failed")}));
@@ -43,12 +43,14 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
                 }
             }
             "result" => {
-                out.push(usage(
+                let mut metered = usage(
                     &v["usage"],
                     "input_tokens",
                     "output_tokens",
                     "cache_read_input_tokens",
-                ));
+                );
+                metered["cost_usd"] = v["total_cost_usd"].clone();
+                out.push(metered);
                 out.push(json!({"t":"done","ok":!v["is_error"].as_bool().unwrap_or(false),"summary":v["result"].as_str().unwrap_or("")}));
             }
             _ => {}
@@ -100,7 +102,11 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
             "exec",
             "--json",
             "--sandbox",
-            "workspace-write",
+            if v["allow"]["write"].as_array().is_some_and(|a| a.is_empty()) {
+                "read-only"
+            } else {
+                "workspace-write"
+            },
             "--color",
             "never",
             "-",
@@ -126,13 +132,13 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
     if vendor == "claude" {
         let turns = v["caps"]["max_turns"].as_u64().unwrap_or(20);
         args.extend(["--max-turns".into(), turns.to_string()]);
-        let mut allowed = vec![
-            "Read".to_string(),
-            "Edit".into(),
-            "Write".into(),
-            "Glob".into(),
-            "Grep".into(),
-        ];
+        let mut allowed = vec!["Read".to_string(), "Glob".into(), "Grep".into()];
+        if v["allow"]["write"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        {
+            allowed.extend(["Edit".into(), "Write".into()]);
+        }
         if let Some(shell) = v["allow"]["shell"].as_array() {
             for cmd in shell.iter().filter_map(Value::as_str) {
                 allowed.push(format!("Bash({cmd})"));
@@ -154,7 +160,7 @@ pub fn status(vendor: &str) -> Value {
     } else {
         None
     };
-    json!({"installed":installed,"signed_in":signed,"version":version.ok().map(|o|String::from_utf8_lossy(&o.stdout).trim().to_string()),"login_argv":match vendor {"claude"=>vec!["claude","auth","login"],"codex"=>vec!["codex","login"],_=>vec!["gemini"]}})
+    json!({"units":if vendor=="claude" {vec!["tokens","usd"]}else{vec!["tokens"]},"installed":installed,"signed_in":signed,"version":version.ok().map(|o|String::from_utf8_lossy(&o.stdout).trim().to_string()),"login_argv":match vendor {"claude"=>vec!["claude","auth","login"],"codex"=>vec!["codex","login"],_=>vec!["gemini"]}})
 }
 pub fn main_for(vendor: &str) -> Result<()> {
     let method = std::env::args()
@@ -223,3 +229,33 @@ mod tests {
         .any(|e| e["t"] == "limit"));
     }
 }
+
+#[cfg(test)]
+mod recorded_tests {
+    use super::*;
+    #[test]
+    fn real_codex_plan_and_build_protocol() {
+        for (stage, recording) in [
+            ("plan", include_str!("../tests/fixtures/codex-plan.jsonl")),
+            ("build", include_str!("../tests/fixtures/codex-build.jsonl")),
+        ] {
+            let events: Vec<_> = recording
+                .lines()
+                .flat_map(|line| parse("codex", &serde_json::from_str::<Value>(line).unwrap()))
+                .collect();
+            assert!(events
+                .iter()
+                .any(|e| e["t"] == "usage" && e["input"].as_u64().unwrap_or(0) > 0));
+            let text = events.iter().rfind(|e| e["t"] == "text").unwrap()["s"]
+                .as_str()
+                .unwrap();
+            assert!(!text.is_empty());
+            if stage == "plan" {
+                let plan: Value = serde_json::from_str(text).unwrap();
+                assert!(plan["steps"].as_array().is_some_and(|s| !s.is_empty()));
+            }
+            assert!(events.iter().any(|e| e["t"] == "done" && e["ok"] == true));
+        }
+    }
+}
+pub mod github;
