@@ -109,3 +109,24 @@ main aside.doc-browser{padding-right:22px;border-right:1px solid var(--rule)}
 body.popover{background:var(--frame)}
 
 .badge.changes_requested{color:var(--amber);border-color:#da702c66}.badge.approved{color:var(--ink)}
+
+/* Action controls stay content-sized in flex/grid records, including queued runs. */
+.run-actions{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;flex:0 0 auto;max-width:100%}
+.run-actions:empty{display:none}
+.run-actions>button,.actions>button,.map-branch-actions>button{flex:0 0 auto;width:auto;min-height:28px;padding:4px 9px;font-size:12px;line-height:18px;white-space:nowrap}
+.run-cap .run-actions{justify-content:center}
+.instrument{border:0;border-left:1px solid var(--rule);text-align:left;min-width:0}
+.instrument:hover{background:var(--raised);border-color:var(--rule)}
+.record-link{overflow-wrap:anywhere;white-space:normal;text-align:left}
+.map-item-title .text-button{font:inherit;line-height:inherit}
+.merge-position .text-button{white-space:nowrap;font-size:10px;transform:none}
+.run-metadata{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 28px;margin-block:24px}
+.run-metadata dd{margin:7px 0 0;overflow-wrap:anywhere}
+
+.record-surface{display:block;color:inherit;text-decoration:none;cursor:default;outline-offset:8px}
+.record-surface:hover .record-open{color:var(--ink);text-decoration:underline}
+.record-surface:focus-visible{outline:1.5px solid var(--blue)}
+.record-open{display:inline-block;padding:6px 9px;border:1px solid var(--line)}
+
+.engine-node[role=button]:hover .svg-label,.engine-node[role=button]:focus-visible .svg-label{fill:var(--ink)}
+.engine-node[role=button]:focus-visible{outline:1.5px solid var(--blue);outline-offset:4px}

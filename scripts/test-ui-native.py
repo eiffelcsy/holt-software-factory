@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--home', type=Path, required=True)
 parser.add_argument('--project', required=True)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--queued-fixture', action='store_true', help='Add a labelled queued-run layout fixture to the read-only seed')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 
@@ -42,6 +43,11 @@ for item in seed['items']:
         value = call(method, {'project': args.project, 'id': item['id']})
         seed[f"{method}::{item['id']}"] = value
         seed.setdefault(method, value)
+if args.queued_fixture:
+    record = seed['items'][0]
+    seed['runs'].insert(0, {'id': -1, 'project': args.project, 'item': record['id'], 'step': 1,
+                            'stage': 'build', 'status': 'queued', 'agent': None,
+                            'summary': 'LAYOUT TEST FIXTURE · queued action sizing only'})
 seed_file = args.output / 'seed.json'
 seed_file.write_text(json.dumps(seed))
 seed_file.chmod(0o600)

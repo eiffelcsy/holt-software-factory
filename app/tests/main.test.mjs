@@ -112,3 +112,43 @@ test('completed review jobs display the actual verdict instead of a merged appro
  await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/changes requested/);
  hooks.state.telemetry.reviews[0].passed=true;await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/approved/);assert.doesNotMatch(node('#content').innerHTML,/changes requested/);
 });
+
+test('item cards open records and Bridge instruments link to their measured views',async()=>{
+ const {node,hooks}=await app();await hooks.act('go-board',{});
+ assert.match(node('#content').innerHTML,/class="item-card[^"]*" data-action="item"/);
+ await hooks.act('item',{dataset:{id:'D-1'}});assert.match(node('#content').innerHTML,/Done when/);
+ await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/class="instrument" data-action="view" data-view="usage"/);
+});
+test('run details show the selected run, actual model, verdict and source without generating work',async()=>{
+ const {node,hooks,calls}=await app();hooks.state.runs=[{id:5,item:'D-1',project:'demo',stage:'review',status:'merged',agent:'antigravity',summary:'Complete <safe>'},{id:3,item:'D-1',project:'demo',stage:'build',status:'merged'}];
+ hooks.state.telemetry.run_details=[{id:5,model:'actual-model',build_run:3,account:'personal'}];hooks.state.telemetry.reviews=[{review_run:5,passed:false,mode:'general',risk:'guarded'}];
+ await hooks.act('run',{dataset:{id:'5'}});const html=node('#content').innerHTML;
+ assert.match(html,/Run #5/);assert.match(html,/actual-model/);assert.match(html,/Source build #3/);assert.match(html,/changes requested/);assert.match(html,/Complete &lt;safe&gt;/);
+ assert.ok(!calls.some(([,a])=>['start_run','retry_review','approve_idea'].includes(a?.method)));
+});
+test('factory stage run details do not try to open a nonexistent item',async()=>{
+ const {node,hooks,calls}=await app();hooks.state.runs=[{id:9,item:'@direction',project:'demo',stage:'direction',status:'queued'}];
+ await hooks.act('run',{dataset:{id:'9'}});assert.match(node('#content').innerHTML,/Run #9/);assert.match(node('#content').innerHTML,/Start now/);
+ assert.ok(!calls.some(([,a])=>a?.method==='ui_item'));
+});
+
+test('a hard provider cooldown explains the reset and disables Start now',async()=>{
+ const {node,hooks}=await app();hooks.state.runs=[{id:12,item:'D-1',project:'demo',stage:'review',status:'queued',account:'limited',summary:'Waiting for account capacity'}];
+ hooks.state.telemetry.accounts=[{name:'limited',empty_until:'2099-12-07T09:56:33Z'}];hooks.state.telemetry.run_details=[{id:12,eligible_accounts:['limited']}];
+ await hooks.act('view',{dataset:{view:'now'}});const html=node('#content').innerHTML;
+ assert.match(html,/Provider limit · limited · resets/);assert.match(html,/data-id="12" disabled title=/);assert.match(html,/cannot override a provider limit/);
+});
+
+test('idea titles and engine stages expose working record and keyboard targets',async()=>{
+ const {node,hooks}=await app();hooks.state.needs=[{id:8,project:'demo',kind:'ideas',payload:{ideas:[{id:'D-1',title:'Inspect this idea',source:'owner',effort:'S',impact:'H'}]}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/data-action="item" data-id="D-1">Inspect this idea →/);
+ assert.match(html,/role="button" data-action="view" data-view="now"/);
+ await hooks.act('go-decisions',{});assert.match(node('#content').innerHTML,/Review ideas/);
+});
+
+test('a previous provider limit does not disable an available fallback route',async()=>{
+ const {node,hooks}=await app();hooks.state.runs=[{id:12,item:'D-1',project:'demo',stage:'review',status:'queued',account:'limited'}];
+ hooks.state.telemetry.accounts=[{name:'limited',empty_until:'2099-12-07T09:56:33Z'},{name:'available',empty_until:null}];hooks.state.telemetry.run_details=[{id:12,eligible_accounts:['limited','available']}];
+ await hooks.act('view',{dataset:{view:'now'}});assert.doesNotMatch(node('#content').innerHTML,/data-id="12" disabled/);
+});

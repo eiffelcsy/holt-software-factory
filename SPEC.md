@@ -589,8 +589,29 @@ head-bound foreman verification evidence to model reviews. Add an explicit verif
 that reruns deterministic checks and review without dispatching a build agent; interruption/failure must never
 silently turn that operation into code generation. Preserve failed-review history and all merge gates. Effort M.
 
-## 16. Open questions
+Usability and remaining acceptance: make run/item references open their records, keep action buttons compact,
+and validate navigation in native WebKit. Exercise direction drafting and cross-vendor continuation in isolated
+fixtures with real agents; record health/owner workflow acceptance and rebuild the installed app. Preserve owner
+pause state, historical evidence, model budgets and approval gates. Effort L.
 
+Provider-limit recovery: normalize reported relative reset durations in the adapter protocol; retain hard
+cooldowns and explain their exact local reset time in queued-run controls instead of offering a misleading
+Start now override. Verify the observed Antigravity weekly-limit envelope without consuming more quota. Effort S.
+
+Review workspace correction: mount each read-only review on its head-bound verified build commit, including
+retries. Reject missing/stale evidence and modified stage worktrees. Exercise a reviewer reading a file that
+exists only on the implementation branch, then retry the live health refactor without coding again. Effort S.
+
+Step-aware review: include the current and remaining steps alongside item outcomes. Review the current
+step and existing behavior; require outcomes assigned to later steps only when those steps are submitted.
+Verify all item outcomes on the final step. Re-review existing partial work without another coding run. Effort S.
+
+Verification freshness: a foreman commit can follow the worker work-log timestamp. Accept that existing
+log only when a passing standard-verification record binds the exact clean commit; any new commit, dirty
+file or untracked source still requires a fresh log. Use one explicit timestamp for the foreman’s post-rebase
+log refresh and its commit, preventing a second-boundary race from requeueing a valid build. Effort S.
+
+## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
 - Store items in Backlog.md's format to reuse its board, or keep this schema? (It lacks rules, evidence and risk.)

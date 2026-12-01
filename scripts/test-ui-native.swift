@@ -10,7 +10,8 @@ final class Harness: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let output: URL
     let source: URL
     var failures = [String]()
-    var views = ["bridge","board","usage","now","health","direction","docs","setup","item","addproject","guide"]
+    var views = ["bridge","board","usage","now","health","direction","docs","setup","item","addproject","guide","card","run","instrument","engine"]
+    var rendered = 0
     var index = 0
     var minimum = false
     var popover = false
@@ -48,35 +49,42 @@ final class Harness: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     }
     func next(){
         if index>=views.count {
-            if !minimum && !popover {minimum=true;index=0;views=["bridge","board","usage","now","health","direction","docs","setup"];window.setContentSize(NSSize(width:960,height:640));web.setFrameSize(NSSize(width:960,height:640));next();return}
+            if !minimum && !popover {minimum=true;index=0;views=["bridge","board","usage","now","health","direction","docs","setup","card","run","instrument","engine"];window.setContentSize(NSSize(width:960,height:640));web.setFrameSize(NSSize(width:960,height:640));next();return}
             if !popover {
                 popover=true;index=0;views=["popover"];minimum=false
                 window.setContentSize(NSSize(width:420,height:560));web.setFrameSize(NSSize(width:420,height:560))
                 var parts=URLComponents(url:source.appendingPathComponent("index.html"),resolvingAgainstBaseURL:false)!;parts.query="popover=1"
                 web.loadFileURL(parts.url!,allowingReadAccessTo:source);return
             }
-            let summary:[String:Any] = ["failures":failures,"rendered":20]
+            let summary:[String:Any] = ["failures":failures,"rendered":rendered]
             let data=try! JSONSerialization.data(withJSONObject:summary,options:[.prettyPrinted,.sortedKeys]);try! data.write(to:output.appendingPathComponent("result.json"));print(String(data:data,encoding:.utf8)!);NSApplication.shared.terminate(nil);return
         }
-        let view=views[index];index+=1
+        let view=views[index];index+=1;rendered+=1
         let js:String
         if view=="popover" {js="void 0"}
         else if view=="guide" {js="document.querySelector('[data-view=usage]').click();setTimeout(()=>document.querySelector('#help').click(),100);"}
+        else if view=="engine" {js="document.querySelector('[data-view=bridge]').click();setTimeout(()=>{const n=document.querySelector('.engine-node[data-view=now]');n?.focus();n?.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));},100);"}
+        else if view=="card" {js="document.querySelector('[data-view=board]').click();setTimeout(()=>document.querySelector('.item-card')?.click(),100);"}
+        else if view=="run" {js="document.querySelector('[data-view=now]').click();setTimeout(()=>document.querySelector('[data-action=run]')?.click(),100);"}
+        else if view=="instrument" {js="document.querySelector('[data-view=bridge]').click();setTimeout(()=>document.querySelector('.instrument[data-view=usage]')?.click(),100);"}
         else if view=="item" {js="document.querySelector('[data-view=board]').click();setTimeout(()=>document.querySelector('[data-action=item]')?.click(),100);"}
         else if view=="addproject" {js="document.querySelector('[data-action=\"add-project\"]').click()"}
-        else {js="document.querySelector('[data-view=\"\(view)\"]').click()"}
+        else {js="document.querySelector('.guide-popover [data-action=help]')?.click();document.querySelector('[data-view=\"\(view)\"]').click()"}
         web.evaluateJavaScript(js,completionHandler:nil)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.75){self.inspect(view)}
     }
     func inspect(_ view:String){
         let js="""
-        (()=>{const e=document.querySelector('#error');const overflow=[...document.querySelectorAll('main button,main input,main select,main textarea')].filter(n=>n.offsetWidth>0&&n.getBoundingClientRect().right>innerWidth+2&&!n.closest('.kanban-scroll')&&!n.closest('dialog')).map(n=>n.textContent.slice(0,60));return JSON.stringify({view,title:document.querySelector('#title').textContent,errors:window.__errors,alert:e.hidden?'':e.textContent,overflow,svgs:document.querySelectorAll('svg').length,font:document.fonts.check('14px Geist'),content:document.querySelector('#content').textContent.length});})()
-        """.replacingOccurrences(of:"{view,title:",with:"{view:'\(view)',title:")
+        (()=>{const e=document.querySelector('#error');const badActions=[...document.querySelectorAll('.run-actions>button')].filter(n=>{const r=n.getBoundingClientRect();return r.width>160 || r.height>34;}).map(n=>'Oversized action '+n.textContent);const overflow=[...document.querySelectorAll('main button,main input,main select,main textarea')].filter(n=>n.offsetWidth>0&&n.getBoundingClientRect().right>innerWidth+2&&!n.closest('.kanban-scroll')&&!n.closest('dialog')).map(n=>n.textContent.slice(0,60));return JSON.stringify({view,badActions,title:document.querySelector('#title').textContent,errors:window.__errors,alert:e.hidden?'':e.textContent,overflow,svgs:document.querySelectorAll('svg').length,font:document.fonts.check('14px Geist'),content:document.querySelector('#content').textContent.length});})()
+        """.replacingOccurrences(of:"{view,badActions,title:",with:"{view:'\(view)',badActions,title:")
         web.evaluateJavaScript(js){value,error in
             if let error=error{self.failures.append("\(view): \(error)")}
             if let text=value as? String,let data=text.data(using:.utf8),let info=try? JSONSerialization.jsonObject(with:data) as? [String:Any] {
                 print("\(self.minimum ? "960" : "1280") \(text)")
                 if !(info["errors"] as? [String] ?? []).isEmpty || !(info["alert"] as? String ?? "").isEmpty || !(info["overflow"] as? [String] ?? []).isEmpty {self.failures.append("\(view): \(text)")}
+                if !(info["badActions"] as? [String] ?? []).isEmpty {self.failures.append("\(view): oversized action")}
+                let expected = ["card":"Item", "run":"Run details", "instrument":"Usage", "engine":"Now"]
+                if let title=expected[view], info["title"] as? String != title {self.failures.append("\(view): click did not navigate to \(title)")}
                 if (info["content"] as? Int ?? 0)<50{self.failures.append("\(view): empty render")}
             }
             let config=WKSnapshotConfiguration();config.rect=self.web.bounds
@@ -94,6 +102,6 @@ let seed=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPa
 let output=URL(fileURLWithPath:args[3]);try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
 let app=NSApplication.shared;app.setActivationPolicy(.accessory)
 let harness=Harness(source:URL(fileURLWithPath:args[1],isDirectory:true),seed:seed,output:output)
-DispatchQueue.main.asyncAfter(deadline:.now()+60){print("Native render timed out");exit(2)}
+DispatchQueue.main.asyncAfter(deadline:.now()+90){print("Native render timed out");exit(2)}
 app.run()
 if !harness.failures.isEmpty{exit(1)}

@@ -35,18 +35,37 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
     for run in &mut details {
+        let request = if run["stage"] == "review" {
+            bounded(
+                &core
+                    .home
+                    .join("requests")
+                    .join(format!("{}.json", run["id"])),
+            )
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         if run["stage"] == "review" {
-            let request = core
-                .home
-                .join("requests")
-                .join(format!("{}.json", run["id"]));
-            if let Some(text) = bounded(&request) {
-                if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    run["build_run"] = value["build_run"].clone();
-                    run["review_mode"] = value["mode"].clone();
-                }
-            }
+            run["build_run"] = request["build_run"].clone();
+            run["review_mode"] = request["mode"].clone();
         }
+        let workers = match config.route.get(run["stage"].as_str().unwrap_or("")) {
+            Some(config::AgentRoute::Agents(names)) => names.clone(),
+            _ => machine.agents.keys().cloned().collect(),
+        };
+        let accounts = workers
+            .iter()
+            .filter_map(|name| machine.agents.get(name.split(':').next().unwrap_or(name)))
+            .filter(|a| {
+                request["different"] != true
+                    || request["builder_adapter"].as_str() != Some(a.adapter.as_str())
+            })
+            .flat_map(|a| a.accounts.iter())
+            .filter(|name| machine.accounts.contains_key(*name))
+            .collect::<std::collections::BTreeSet<_>>();
+        run["eligible_accounts"] = json!(accounts);
     }
     drop(store);
     Ok(
