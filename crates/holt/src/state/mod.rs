@@ -32,7 +32,7 @@ impl Store {
         let db = Connection::open(home.join("state.db"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let mut version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(version <= 8, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS lock(name TEXT PRIMARY KEY,run INTEGER NOT NULL,since
 CREATE TABLE IF NOT EXISTS metric(project TEXT,at TEXT,name TEXT,value REAL);
 CREATE UNIQUE INDEX IF NOT EXISTS active_step ON run(project,item,step) WHERE status NOT IN ('merged','cancelled','needs_owner');
 PRAGMA user_version=1;COMMIT;")?;
+            version = 1;
         }
         if version < 2 {
             db.execute_batch("BEGIN;ALTER TABLE run ADD COLUMN process_token TEXT; PRAGMA user_version=2;COMMIT;")?;

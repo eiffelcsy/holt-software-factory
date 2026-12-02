@@ -121,7 +121,19 @@ fn custom_route_edit_preserves_existing_stages() {
         .unwrap();
     assert!(status.success());
     let _daemon = Daemon(ready(&home));
-    let store = holt::state::Store::open(&home).unwrap();
+    let store = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match holt::state::Store::open(&home) {
+                Ok(store) => break store,
+                Err(error) if std::time::Instant::now() < deadline => {
+                    eprintln!("waiting for daemon schema migration: {error:#}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!("daemon schema migration did not settle: {error:#}"),
+            }
+        }
+    };
     store
         .db
         .execute(
