@@ -144,6 +144,11 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 continue;
             }
             let effort = serde_yaml_ng::to_string(&step.effort)?.trim().to_string();
+            let machine_lock = core.repo_lock("@machine")?;
+            let machine_guard = machine_lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let machine = MachineConfig::load(&core.home)?;
             let force_start: bool = core.store()?.db.query_row(
                 "SELECT force_start FROM run WHERE id=?1",
                 [run.id],
@@ -157,9 +162,21 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                     Some(crate::config::AgentRoute::Agents(names)) => names.iter().any(|n| {
                         machine
                             .agents
-                            .contains_key(n.split(':').next().unwrap_or(n))
+                            .get(n.split(':').next().unwrap_or(n))
+                            .is_some_and(|agent| {
+                                agent.enabled
+                                    && agent.stages.as_ref().map_or(true, |stages| {
+                                        stages.iter().any(|stage| stage == "build")
+                                    })
+                            })
                     }),
-                    _ => !machine.agents.is_empty(),
+                    _ => machine.agents.values().any(|agent| {
+                        agent.enabled
+                            && agent
+                                .stages
+                                .as_ref()
+                                .map_or(true, |stages| stages.iter().any(|stage| stage == "build"))
+                    }),
                 };
                 core.waiting(
                     run.id,
@@ -169,7 +186,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                             due.as_secs()
                         )
                     } else {
-                        "No eligible build agent configured".into()
+                        "No enabled model in the build route; enable one in Setup".into()
                     },
                 )?;
                 continue;
@@ -186,6 +203,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 params![run.id, agent, account, model, estimate],
             )?;
             core.store()?.start(run.id, &resources)?;
+            drop(machine_guard);
             core.notify();
             let core = core.clone();
             let name = name.to_string();
@@ -223,6 +241,12 @@ pub struct Selection {
     pub model: Option<String>,
     pub estimate: f64,
 }
+struct Ranking {
+    dollars_last: bool,
+    urgency: u64,
+    order: usize,
+    account_units: f64,
+}
 pub fn select(
     core: &Foreman,
     machine: &MachineConfig,
@@ -253,9 +277,16 @@ pub fn select_with_pace(
         let (name, model) = worker
             .split_once(':')
             .map_or((worker.as_str(), None), |(a, m)| (a, Some(m.to_string())));
-        let Some(agent) = machine.agents.get(name) else {
+        let Some(agent) = machine.agents.get(name).filter(|agent| agent.enabled) else {
             continue;
         };
+        if agent
+            .stages
+            .as_ref()
+            .is_some_and(|stages| !stages.iter().any(|allowed| allowed == stage))
+        {
+            continue;
+        }
         if excluded == Some(agent.adapter.as_str()) {
             continue;
         }
@@ -285,8 +316,18 @@ pub fn select_with_pace(
                 pace::can_start(&store, account_name, account, estimate, now)?
             };
             if available {
+                let ranking = Ranking {
+                    dollars_last: account.monthly_cap_usd.is_some(),
+                    urgency,
+                    order,
+                    account_units: pace::telemetry(&store, account_name, account, now)?["windows"]
+                        .as_array()
+                        .and_then(|windows| windows.first())
+                        .and_then(|window| window["used"].as_f64())
+                        .unwrap_or_default(),
+                };
                 candidates.push((
-                    (account.monthly_cap_usd.is_some(), urgency, order),
+                    ranking,
                     Selection {
                         agent: name.into(),
                         adapter: agent.adapter.clone(),
@@ -305,7 +346,13 @@ pub fn select_with_pace(
             }
         }
     }
-    candidates.sort_by_key(|(key, _)| *key);
+    candidates.sort_by(|a, b| {
+        a.0.dollars_last
+            .cmp(&b.0.dollars_last)
+            .then_with(|| a.0.urgency.cmp(&b.0.urgency))
+            .then_with(|| b.0.account_units.total_cmp(&a.0.account_units))
+            .then_with(|| a.0.order.cmp(&b.0.order))
+    });
     Ok((candidates.into_iter().next().map(|(_, s)| s), wait))
 }
 fn project_ratio(store: &crate::state::Store, machine: &MachineConfig, name: &str) -> Result<f64> {
@@ -410,6 +457,71 @@ mod tests {
                 .unwrap()
                 .0
                 .is_some()
+        );
+    }
+    #[test]
+    fn disabled_models_are_excluded_from_routing_and_review_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let machine: MachineConfig = serde_json::from_value(serde_json::json!({
+            "agents": {
+                "off": {"adapter": "disabled-adapter", "accounts": ["a"], "enabled": false},
+                "on": {"adapter": "enabled-adapter", "accounts": ["b"], "enabled": true}
+            },
+            "accounts": {
+                "a": {"windows": ["5h"], "guess": {"5h": 2000000}},
+                "b": {"windows": ["5h"], "guess": {"5h": 2000000}}
+            }
+        }))
+        .unwrap();
+        let config =
+            ProjectConfig::parse("checks: {quick: []}\nroute: {build: [off, on]}").unwrap();
+        let now = jiff::Timestamp::now();
+        for account in ["a", "b"] {
+            pace::initialise(
+                &core.store().unwrap(),
+                account,
+                &machine.accounts[account],
+                now,
+            )
+            .unwrap();
+        }
+        let selected = select(&core, &machine, &config, "build", "S", None)
+            .unwrap()
+            .0
+            .unwrap();
+        assert_eq!(selected.agent, "on");
+        assert_eq!(selected.adapter, "enabled-adapter");
+        let fallback = select(
+            &core,
+            &machine,
+            &config,
+            "review",
+            "S",
+            Some("disabled-adapter"),
+        )
+        .unwrap()
+        .0
+        .unwrap();
+        assert_eq!(fallback.agent, "on");
+        assert_eq!(fallback.adapter, "enabled-adapter");
+        assert!(select(
+            &core,
+            &machine,
+            &config,
+            "review",
+            "S",
+            Some("enabled-adapter")
+        )
+        .unwrap()
+        .0
+        .is_none());
+        let off_route = ProjectConfig::parse("route: {build: [off]}").unwrap();
+        assert!(
+            select_with_pace(&core, &machine, &off_route, "build", "S", None, true)
+                .unwrap()
+                .0
+                .is_none()
         );
     }
 }

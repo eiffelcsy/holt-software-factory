@@ -55,9 +55,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        git::git(&repo, &["status", "--porcelain"])?
-            .trim()
-            .is_empty(),
+        super::run::source_status(&repo)?.trim().is_empty(),
         "owner changes on main; cannot merge"
     );
     ensure!(

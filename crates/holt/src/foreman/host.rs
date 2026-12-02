@@ -309,6 +309,7 @@ fn publish_tick(core: &Foreman) -> Result<Duration> {
             ensure!(config.git.merge == "pr", "remote publication was disabled");
             let host = config.git.adapter.context("host adapter missing")?;
             let payload: Value = serde_json::from_str(&raw)?;
+            git::git(&repo, &["push", "origin", "main:main"])?;
             git::git(
                 &repo,
                 &[

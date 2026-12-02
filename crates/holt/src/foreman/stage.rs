@@ -561,6 +561,11 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         } else {
             None
         };
+        let machine_lock = core.repo_lock("@machine")?;
+        let machine_guard = machine_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+        let machine = MachineConfig::load(&core.home)?;
         let force_start: bool =
             core.store()?
                 .db
@@ -569,7 +574,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
                 })?;
         let (selected, due) = super::schedule::select_with_pace(
             core,
-            machine,
+            &machine,
             &config,
             &r.stage,
             "S",
@@ -584,11 +589,13 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
                     && !machine
                         .agents
                         .values()
-                        .any(|a| Some(a.adapter.as_str()) != excluded)
+                        .any(|a| a.enabled && Some(a.adapter.as_str()) != excluded)
                 {
                     "Waiting for a different review agent"
                 } else if machine.agents.is_empty() {
                     "No coding agent configured; connect one in Setup"
+                } else if machine.agents.values().all(|agent| !agent.enabled) {
+                    "No enabled coding model; enable one in Setup"
                 } else {
                     "Waiting for account capacity or an account reset"
                 },
@@ -607,6 +614,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             params![r.id, name, account, model, estimate],
         )?;
         core.store()?.start(r.id, &resources)?;
+        drop(machine_guard);
         core.notify();
         let core = core.clone();
         let machine = machine.clone();

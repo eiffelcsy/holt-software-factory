@@ -65,7 +65,7 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
         && !machine
             .agents
             .values()
-            .any(|a| Some(&a.adapter) != builder.as_ref())
+            .any(|a| a.enabled && Some(&a.adapter) != builder.as_ref())
     {
         return Ok(false);
     }

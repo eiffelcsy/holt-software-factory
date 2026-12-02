@@ -71,18 +71,42 @@ pub fn call<T: Serialize, R: serde::de::DeserializeOwned>(
 ) -> Result<R> {
     call_bounded(adapter, method, input, Duration::from_secs(30))
 }
+pub fn call_with_env<T: Serialize, R: serde::de::DeserializeOwned>(
+    adapter: &str,
+    method: &str,
+    input: &T,
+    env: &[(&str, &str)],
+) -> Result<R> {
+    call_bounded_env(adapter, method, input, Duration::from_secs(30), env)
+}
 fn call_bounded<T: Serialize, R: serde::de::DeserializeOwned>(
     adapter: &str,
     method: &str,
     input: &T,
     timeout: Duration,
 ) -> Result<R> {
-    let mut child = Command::new(adapter)
+    call_bounded_env(adapter, method, input, timeout, &[])
+}
+fn call_bounded_env<T: Serialize, R: serde::de::DeserializeOwned>(
+    adapter: &str,
+    method: &str,
+    input: &T,
+    timeout: Duration,
+    env: &[(&str, &str)],
+) -> Result<R> {
+    let mut command = Command::new(adapter);
+    command
         .arg(method)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        if !value.is_empty() {
+            command.env(key, value);
+        }
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("start adapter {adapter}"))?;
     let pid = child.id();

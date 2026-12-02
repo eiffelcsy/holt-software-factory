@@ -25,11 +25,55 @@ pub fn strict(core: &Foreman, project: &str) -> Result<bool> {
         |r| r.get(0),
     )?;
     let reverted:bool=core.store()?.db.query_row("SELECT coalesce((SELECT value FROM metric WHERE project=?1 AND name='revert_rate' ORDER BY rowid DESC LIMIT 1),0)>0.2 AND (SELECT count(*) FROM run WHERE project=?1 AND stage='build' AND status='merged')>=3",[project],|r|r.get(0))?;
-    Ok(count > 0 || reverted)
+    let missed_bugs: bool = core.store()?.db.query_row(
+        "SELECT coalesce((SELECT value FROM metric WHERE project=?1 AND name='missed_bugs' ORDER BY rowid DESC LIMIT 1),0)>0",
+        [project],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0 || reverted || missed_bugs)
 }
 pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()> {
     let repo = core.store()?.project_path(project)?;
     let config = crate::config::ProjectConfig::load(&repo)?;
+    let items = records::item::load(&repo)?;
+    let missed_bugs: f64 = core.store()?.db.query_row(
+        "SELECT coalesce(sum(value),0) FROM metric WHERE project=?1 AND name='audit_missed'",
+        [project],
+        |row| row.get(0),
+    )?;
+    metric(core, project, "missed_bugs", missed_bugs)?;
+    let approved: usize = items
+        .iter()
+        .filter(|(_, item)| {
+            matches!(
+                item.status,
+                Status::Planned | Status::Building | Status::Built | Status::Shipped
+            )
+        })
+        .count();
+    if let Some(direction) = std::fs::read_to_string(repo.join(".factory/direction.md"))
+        .ok()
+        .map(|text| crate::records::direction::Direction::parse(&text))
+        .transpose()?
+    {
+        let off_direction = items
+            .iter()
+            .filter(|(_, item)| {
+                matches!(
+                    item.status,
+                    Status::Planned | Status::Building | Status::Built | Status::Shipped
+                ) && item.pillar.as_deref().map_or(true, |pillar| {
+                    !direction.pillars.contains(&pillar.to_ascii_lowercase())
+                })
+            })
+            .count() as f64;
+        metric(
+            core,
+            project,
+            "work_off_direction",
+            off_direction / approved.max(1) as f64,
+        )?;
+    }
     let (input,output,overhead):(f64,f64,f64)=core.store()?.db.query_row("SELECT coalesce(sum(u.input),0),coalesce(sum(u.output),0),coalesce(sum(CASE WHEN u.stage!='build' THEN u.input+u.output ELSE 0 END),0) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1",[project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let builds: i64 = core.store()?.db.query_row(
         "SELECT count(*) FROM run WHERE project=?1 AND stage='build' AND status='merged'",
@@ -93,7 +137,7 @@ pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()
             &json!({"title":"Health checks need attention","report":health_failures.join("\n\n")}),
         )?;
     }
-    let shipped = records::item::load(&repo)?
+    let shipped = items
         .iter()
         .filter(|(_, i)| i.status == Status::Shipped)
         .count();
@@ -153,7 +197,7 @@ pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()
         core.store()?
             .event(Some(project), "merge_stats", &serde_json::to_string(stats)?)?;
         if stats.duplication > 0.2 && stats.added.saturating_sub(stats.deleted) > 150 {
-            let existing = records::item::load(&repo)?.iter().any(|(_, i)| {
+            let existing = items.iter().any(|(_, i)| {
                 i.source.starts_with("health/")
                     && !matches!(
                         i.status,
@@ -301,5 +345,50 @@ mod tests {
         let config = crate::config::ProjectConfig::load(&repo).unwrap();
         let due = super::super::stage::automatic(&core, "test", &repo, &config).unwrap();
         assert!(due.as_secs() > 360);
+    }
+    #[test]
+    fn digest_flags_direction_drift_and_missed_bugs_raise_review_strictness() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git::git(&repo, &["init", "-b", "main"]).unwrap();
+        records::write_atomic(
+            &repo.join(".factory/config.yaml"),
+            "checks: {quick: [], standard: [{extends: quick}]}\n",
+        )
+        .unwrap();
+        records::write_atomic(&repo.join(".factory/direction.md"), "# Direction\n\n## Vision\nUseful work.\n\n## Pillars\n- **clarity**: plain language\n\n## Now\nShip.\n\n## Never\nNo secrets.\n").unwrap();
+        let mut item = records::item::Item::parse("---\nid: T-1\ntitle: Aligned task\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [works]\nsteps: []\n---\n").unwrap();
+        item.pillar = Some("unknown".into());
+        records::write_atomic(
+            &repo.join(".factory/items/T-1.md"),
+            &item.render("Aligned task.").unwrap(),
+        )
+        .unwrap();
+        run::commit(&repo, "initial", &["."]).unwrap();
+        let core = Foreman::open(&dir.path().join("home")).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path,paused,approved_direction) VALUES('test',?1,1,?2)",
+                params![
+                    repo.to_str().unwrap(),
+                    std::fs::read_to_string(repo.join(".factory/direction.md")).unwrap()
+                ],
+            )
+            .unwrap();
+        record(&core, "test", None).unwrap();
+        let off: f64 = core.store().unwrap().db.query_row(
+            "SELECT value FROM metric WHERE project='test' AND name='work_off_direction' ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(off, 1.);
+        let digest = super::super::report::digest(&core).unwrap();
+        assert!(digest.contains("work off direction (%): 100.0"), "{digest}");
+        metric(&core, "test", "audit_missed", 1.).unwrap();
+        record(&core, "test", None).unwrap();
+        assert!(strict(&core, "test").unwrap());
     }
 }

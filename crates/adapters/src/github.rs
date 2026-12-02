@@ -121,6 +121,16 @@ pub fn run(method: &str, v: &Value) -> Result<Value> {
         }
         "tag_release" => {
             let version = string(v, "version")?;
+            let missing = Command::new("git")
+                .args([
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/tags/{version}"),
+                ])
+                .current_dir(string(v, "repo")?)
+                .status()?;
+            ensure!(missing.success(), "release tag does not exist locally");
             if let Ok(existing) = gh(v, &["release", "view", version, "--json", "url"], None) {
                 return Ok(serde_json::from_str(&existing)?);
             }

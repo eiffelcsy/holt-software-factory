@@ -13,9 +13,7 @@ pub fn clean_main(repo: &Path) -> Result<()> {
         "project must be on main"
     );
     ensure!(
-        git::git(repo, &["status", "--porcelain"])?
-            .trim()
-            .is_empty(),
+        super::run::source_status(repo)?.trim().is_empty(),
         "commit or stash owner changes first"
     );
     Ok(())
@@ -606,5 +604,41 @@ mod tests {
                 .status,
             "interrupted"
         );
+    }
+}
+
+#[cfg(test)]
+mod clean_main_tests {
+    #[test]
+    fn finder_metadata_does_not_block_owner_or_review_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(dir.path().join(".DS_Store"), "finder").unwrap();
+        super::clean_main(dir.path()).unwrap();
+        std::fs::write(dir.path().join("owner.txt"), "owner").unwrap();
+        assert!(super::clean_main(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("commit or stash"));
     }
 }

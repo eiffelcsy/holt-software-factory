@@ -110,9 +110,362 @@ esac"#;
     std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
     adapter
 }
+fn setup_limited_worker(dir: &Path) -> PathBuf {
+    let agent = dir.join("limited-worker.sh");
+    std::fs::write(
+        &agent,
+        r#"#!/bin/sh
+cat >/dev/null
+printf 'partial\n' > partial.txt
+branch=$(git branch --show-current | tr / -)
+cat > .factory/work/"$branch".md <<'LOG'
+---
+item: T-1
+step: 1
+agent: limited
+updated: 2099-01-01T00:00Z
+---
+Done: saved partial.txt
+Next: finish result.txt
+Open: none
+LOG
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Save partial work' >/dev/null
+printf '%s\n' '{"t":"limit","reset_at":null,"reset_after_seconds":3600}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fixture = dir.join("limited-command.json");
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join("limited-adapter");
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
+fn setup_continuing_worker(dir: &Path) -> PathBuf {
+    let agent = dir.join("continuing-worker.sh");
+    std::fs::write(&agent,r#"#!/bin/sh
+cat >/dev/null
+branch=$(git branch --show-current)
+case "$branch" in
+stage/*-review)
+    printf '%s\n' '{"t":"text","s":"{\"pass\":true,\"findings\":[]}"}' '{"t":"done","ok":true,"summary":""}'
+    exit 0
+    ;;
+esac
+test "$(cat partial.txt)" = partial || exit 12
+test -n "$(find .factory/work -type f -exec grep -l 'Next: finish result.txt' {} \;)" || exit 13
+printf 'resumed\n' > result.txt
+log=$(printf '%s' "$branch" | tr / -)
+cat > .factory/work/"$log".md <<'LOG'
+---
+item: T-1
+step: 1
+agent: continuing
+updated: 2099-01-01T00:00Z
+---
+Done: preserved partial.txt and wrote result.txt
+Next: merge
+Open: none
+LOG
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Finish saved work' >/dev/null
+printf '%s\n' '{"t":"usage","input":10,"output":2,"unit":"tokens"}' '{"t":"done","ok":true,"summary":"Resumed and finished"}'
+"#).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fixture = dir.join("continuing-command.json");
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join("continuing-adapter");
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
 #[test]
 fn daemon_builds_a_step_and_preserves_release_gate() {
     build_trial(false, false);
+}
+#[test]
+fn model_switch_persists_without_changing_accounts_or_dispatching_disabled_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    let mut daemon = start(&home);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let config = json!({
+        "agents":{"worker":{"adapter":setup_worker(dir.path()),"accounts":["personal"],"enabled":false}},
+        "accounts":{"personal":{"reserve":0.7,"windows":["5h"],"guess":{"5h":2000000}}},
+        "limits":{"max_parallel_runs":1}
+    });
+    api(&home, "write_machine_config", config);
+    let original = api(&home, "machine_config", json!({}));
+    let question = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(&home, "answer", json!({"id":question,"answer":"approve"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Switch test","kind":"plan"}),
+    );
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":"---\nid: T-1\ntitle: Switch test\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - {n: 1, title: Write result, effort: S, status: planned}\n---\nCreate result.txt.\n"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    let until = Instant::now() + Duration::from_secs(10);
+    let queued = loop {
+        let runs = api(&home, "runs", json!({}));
+        if let Some(row) = runs.as_array().unwrap().iter().find(|r| {
+            r["status"] == "queued"
+                && r["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("No enabled model"))
+        }) {
+            break row.clone();
+        }
+        assert!(Instant::now() < until, "{runs}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(queued["agent"], Value::Null);
+    assert!(!project.join("result.txt").exists());
+    let snapshot = api(&home, "ui_snapshot", json!({"project":"trial"}));
+    assert_eq!(snapshot["run_details"][0]["eligible_accounts"], json!([]));
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    std::fs::remove_file(home.join("holt.sock")).unwrap();
+    let _restarted = start(&home);
+    let persisted = api(&home, "machine_config", json!({}));
+    assert_eq!(persisted, original);
+    let enabled = api(
+        &home,
+        "set_agent_enabled",
+        json!({"name":"worker","enabled":true}),
+    );
+    assert_eq!(enabled["agents"]["worker"]["enabled"], true);
+    assert_eq!(enabled["accounts"], original["accounts"]);
+    assert_eq!(
+        enabled["agents"]["worker"]["adapter"],
+        original["agents"]["worker"]["adapter"]
+    );
+    let finished = wait_stage(&home, &queued["id"]);
+    assert_eq!(finished["status"], "merged", "{finished}");
+    assert_eq!(finished["agent"], "worker");
+    let disabled = api(
+        &home,
+        "set_agent_enabled",
+        json!({"name":"worker","enabled":false}),
+    );
+    assert_eq!(disabled["accounts"], original["accounts"]);
+    assert_eq!(disabled["agents"]["worker"]["enabled"], false);
+    assert_eq!(
+        request(
+            &home,
+            "set_agent_enabled",
+            json!({"name":"unknown","enabled":false})
+        )["ok"],
+        false
+    );
+}
+#[test]
+fn account_profiles_can_be_added_renamed_linked_and_removed_without_active_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    api(
+        &home,
+        "write_machine_config",
+        json!({
+            "agents":{
+                "first":{"adapter":setup_worker(dir.path()),"accounts":[]},
+                "second":{"adapter":setup_worker(dir.path()),"accounts":[]}
+            },
+            "accounts":{},
+            "limits":{"max_parallel_runs":1}
+        }),
+    );
+    let added = api(
+        &home,
+        "add_account",
+        json!({"id":"Work Plan","model":"first"}),
+    );
+    assert_eq!(added["agents"]["first"]["accounts"], json!(["work-plan"]));
+    assert!(added["accounts"]["work-plan"].is_object());
+    let renamed = api(
+        &home,
+        "rename_account",
+        json!({"id":"work-plan","name":"Owner Plan"}),
+    );
+    assert_eq!(
+        renamed["agents"]["first"]["accounts"],
+        json!(["owner-plan"])
+    );
+    assert_eq!(renamed["accounts"]["work-plan"], Value::Null);
+    let linked = api(
+        &home,
+        "link_account",
+        json!({"id":"owner-plan","model":"second"}),
+    );
+    assert_eq!(
+        linked["agents"]["second"]["accounts"],
+        json!(["owner-plan"])
+    );
+    api(
+        &home,
+        "add_account",
+        json!({"id":"fallback-account","model":"second"}),
+    );
+    let unlinked = api(
+        &home,
+        "unlink_account",
+        json!({"id":"owner-plan","model":"second"}),
+    );
+    assert_eq!(
+        unlinked["agents"]["second"]["accounts"],
+        json!(["fallback-account"])
+    );
+    assert!(unlinked["accounts"]["owner-plan"].is_object());
+    let removed = api(&home, "remove_account", json!({"id":"owner-plan"}));
+    assert_eq!(removed["agents"]["first"]["accounts"], json!([]));
+    assert_eq!(
+        removed["agents"]["second"]["accounts"],
+        json!(["fallback-account"])
+    );
+    assert_eq!(removed["accounts"]["owner-plan"], Value::Null);
+    assert_eq!(
+        request(
+            &home,
+            "add_account",
+            json!({"id":"Bad Name!","model":"missing"})
+        )["ok"],
+        false
+    );
+}
+#[test]
+fn a_second_vendor_resumes_the_exact_step_worklog_after_a_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [], standard: [{extends: quick}]}\nroute: {build: [limited, continuing]}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "cross-vendor fixture",
+        ],
+    );
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({
+            "agents": {
+                "limited": {"adapter": setup_limited_worker(dir.path()), "accounts": ["limited"]},
+                "continuing": {"adapter": setup_continuing_worker(dir.path()), "accounts": ["continuing"]}
+            },
+            "accounts": {
+                "limited": {"windows": ["5h"], "guess": {"5h": 2000000}},
+                "continuing": {"windows": ["5h"], "guess": {"5h": 2000000}}
+            },
+            "limits": {"max_parallel_runs": 1, "verify_tries": 1}
+        }),
+    );
+    api(
+        &home,
+        "add_project",
+        json!({"path": project, "name": "trial"}),
+    );
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(
+        &home,
+        "answer",
+        json!({"id": direction, "answer": "approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project": "trial", "title": "Resume across vendors", "kind": "plan"}),
+    );
+    let text = "---\nid: T-1\ntitle: Resume across vendors\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Finish saved work, effort: S, status: planned }\n---\nPreserve partial work and finish it.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project": "trial", "id": "T-1", "text": text}),
+    );
+    api(&home, "resume", json!({"project": "trial"}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let merged = loop {
+        let rows = api(&home, "runs", json!({}));
+        let builds: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["stage"] == "build")
+            .cloned()
+            .collect();
+        if builds.len() == 1 && builds[0]["status"] == "merged" {
+            break builds[0].clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cross-vendor runs timed out: {rows}; log: {}",
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(merged["agent"], "continuing");
+    assert_eq!(merged["branch"], "t-1/1-finish-saved-work");
+    assert!(api(&home, "events", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("wait for account or next route"))));
+    assert_eq!(
+        std::fs::read_to_string(project.join("partial.txt")).unwrap(),
+        "partial\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("result.txt")).unwrap(),
+        "resumed\n"
+    );
+    let worklog = holt::git::git(
+        &project,
+        &[
+            "show",
+            "t-1/1-finish-saved-work:.factory/work/t-1-1-finish-saved-work.md",
+        ],
+    )
+    .unwrap();
+    assert!(worklog.contains("agent: continuing"));
+    assert_eq!(
+        api(&home, "item", json!({"project": "trial", "id": "T-1"}))["record"]["status"],
+        "built"
+    );
 }
 #[test]
 fn irreversible_and_guarded_changes_wait_for_separate_owner_approvals() {
@@ -828,6 +1181,21 @@ fn native_instruments_expose_real_state_without_scheduling_or_approving_work() {
             == false
     );
     assert!(api(&home, "project_config", json!({"project":"trial"}))["text"].is_string());
+    let store = holt::state::Store::open(&home).unwrap();
+    let run = store.enqueue("trial", "T-99", 1).unwrap();
+    store.db.execute(
+        "INSERT INTO usage(at,run,account,stage,input,output,units) VALUES(?1,?2,'personal','build',100,20,120),(?1,?2,'paid','build',250,50,0.5)",
+        rusqlite::params![holt::state::now(),run],
+    ).unwrap();
+    drop(store);
+    let measured = api(&home, "ui_snapshot", json!({"project":"trial"}));
+    assert_eq!(measured["stages"][0]["units"], 420.);
+    assert_eq!(measured["stages"][0]["runs"], 1);
+    assert_eq!(measured["projects_usage"][0]["units_7d"], 420.);
+    assert_eq!(
+        api(&home, "status", json!({}))["projects"][0]["paused"],
+        true
+    );
 }
 
 #[test]

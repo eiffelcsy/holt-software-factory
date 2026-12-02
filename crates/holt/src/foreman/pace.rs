@@ -229,6 +229,7 @@ fn available(
     }
     Ok(true)
 }
+/// Record a provider-reported window percentage and reset without manufacturing token counts.
 pub fn limit(
     store: &Store,
     name: &str,
@@ -498,13 +499,8 @@ pub fn telemetry(store: &Store, name: &str, a: &Account, now: Timestamp) -> Resu
             "reset":Timestamp::from_second(from+span)?.to_string(),"capacity":size(&data,a,w),
             "learned":data["sizes"][w].is_number(),"used":spent(store,name,from,now.as_second()+1)?,"reserved":reservation}))
     }).collect::<Result<Vec<_>>>()?;
-    let month = now.to_zoned(jiff::tz::TimeZone::system());
-    let month_start = format!("{:04}-{:02}-01", month.year(), month.month());
-    let month_used: f64 = store.db.query_row(
-        "SELECT coalesce(sum(units),0) FROM usage WHERE account=?1 AND date(at,'localtime')>=?2",
-        params![name, month_start],
-        |r| r.get(0),
-    )?;
+    let (month_start, _) = month(now)?;
+    let month_used = spent(store, name, month_start, now.as_second() + 1)?;
     let empty: Option<String> = store
         .db
         .query_row(

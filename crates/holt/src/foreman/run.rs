@@ -17,6 +17,61 @@ use std::{
 fn binary() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
+pub(super) fn source_status(repo: &Path) -> Result<String> {
+    git::git(
+        repo,
+        &[
+            "-c",
+            "core.excludesFile=/dev/null",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            ".",
+            ":(exclude).DS_Store",
+            ":(exclude)**/.DS_Store",
+            ":(exclude)Icon\r",
+            ":(exclude)**/Icon\r",
+        ],
+    )
+}
+#[cfg(test)]
+pub(super) mod source_status_tests {
+    use super::source_status;
+
+    #[test]
+    fn finder_metadata_is_not_owner_source_but_every_other_untracked_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(repo.join(".DS_Store"), "finder").unwrap();
+        std::fs::create_dir(repo.join("nested")).unwrap();
+        std::fs::write(repo.join("nested/.DS_Store"), "finder").unwrap();
+        assert!(source_status(repo).unwrap().trim().is_empty());
+        std::fs::write(repo.join("owner.txt"), "owner content").unwrap();
+        assert!(source_status(repo).unwrap().contains("?? owner.txt"));
+    }
+}
 pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
     commit_inner(repo, message, paths, None)
 }
@@ -260,9 +315,7 @@ pub fn execute(
             "project must be on main"
         );
         ensure!(
-            git::git(&repo, &["status", "--porcelain"])?
-                .trim()
-                .is_empty(),
+            source_status(&repo)?.trim().is_empty(),
             "project has uncommitted owner changes"
         );
         let rows = records::item::load(&repo)?;
@@ -409,10 +462,7 @@ pub fn execute(
             .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
     ensure!(status == "checking", "verification stopped");
     // Agent sandboxes may protect git metadata; the foreman records verified output in that case.
-    if !git::git(&worktree, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
+    if !source_status(&worktree)?.trim().is_empty() {
         commit(
             &worktree,
             &format!("Build {}/{}", run.item, run.step),
