@@ -11,19 +11,20 @@ scripts/build-app.sh
 python3 scripts/start-trial.py
 ```
 
-The launcher opens `dist/Holt.app` with an isolated, paused demo repo in `trial/demo` and state in `trial/state`.
+The launcher opens `~/Applications/Holt.app` (falling back to `dist/Holt.app`) with an isolated demo repo in `trial/demo` and state in `trial/state`.
 It makes no model calls. In Bridge, review and approve the direction, then Start project to run the prepared
 one-step task with your signed-in Codex CLI. See [the trial guide](docs/trial.md).
 
-Real Codex acceptance passed: one prepared build, then an approved idea → model plan → build → tests → local
-merge. The demo now has About and local-only footer sections, with three passing Node tests. Its changes remain
-in the isolated demo repository.
+Real Codex planning, builds, checks, local merges, direction, research, prioritisation, review recovery, owner
+work and releases have passed acceptance. The demo has six passing Node tests. GitHub issue import, PR/check
+merging and release publication passed in a private test repository, and Codex work passed Antigravity general
+and security reviews. Evidence is in [.factory/checks/local-acceptance.md](.factory/checks/local-acceptance.md).
 
-The next implementation slices include typed direction/research/prioritisation, account pacing and reservations,
-risk-based reviews, measured health, scheduled owner sittings, local device claims and a persisted host PR queue.
-Host merge, publication and issue import pass tests against a temporary bare Git remote; no live GitHub write was made. Native tray controls and a sitting notification adapter are included. Full acceptance is tracked
-honestly in [.factory/items/](.factory/items/); signed updates, live cross-vendor runs and physical hardware trials
-are still pending.
+Typed proposals, account pacing/reservations, risk-based reviews, measured health, owner sittings, device locks
+and a persisted host queue are implemented. **Setup → Models** manages connected CLI agents and their On/Off
+switches while retaining accounts and routes. Native tray controls and a sitting notification adapter are included.
+Real mid-step vendor continuation, extended unattended/live-provider calibration, signed distribution/updates
+and physical-device acceptance remain open in [.factory/items/](.factory/items/).
 
 Core build and validation:
 

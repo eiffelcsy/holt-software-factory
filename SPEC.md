@@ -611,6 +611,51 @@ log only when a passing standard-verification record binds the exact clean commi
 file or untracked source still requires a fresh log. Use one explicit timestamp for the foreman’s post-rebase
 log refresh and its commit, preventing a second-boundary race from requeueing a valid build. Effort S.
 
+H-4/H-10 continuation: prove mid-step continuation from one adapter to another through the shared branch and
+work log, and expose real stage/project usage in the native wheel without duplicate pacing logic. Effort S–M.
+
+Models setup: replace separate connection buttons with one connected-first model directory. Let the owner enable
+or disable a configured model without deleting its adapter/accounts, and show live install, sign-in, account and
+stage information. Disabled models are excluded from scheduling and review routing. Effort S.
+
+Models acceptance: refresh saved connection state immediately after toggle/connect, keep CLI probes confined to
+the Models view, include custom aliases and explicit route/model names, and validate persistent off/on plus
+disabled build/review fallback against the daemon and native app. Preserve active work and account cooldowns.
+
+H-5/H-7 reliability: add a bounded isolated daemon soak with deterministic adapters, repeated build/check/review/
+merge/release cycles, alternating enabled connections and periodic restarts. Persist progress and failures; keep
+this measured runtime evidence separate from live-model quota calibration and real cross-vendor acceptance.
+
+Reporting acceptance: derive non-build overhead from reported input/output tokens, keep dollar caps separate,
+use UTC monthly boundaries consistently, show observed health and actual queue/pause reasons, and omit absent
+measurements. Missed-bug evidence comes from recorded audit findings, never a connection/source-name heuristic.
+
+Desktop reopen: explicitly show the main window on startup and macOS reopen events; closing to the tray must
+not leave an ordinary relaunch with only a hidden window. Keep the foreman and existing pause state separate.
+
+Custom model connections: support owner-defined OpenAI-compatible HTTPS chat endpoints in Models. Store the API
+key only in the owner's macOS Keychain; configuration holds a Keychain reference, never the secret. Require a
+model name, allowlist network access to the entered endpoint, redact secrets from logs/errors, report provider
+usage when present, and route only explicit project stages. Reversible and disposable for local use; connection
+testing must not ask the model to edit or execute code.
+
+Models and accounts usability: group the model directory by provider with a compact searchable list and a narrow
+selection rail, adapted from Magpie’s Agents model picker. Keep shipped presets to the main coding agents and
+owner-defined API connections. Show how each account connects to a model and expose add, rename, console login,
+reserve/owner-hours/cap editing and safe removal; refuse removal while active work still references it.
+
+Subscription usage correction: read current account percentages/reset times through each adapter’s optional quota method. Codex uses account/rateLimits/read through its signed-in CLI; do not scan chat history or infer provider capacity from tokens. Keep scheduling estimates separate, label freshness/unavailable states, and retain the clock dial. Effort S–M.
+
+Usage/routing presentation (M): adapt Magpie’s Overview allowance cards, period totals, trend and model/account rows while retaining Holt’s clock dials. Stage pills select the live source → Holt → account diagram; animate only dispatched workers. Route groups are compact expandable rows with the existing validated save path. Provider quotas and Holt-only run/token accounting remain explicitly separate; unavailable figures stay unavailable.
+
+Custom provider setup repair (M): expose Add provider at the top of Models, accept an OpenAI-compatible base URL or completion endpoint, store the key in Keychain, refresh the saved connection immediately, and pass the selected connection reference/key to its adapter. Preserve exact model IDs including slashes/hyphens and default to saving without changing project routes. Verify with disposable credentials and no paid calls.
+
+Custom API builds (M): add a bounded chat-completions tool loop with worktree file inspection/editing and sandboxed test commands. Keep command environments free of credentials, enforce turn/token/output/time caps, retain per-turn usage, and leave verification/merge gates with the foreman. Existing connections can opt into build without re-entering their Keychain key. Accept with deterministic adversarial fixtures and a disposable live-provider build when available.
+
+Finder metadata (S): macOS `.DS_Store` and `Icon\r` files are filesystem browsing metadata, not owner source changes. Exclude them from Holt's clean-main and worker-output checks while retaining strict rejection of every other tracked or untracked change.
+
+GitHub release completion (S): in PR mode, publication pushes the release commit on `main` before creating the remote tag and release. A remote tag alone does not count as shipped when its commit is absent from remote `main`.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

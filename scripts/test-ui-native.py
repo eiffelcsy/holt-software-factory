@@ -38,6 +38,7 @@ seed['status']['projects'] = [p for p in seed['status']['projects'] if p['name']
 if not seed['status']['projects']:
     raise SystemExit('Unknown project')
 seed.update({m: call(m, {'project': args.project}) for m in ['ui_snapshot', 'items', 'docs', 'direction', 'health']})
+seed['route_snapshot'] = call('route_snapshot', {'project': args.project})
 for item in seed['items']:
     for method in ['item', 'ui_item']:
         value = call(method, {'project': args.project, 'id': item['id']})
@@ -52,3 +53,7 @@ seed_file = args.output / 'seed.json'
 seed_file.write_text(json.dumps(seed))
 seed_file.chmod(0o600)
 subprocess.run(['swift', str(root / 'scripts/test-ui-native.swift'), str(root / 'app/src'), str(seed_file), str(args.output)], check=True)
+
+result = json.loads((args.output / 'result.json').read_text())
+if result.get('failures'):
+    raise SystemExit(f"Native acceptance failed: {len(result['failures'])} failures; see {args.output / 'result.json'}")

@@ -5,7 +5,9 @@ paths: [app/**, scripts/**]
 # Local trial
 
 Build with `scripts/build-app.sh`; open with `python3 scripts/start-trial.py`.
-The verified installed app is `~/Applications/Holt.app`; the distribution copy is `dist/Holt.app`. The launcher uses `trial/state` instead of the normal `~/.holt` state,
+The verified installed app is `~/Applications/Holt.app`; `dist/Holt.app` links to that copy to avoid synced-folder
+metadata invalidating its signature. `dist/Holt-local.zip` contains the standalone bundle.
+The launcher uses `trial/state` instead of the normal `~/.holt` state,
 registers a small website in `trial/demo`, and leaves it paused. Nothing is pushed to a remote.
 
 ## Try the prepared task
@@ -74,3 +76,124 @@ A later documentation step is not required prematurely. Re-review checks an exis
 coding run; a clean, head-bound verification receipt keeps a foreman-recorded work log valid.
 Live direction approval and a measured health/refactor loop passed; current evidence and remaining external
 checks are in `.factory/checks/local-acceptance.md`.
+
+## Models and reliability — 2026-12-02
+
+Open **Setup → Models**. The searchable directory follows Magpie’s provider rail: OpenAI, Google, Anthropic and
+custom connections. Connected providers come first, and each row shows connection state, reported version,
+project routes, accounts and reserve. Shipped presets are limited to Codex, Antigravity, Gemini CLI and Claude
+Code. **Add** configures a preset without creating a second connection-button area.
+
+On/Off is saved immediately. Off excludes the connection from new build, planning, research, prioritisation and
+review routing while retaining its adapters, accounts, quotas, routes and running work. Specific model names come
+from project routes; CLI defaults are labelled. **Info** shows the reported version, sign-in state, accounts and
+login command. Checking status makes no model request. Normal Bridge and Board refreshes do not run CLI probes.
+
+Accounts are quota and pacing profiles attached to model connections. They are not separate API credentials and
+they do not contain the CLI login. Setup shows **Attached** or **Detached**, the connections using each profile,
+and controls to add, rename, attach, detach and delete. A model must retain at least one account, and an account
+cannot be detached or deleted while active or queued work references it. **Connection info** explains where the
+actual login or Keychain credential lives. Owner hours and reserve keep subscription capacity available to you;
+the monthly USD cap applies only when a provider reports dollar usage.
+
+### Bring your own API
+
+Open Models → **Custom model** and enter:
+
+- an OpenAI-compatible HTTPS endpoint, normally the vendor's `/v1/chat/completions` URL;
+- the provider's exact model ID;
+- the API key.
+
+The key is stored in your login macOS Keychain. Holt's YAML contains only a Keychain locator. The endpoint is
+called from the worker with TLS, an explicit timeout and no redirects. The API sees the prompt and repository
+text Holt sends to that stage; review the endpoint before routing private code there. Custom connections can run
+planning, direction, research, prioritisation, review and build. Builds use Holt's bounded coding tool loop
+with a model that supports function tools. The connection dialog can assign build or build/review routes,
+or save the connection without changing routes.
+
+The API key is absent from the app's config, logs, usage database and Git. It is passed to the local adapter only
+while a request is running. A custom endpoint is trusted with the prompt content sent there; use a provider whose
+data policy you accept. Local endpoint testing validates URL/Keychain presence and makes no paid model request.
+The custom row’s **Test** button reports only Keychain presence and the endpoint host. **Remove** deletes the
+connection, its pacing account and its Keychain item. Saving a connection for selected stages merges those
+project routes with the existing route map; it does not replace unrelated build or review choices.
+
+The local reliability soak uses its own disposable repository, home and copied binary. It alternates enabled
+fixture connections, runs checks/reviews/merges/releases, and periodically restarts the daemon. It never calls
+Codex, Antigravity or another model:
+
+```sh
+python3 scripts/soak-local.py --output "$PWD/trial/soak-new" --duration-seconds 28800
+```
+
+The output directory must be new. Read its `summary.json` for status, cycle count, restarts and errors; `soak.pid`
+identifies the controller. TERM stops it and its own daemon. A short smoke run passed two full cycles and two
+restarts. A second two-cycle run with one restart also passed after the current model/account changes. Extended
+local execution and live-provider calibration are separate checks; neither is inferred from those smoke runs.
+
+## Usage and routing — 2026-12-02
+
+Usage now has two routing/request panels adapted from Magpie. **Routing · live and recent** shows the latest
+actual run records, the selected or requested connection and current status. A queued or waiting run explains its
+provider capacity reason inline and in Now. **Requests · reported usage** lists the latest actual CLI usage
+reports with run, account and reported input/output tokens. It shows reported samples only, not invented
+throughput.
+
+Account selection now prefers the subscription furthest below its window before falling back to the original
+pacing/reset order; paid USD accounts remain last. Selection still respects hard windows, monthly caps, reserves,
+cooldowns, owner hours, model enablement and the stage route. Existing run controls and merge/release gates are
+unchanged.
+
+## Subscription meters — 2026-12-02
+
+Usage reads Codex’s current subscription percentages and reset times through the signed-in CLI’s
+`account/rateLimits/read` service, cached for 30 seconds. No coding run is started. The 5h and 7d meters
+and clock dial show provider percentages, source and fetch time; expired readings request refresh.
+Sign-in/network failures show unavailable rather than zero. Other adapters currently show unavailable.
+The request ledger and configured token budgets remain Holt-only accounting, separate from subscription
+usage; these estimates still drive scheduler pacing. Named pacing profiles do not select different CLI logins.
+
+## Usage overview and routing layout — 2026-12-02
+
+Usage keeps the clock dials above a Magpie-style Overview: provider allowance cards, Used/Left,
+24-hour/7-day/30-day activity filters, call/token totals, daily bars and model/account tables.
+Calls count distinct Holt runs with usage reports, not hidden CLI HTTP requests. Allowances include
+external subscription use; activity is Holt-only across projects. Missing quotas/costs remain unavailable.
+Raw request and routing records expand below the overview.
+
+Models uses stage pills above the source → Holt → connection diagram. Dashed paths and Holt packets
+animate only assigned starting/running workers while the project is unpaused, and respect Reduce Motion.
+Queued/checking work does not animate. Route groups start compact; expand a row to edit and save its
+ordered connections/model IDs. Automatic and different-vendor policies remain labelled.
+
+## Add an API provider — 2026-12-02
+
+Open **Models → + Add provider** at the top. Enter a connection name, HTTPS base URL
+(for example `https://provider.example/v1`), exact model ID and API key. A full
+`/chat/completions` endpoint also works. Holt appends `/v1/chat/completions` to a bare
+host, or `/chat/completions` to an existing base path. This is the OpenAI-compatible
+chat-completions protocol; other native provider protocols are not implied.
+
+The default saves the connection without changing project routes. Alternatively select
+build, build/review, planning, review or both. The new provider appears immediately under Custom connection;
+expand a route group to select it later. API keys stay in macOS Keychain. Custom APIs
+support proposal/review stages and coding builds. The Test action
+checks local configuration/Keychain presence without making a paid request.
+
+Custom API builds provide list/read/write/edit tools and a command tool for tests. Commands run in a
+macOS sandbox with writes restricted to the step's worktree and a private temporary directory.
+Network access, host credentials and Git metadata are unavailable to commands. Install dependencies
+beforehand; the foreman records commits and independently verifies/merges the result. Tool output,
+file sizes, command duration, model turns and tokens are bounded. Tokens are reported after every
+provider response. Existing proposal-only connections offer **Enable builds** without re-entering keys.
+
+### Autonomous GitHub shipping
+
+The trial demo is connected to the private
+[`shiangking/holt-demo-autonomous-20261202`](https://github.com/shiangking/holt-demo-autonomous-20261202)
+repository. Its project config uses `git.merge: pr` and the installed `holt-host-github` adapter.
+Builds use the configured custom-model route, model review runs at the exact verified branch head,
+and Holt opens a pull request only after local verification. The remote CI check must complete
+successfully at the recorded head before Holt merges the PR. Merge updates local `main`; the release
+approval then pushes the release commit and tag, creates the GitHub release and closes linked issues.
+The GitHub CLI login stays in its own credential store and is not exposed to worker commands.

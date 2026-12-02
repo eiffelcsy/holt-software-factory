@@ -9,7 +9,7 @@ bundle="$package_dir/Holt.app"
 app="$bundle/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/bin"
 cp app/src-tauri/target/release/holt-ui "$app/MacOS/Holt"
-for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-agent-antigravity holt-host-github holt-notify-macos; do
+for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-agent-antigravity holt-agent-custom holt-host-github holt-notify-macos; do
     cp "target/release/$binary" "$app/Resources/bin/$binary"
 done
 cp app/src-tauri/icons/icon.png "$app/Resources/icon.png"
@@ -41,6 +41,15 @@ fi
 ditto --noextattr --norsrc "$bundle" "$install"
 xattr -cr "$install"
 codesign --verify --deep --strict "$install"
-ditto --noextattr --norsrc "$bundle" dist/Holt.app
+preview="dist/Holt.app"
+if test -L "$preview"; then
+    rm "$preview"
+elif test -e "$preview"; then
+    identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$preview/Contents/Info.plist")
+    test "$identifier" = dev.holt.app || { printf 'Another app already exists at %s\n' "$preview" >&2; exit 1; }
+    mv "$preview" "$package_dir/previous-Holt.app"
+fi
+ln -s "$install" "$preview"
+codesign --verify --deep --strict "$preview"
 ditto -c -k --keepParent --noextattr --norsrc "$bundle" dist/Holt-local.zip
 printf 'Installed %s; packaged %s/dist/Holt-local.zip\n' "$install" "$(pwd)"
