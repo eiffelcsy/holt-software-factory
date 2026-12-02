@@ -2,15 +2,70 @@
 use super::*;
 use crate::config::ProjectConfig;
 
+// Adapters own provider-specific protocols. Cache briefly so ordinary UI refreshes are inexpensive.
+fn provider_usage(adapter: &str) -> Value {
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    type Cache = BTreeMap<String, (Instant, Value)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(cache) = cache.lock() {
+        if let Some((at, report)) = cache.get(adapter) {
+            if at.elapsed() < Duration::from_secs(30) {
+                return report.clone();
+            }
+        }
+    }
+    let report = crate::adapter::call::<_, Value>(adapter, "quota", &json!({}))
+        .ok().filter(|value| value.is_object())
+        .unwrap_or_else(|| json!({"available":false,"reason":"Subscription limits unavailable from this adapter"}));
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(adapter.into(), (Instant::now(), report.clone()));
+    }
+    report
+}
+
 pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let path = core.store()?.project_path(project)?;
     let config = ProjectConfig::load(&path)?;
     let machine = MachineConfig::load(&core.home)?;
     let now = jiff::Timestamp::now();
     let store = core.store()?;
+    let provider_usage = machine
+        .agents
+        .iter()
+        .map(|(name, agent)| (name.clone(), provider_usage(&agent.adapter)))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let mut accounts = Vec::new();
     for (name, account) in &machine.accounts {
         let mut value = foreman::pace::telemetry(&store, name, account, now)?;
+        let reports = machine
+            .agents
+            .iter()
+            .filter(|(_, agent)| agent.accounts.contains(name))
+            .filter_map(|(agent, _)| provider_usage.get(agent))
+            .collect::<Vec<_>>();
+        value["provider_usage"] = reports
+            .iter()
+            .find(|report| report["available"] == true)
+            .copied()
+            .or_else(|| reports.first().copied())
+            .cloned()
+            .unwrap_or_else(
+                || json!({"available":false,"reason":"No connection reports subscription limits"}),
+            );
+        let (samples, input, output, cache_read): (i64, i64, i64, i64) = store.db.query_row(
+            "SELECT count(*),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0) FROM usage WHERE account=?1 AND julianday(at)>=julianday('now','-30 days')",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        value["samples_30d"] = json!(samples);
+        value["input_30d"] = json!(input);
+        value["output_30d"] = json!(output);
+        value["cache_read_30d"] = json!(cache_read);
         value["agents"] = json!(machine
             .agents
             .iter()
@@ -34,6 +89,48 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND julianday(coalesce(ended,?1))>=julianday('now','-1 day') ORDER BY id DESC LIMIT 1000")?;
     let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
+    let mut q=store.db.prepare("SELECT coalesce(u.stage,'build'),coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1 AND julianday(u.at)>=julianday('now','-30 days') GROUP BY coalesce(u.stage,'build') ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let stages=q.query_map([project],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT r.project,coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE julianday(u.at)>=julianday('now','-7 days') GROUP BY r.project ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let projects_usage=q.query_map([],|r|Ok(json!({"project":r.get::<_,String>(0)?,"units_7d":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut route_log: Vec<Value> = Vec::new();
+    {
+        let mut query = store.db.prepare(
+            "SELECT id,project,item,stage,status,agent,account,model,summary,started,ended FROM run WHERE project=?1 ORDER BY id DESC LIMIT 200",
+        )?;
+        let rows=query.query_map([project],|r|Ok(json!({
+            "id":r.get::<_,i64>(0)?,"project":r.get::<_,String>(1)?,"item":r.get::<_,String>(2)?,
+            "stage":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"agent":r.get::<_,Option<String>>(5)?,
+            "account":r.get::<_,Option<String>>(6)?,"model":r.get::<_,Option<String>>(7)?,
+            "summary":r.get::<_,Option<String>>(8)?,"started":r.get::<_,Option<String>>(9)?,
+            "ended":r.get::<_,Option<String>>(10)?
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for run in rows {
+            let id = run["id"].as_i64().unwrap_or_default();
+            let item = run["item"].as_str().unwrap_or("");
+            let stage = run["stage"].as_str().unwrap_or("");
+            let status = run["status"].as_str().unwrap_or("");
+            let summary = run["summary"].clone();
+            let route: Vec<String> = config
+                .route
+                .get(stage)
+                .and_then(|route| match route {
+                    crate::config::AgentRoute::Agents(names) => Some(names.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| machine.agents.keys().cloned().collect());
+            let selected = !run["agent"].is_null();
+            route_log.push(json!({
+                "id":id,"started":run["started"],"ended":run["ended"],"project":project,"item":item,"stage":stage,"status":status,
+                "requested":if run["agent"].is_null() {json!("foreman")} else {run["agent"].clone()},
+                "selected":selected,"agent":run["agent"],"account":run["account"],"model":run["model"],
+                "route":route,"reason":summary
+            }));
+        }
+    }
     for run in &mut details {
         let request = if run["stage"] == "review" {
             bounded(
@@ -58,6 +155,7 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
         let accounts = workers
             .iter()
             .filter_map(|name| machine.agents.get(name.split(':').next().unwrap_or(name)))
+            .filter(|agent| agent.enabled)
             .filter(|a| {
                 request["different"] != true
                     || request["builder_adapter"].as_str() != Some(a.adapter.as_str())
@@ -69,7 +167,7 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     }
     drop(store);
     Ok(
-        json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"events":events,"run_details":details,"account_sessions":sessions,
+        json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"stages":stages,"projects_usage":projects_usage,"events":events,"run_details":details,"account_sessions":sessions,"routing_log":route_log,
         "reviews":reviews,"health":foreman::health::view(core,project)?,"ready":records::ready::list(&path)?,
         "direction":std::fs::read_to_string(path.join(".factory/direction.md"))?,
         "decisions":foreman::report::decisions(&path)?,"budget_overhead":config.budget.overhead,
@@ -201,5 +299,20 @@ mod tests {
         assert_eq!(data["windows"][0]["reset"], "2026-12-01T15:00:00Z");
         assert_eq!(data["windows"][0]["learned"], false);
         assert_eq!(data["reserved"], 0.);
+    }
+    #[test]
+    fn monthly_telemetry_uses_the_same_utc_month_boundary_as_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state::Store::open(dir.path()).unwrap();
+        let account = config::Account {
+            windows: vec![],
+            monthly_cap_usd: Some(10.),
+            ..config::Account::default()
+        };
+        store.db.execute("INSERT INTO usage(at,account,units) VALUES('2026-11-30T23:59:00Z','paid',2),('2026-12-01T00:01:00Z','paid',0.5),('2026-12-02T00:00:00Z','paid',3)",[]).unwrap();
+        let now = "2026-12-01T00:02:00Z".parse().unwrap();
+        let measured = foreman::pace::telemetry(&store, "paid", &account, now).unwrap();
+        assert_eq!(measured["month_used"], 0.5);
+        assert!(foreman::pace::can_finish(&store, "paid", &account, 1., now).unwrap());
     }
 }
