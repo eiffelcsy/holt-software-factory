@@ -10,7 +10,7 @@ CI and release shipping can be enabled per project. Public packaging and product
 
 ## Clone and build
 
-Prerequisites: macOS 13 or newer, Rust stable, Cargo, Node.js 22+, Git and Xcode Command Line Tools. Optional
+Prerequisites: macOS 11 or newer for the preview app, Rust stable, Cargo, Node.js 22+, Git and Xcode Command Line Tools. The portable `holt` core and its tests also build on Linux, but the native desktop bundle is currently macOS-only. Optional
 provider CLIs (`codex`, `agy`, `claude`, `gemini`) or an OpenAI-compatible API connection may be used.
 
 ```sh
@@ -50,7 +50,8 @@ node --experimental-vm-modules --test app/tests/main.test.mjs
 
 See [the trial guide](docs/trial.md) for controls, troubleshooting, provider behavior and exact acceptance limits.
 The demo is practical but not a signed consumer release: rebuilding the ad-hoc-signed app can trigger another
-macOS Keychain permission prompt.
+macOS Keychain permission prompt. The default trial database is disposable and ignored by Git; switch to your
+normal `~/.holt` state only after reviewing the trial guide.
 
 Real Codex planning, builds, checks, local merges, direction, research, prioritisation, review recovery, owner
 work and releases have passed acceptance. The demo has seven passing Node tests. GitHub issue import, PR/check
