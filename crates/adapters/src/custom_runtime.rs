@@ -281,11 +281,14 @@ impl Tools {
                 }
             }
             if let Ok(developer_dir) = std::env::var("DEVELOPER_DIR") {
-                readable.push(developer_dir);
+                allow_xcode_bundle(&mut readable, &developer_dir);
             }
             if let Ok(output) = Command::new("/usr/bin/xcode-select").arg("-p").output() {
                 if output.status.success() {
-                    readable.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
+                    allow_xcode_bundle(
+                        &mut readable,
+                        String::from_utf8_lossy(&output.stdout).trim(),
+                    );
                 }
             }
             let rules = readable
@@ -344,6 +347,20 @@ impl Tools {
         })();
         let _ = fs::remove_dir_all(temp);
         outcome
+    }
+}
+
+fn allow_xcode_bundle(paths: &mut Vec<String>, developer: &str) {
+    paths.push(developer.to_string());
+    let path = Path::new(developer);
+    for ancestor in path.ancestors() {
+        if ancestor
+            .extension()
+            .is_some_and(|extension| extension == "app")
+        {
+            paths.push(ancestor.to_string_lossy().into_owned());
+            break;
+        }
     }
 }
 
