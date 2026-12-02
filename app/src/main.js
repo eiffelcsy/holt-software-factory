@@ -1,13 +1,24 @@
+import {routingVisual} from './routing.js';
+import {usageOverview} from './usage.js';
 import {esc,fmt,compact,active,waiting,button,badge,empty,frame,time,date,value,percent,glyph,ring,spark,stageRing,dial,engine} from './visuals.js';
+import {modelDirectory,modelDirectoryContent,modelPanel} from './models.js';
 const invoke = (...args) => window.__TAURI__.core.invoke(...args);
 const api = (method, params = {}) => invoke('api', {method, params});
 const $ = s => document.querySelector(s);
 const popover=typeof location!=='undefined' && new URLSearchParams(location.search).has('popover');
 if(popover)document.body.classList.add('popover');
-const state = {view:'bridge',nowMode:'map',project:'',projects:[],items:[],runs:[],needs:[],usage:[],events:[],online:false,dirty:false,telemetry:{},boardReady:false,search:'',selected:'',guide:false,choices:{},ideaVotes:{},drafts:{},docPath:'',wizard:null};
-const views = [['bridge','Bridge'],['board','Board'],['now','Now'],['usage','Usage'],['health','Health'],['direction','Direction'],['docs','Docs'],['setup','Setup']];
+const state = {view:'bridge',nowMode:'map',project:'',projects:[],items:[],runs:[],needs:[],usage:[],events:[],online:false,dirty:false,telemetry:{},routes:{},boardReady:false,search:'',selected:'',guide:false,choices:{},ideaVotes:{},drafts:{},docPath:'',wizard:null,modelsOpen:false,modelBusy:false,modelSearch:'',modelProvider:'',agentStatuses:{},modelVisuals:true,modelStage:'build',modelEdit:''};
+const views = [['bridge','Bridge'],['board','Board'],['now','Now'],['models','Models'],['usage','Usage'],['health','Health'],['direction','Direction'],['docs','Docs'],['setup','Setup']];
 let saveEditor = null, refreshing = false, renderVersion=0;
-function ask(title,value='') {return new Promise(resolve=>{const dialog=$('#question');$('#question-title').textContent=title;$('#question-input').value=value;dialog.returnValue='';dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'?$('#question-input').value:null),{once:true});dialog.showModal();$('#question-input').focus();});}
+function ask(title,value='') {return new Promise(resolve=>{const dialog=$('#question');$('#question-title').textContent=title;$('#question-help').hidden=true;$('#question-form').hidden=true;$('#question-form').innerHTML='';$('#question-input').hidden=false;$('#question-input').type='text';$('#question-input').value=value;dialog.returnValue='';dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'?$('#question-input').value:null),{once:true});dialog.showModal();$('#question-input').focus();});}
+function customModelDialog(modelOptions=[]) {
+ return new Promise(resolve=>{
+  const dialog=$('#question'),form=$('#question-form'),input=$('#question-input');
+  $('#question-title').textContent='Add API provider';$('#question-help').textContent='Enter an OpenAI-compatible HTTPS base URL or full chat-completions endpoint. The API key is stored in macOS Keychain and never written to the Holt config or Git.';$('#question-help').hidden=false;
+  input.hidden=true;$('#question-form').hidden=false;$('#question-form').innerHTML=`<label>Connection name<input name="name" required maxlength="64" placeholder="My model"></label><label>Base URL<input name="base_url" type="url" required placeholder="https://provider.example/v1"></label><label>Provider model ID<input name="model" required placeholder="provider/model-name"></label><label>API key<input name="api_key" type="password" required autocomplete="new-password"></label><label>Send stages to this project<select name="route"><option value="build">Build only</option><option value="build_review">Build and review</option><option value="plan">Planning only</option><option value="review">Review only</option><option value="both">Plan and review</option><option value="0" selected>Save connection only</option></select></label><label>Project<select name="project">${modelOptions.map(([id,name])=>`<option value="${esc(id)}" ${id===state.project?'selected':''}>${esc(name)}</option>`).join('')}</select></label><p class="hint">Builds use Holt's coding tools to inspect and edit files and run tests in an isolated worktree. The API model must support function tools. Commands have no network or access to your credentials; the foreman verifies and commits the result.</p>`;
+  dialog.returnValue='';dialog.addEventListener('close',()=>{if(dialog.returnValue!=='ok'){form.innerHTML='';resolve(null);return;}const values=Object.fromEntries(new FormData(form.closest('form')));form.innerHTML='';resolve(values);},{once:true});dialog.showModal();form.querySelector('[name=name]').focus();
+ });
+}
 function error(e) { $('#error').textContent = String(e); $('#error').hidden = false; }
 function clearError() { $('#error').hidden = true; }
 const mineRuns=()=>state.runs.filter(r=>r.project===state.project);
@@ -31,14 +42,14 @@ async function refresh(render = true) {
   if (!state.projects.some(p=>p.name===state.project)) state.project=state.projects[0]?.name || '';
   $('#project').innerHTML=state.projects.length?state.projects.map(p=>`<option value="${esc(p.name)}" ${p.name===state.project?'selected':''}>${esc(p.name)}${p.paused?' · paused':''}</option>`).join(''):'<option>No projects yet</option>';
   [state.runs,state.needs,state.usage,state.pending,state.config]=await Promise.all([api('runs'),api('needs_you'),api('usage'),api('pending_needs'),api('machine_config')]);
-  if(state.project){const selected=state.project;const [items,telemetry]=await Promise.all([api('items',{project:selected}),api('ui_snapshot',{project:selected})]);if(selected===state.project){state.items=items;state.telemetry=telemetry;state.events=telemetry.events || [];}else retry=true;}
-  else {state.items=[];state.telemetry={};}
+  if(state.project){const selected=state.project;const [items,telemetry,routes]=await Promise.all([api('items',{project:selected}),api('ui_snapshot',{project:selected}),api('route_snapshot',{project:selected})]);if(selected===state.project){state.items=items;state.telemetry=telemetry;state.routes=routes;state.events=telemetry.events || [];}else retry=true;}
+  else {state.items=[];state.telemetry={};state.routes={};}
   $('#updated').textContent=`UPDATED ${time(Date.now())}`;
  } catch(e) {state.online=false;error(e);if(!state.projects.length)state.view='setup';}
  finally {refreshing=false;if(retry)await refresh(render);else {nav();if(render)await renderView();}}
 }
 function guide() {
- const entries={bridge:[['Shapes','Circle: worker · square: deterministic code · diamond: owner gate.'],['Motion','Blue flows only while a real worker runs. Pause freezes the engine.'],['Instruments','Usage estimates and recorded project history, never mock figures.']],board:[['Map','Impact rises vertically. Effort increases from left to right. Dashed lines show equal value.'],['Markers','Ring fill shows lifecycle progress. Blue means building; amber diamond means a decision.'],['Select','Map points select a preview. Cards and record links open full details. Unblocked uses the foreman’s ready-step list.']],usage:[['The ring','24-hour local clock. Solid arcs show recorded run intervals; blue is an active run.'],['Wide band','Your configured owner hours. Tick marks show rolling window resets.'],['Blue hand','Current local time. The centre is usage of the longest configured window.'],['Bar','Used and in-flight reservations. Amber outline is your configured reserve.'],['Estimates','Capacities are configured guesses until learned from a provider limit. No future booking times are invented.']],now:[['Trace','Actual CLI input/output samples at the time reported. A single dot means one reported sample.'],['Cap','Recorded run tokens against the configured per-run token cap.'],['Checks','Verification and host status are shown only when observed.']],health:[['Ring','Reported tokens by stage, for this project in the last 30 days.'],['Lines','Actual metric samples; gaps and single points are preserved.'],['Amber','A measured policy threshold was exceeded; inspect the recorded action.']],docs:[['Documents','Grouped by the document’s front-matter kind.'],['Editing','Save commits directly to main through the foreman. Paths belong only on reference documents.']]};
+ const entries={bridge:[['Shapes','Circle: worker · square: deterministic code · diamond: owner gate.'],['Motion','Blue flows only while a real worker runs. Pause freezes the engine.'],['Instruments','Usage estimates and recorded project history, never mock figures.']],board:[['Map','Impact rises vertically. Effort increases from left to right. Dashed lines show equal value.'],['Markers','Ring fill shows lifecycle progress. Blue means building; amber diamond means a decision.'],['Select','Map points select a preview. Cards and record links open full details. Unblocked uses the foreman’s ready-step list.']],models:[['Stage','Shows the configured route for this project’s selected stage.'],['Animation','A packet moves only for a real queued or active run. Pause and no work freeze it.'],['Limits','Capacities are configured guesses until learned from a provider limit.']],usage:[['The ring','24-hour local clock. Solid arcs show recorded run intervals; blue is an active run.'],['Wide band','Your configured owner hours. Tick marks show rolling window resets.'],['Blue hand','Current local time. The centre is usage of the longest configured window.'],['Bar','Used and in-flight reservations. Amber outline is your configured reserve.'],['Estimates','Capacities are configured guesses until learned from a provider limit. No future booking times are invented.']],now:[['Trace','Actual CLI input/output samples at the time reported. A single dot means one reported sample.'],['Cap','Recorded run tokens against the configured per-run token cap.'],['Checks','Verification and host status are shown only when observed.']],health:[['Ring','Reported tokens by stage, for this project in the last 30 days.'],['Lines','Actual metric samples; gaps and single points are preserved.'],['Amber','A measured policy threshold was exceeded; inspect the recorded action.']],docs:[['Documents','Grouped by the document’s front-matter kind.'],['Editing','Save commits directly to main through the foreman. Paths belong only on reference documents.']]};
  const illustration=state.view==='usage'?`<svg class="guide-dial" viewBox="0 0 240 240" role="img" aria-label="Dial legend diagram; not live usage"><circle cx="120" cy="110" r="80" fill="none" stroke="#302f2d" stroke-width="20"/><circle cx="120" cy="110" r="80" fill="none" stroke="#9f9d96" stroke-width="5"/><path d="M120 110L166 45M120 18V40" stroke="#66a0c8"/><text x="120" y="147" text-anchor="middle" class="svg-label">WINDOW USED</text><path d="M30 215H210" stroke="#cecdc3" stroke-width="5"/>${[[1,39,83],[2,151,32],[3,166,70],[4,120,163],[5,213,215]].map(([n,x,y])=>`<circle cx="${x}" cy="${y}" r="9" fill="#cecdc3"/><text x="${x}" y="${y+3}" text-anchor="middle" fill="#1c1b1a" style="font:11px 'Geist Mono',monospace">${n}</text>`).join('')}</svg>`:'';
  return `<aside class="guide-popover" aria-label="How to read this page"><div class="section-heading"><h2>Reading ${esc(state.view)}</h2>${button('×','help','','icon-button')}</div>${illustration}<dl>${(entries[state.view] || [['Live data','Everything shown comes from your local records, configuration or foreman history.'],['Controls','Changes use the same checks and approvals as the CLI.']]).map(([t,d])=>`<div><dt>${esc(t)}</dt><dd>${esc(d)}</dd></div>`).join('')}</dl></aside>`;
 }
@@ -52,6 +63,7 @@ async function renderView() {
  if(state.view==='bridge')return bridge(el);
  if(state.view==='board')return board(el);
  if(state.view==='now')return now(el);
+ if(state.view==='models')return models(el);
  if(state.view==='usage')return usage(el);
  if(state.view==='health')return health(el);
  if(state.view==='direction')return direction(el);
@@ -123,7 +135,16 @@ function runSummary(r) {
 }
 function runActions(r) {return `<div class="run-actions">${r.status==='queued'?button('Start now','start-run',`data-id="${r.id}" ${runCooldown(r)?'disabled title="'+esc(runSummary(r))+'"':''}`):''}${r.status==='queued'&&['plan','research','prioritise','direction'].includes(r.stage)?button('Cancel','cancel-stage',`data-id="${r.id}"`):''}${r.stage==='build'&&r.status==='waiting_review'?button('Review yourself','review-run',`data-id="${r.id}"`):''}${['running','starting','checking'].includes(r.status)?button('Stop','stop-run',`data-id="${r.id}"`):''}${['needs_owner','waiting_owner'].includes(r.status)?button('Needs you','go-bridge','','small amber'):''}</div>`;}
 function runLink(r,label) {return button(esc(label),'run',`data-id="${r.id}"`,'text-button mono record-link');}
-function runRow(r) {return `<div class="row"><span class="bullet"></span><div class="grow">${runLink(r,`${r.item}${r.step?'/'+r.step:''} · ${r.stage} · #${r.id}`)} <span class="quiet">${esc(r.agent || (r.status==='queued'?'Queued':'Unassigned'))}</span><p>${esc(runSummary(r) || r.branch || 'Queued')}</p></div>${runBadge(r)}${runActions(r)}</div>`;}
+function routeReason(r) {
+ const reason=String(runSummary(r) || r.branch || '');
+ if(!reason || ['stage complete','Queued','queued','Not ended','Not started'].includes(reason))return '';
+ if(/Waiting for account (capacity|pacing)|provider limit|No enabled model|different review agent/.test(reason))return reason;
+ return '';
+}
+function runRow(r) {
+ const reason=routeReason(r);
+ return `<div class="row routing-row"><span class="bullet"></span><div class="grow">${runLink(r,`${r.item}${r.step?'/'+r.step:''} · ${r.stage} · #${r.id}`)} <span class="quiet">${esc(r.agent || (r.status==='queued'?'Queued':'Unassigned'))}</span><p>${esc(runSummary(r) || r.branch || 'Queued')}</p>${reason?`<span class="routing-note mono" title="Why this run has not been dispatched">${esc(reason)}</span>`:''}</div>${runBadge(r)}${runActions(r)}</div>`;
+}
 async function renderRun(el,version) {
  const r=state.runs.find(r=>r.id===state.runId&&r.project===state.project);
  if(!r){el.innerHTML=frame('Run unavailable',empty('This run is not in the selected project.')+button('Back to runs','view','data-view="now"'));return;}
@@ -221,21 +242,49 @@ function nowMap(el) {
 function now(el) {
  const rows=mineRuns(),t=state.telemetry,details=t.run_details || [],ss=samples();
  const live=rows.filter(r=>active(r.status)||r.status==='waiting_review');
- const cards=live.map(r=>{const d=details.find(d=>d.id===r.id)||{},pts=ss.filter(s=>s.run===r.id).reverse(),tokens=pts.reduce((n,s)=>n+s.input+s.output,0),cap=t.limits?.run_max_tokens || 0;return `<article class="fr run-instrument"><div><h2><span class="dot ${active(r.status)?'live':''}"></span>${esc(r.agent || 'Unassigned')}</h2><span class="mono quiet">${esc(r.account || 'No account')}</span><p>${runLink(r,r.item+' · '+r.stage+' · #'+r.id)}</p>${runBadge(r)}</div><div class="run-trace">${spark(pts.map(p=>({at:p.at,value:p.input+p.output})),{label:'Reported tokens per sample'})}<p class="mono quiet">› ${esc(runSummary(r) || 'Waiting for output')}</p><span class="hint">${pts.length} CLI usage report${pts.length===1?'':'s'} · ${d.started?'started '+time(d.started):'not started'} · ${esc(d.model || 'default model')}</span></div><div class="run-cap">${ring(tokens,cap,'Run token cap')}<span class="mono">${compact(tokens)} / ${compact(cap)}</span><span class="check-squares" aria-label="Verification state"><i class="${['checking','passed','merging','merged','waiting_review'].includes(r.status)?'done':''}" title="Build output received"></i><i class="${['passed','merging','merged','waiting_review'].includes(r.status)?'done':r.status==='checking'?'live':''}" title="Standard verification"></i><i class="${r.status==='merged'?'done':''}" title="Merge complete"></i></span>${runActions(r)}</div></article>`;}).join('');
+ const cards=live.map(r=>{const d=details.find(d=>d.id===r.id)||{},pts=ss.filter(s=>s.run===r.id).reverse(),tokens=pts.reduce((n,s)=>n+s.input+s.output,0),cap=t.limits?.run_max_tokens || 0,reason=routeReason(r);return `<article class="fr run-instrument"><div><h2><span class="dot ${active(r.status)?'live':''}"></span>${esc(r.agent || 'Unassigned')}</h2><span class="mono quiet">${esc(r.account || 'No account')}</span><p>${runLink(r,r.item+' · '+r.stage+' · #'+r.id)}</p>${runBadge(r)}</div><div class="run-trace">${spark(pts.map(p=>({at:p.at,value:p.input+p.output})),{label:'Reported tokens per sample'})}<p class="mono quiet">› ${esc(runSummary(r) || 'Waiting for output')}</p><span class="hint">${pts.length} CLI usage report${pts.length===1?'':'s'} · ${d.started?'started '+time(d.started):'not started'} · ${esc(d.model || 'default model')}</span>${reason?`<span class="routing-note mono" title="Why this run has not been dispatched">${esc(reason)}</span>`:''}</div><div class="run-cap">${ring(tokens,cap,'Run token cap')}<span class="mono">${compact(tokens)} / ${compact(cap)}</span><span class="check-squares" aria-label="Verification state"><i class="${['checking','passed','merging','merged','waiting_review'].includes(r.status)?'done':''}" title="Build output received"></i><i class="${['passed','merging','merged','waiting_review'].includes(r.status)?'done':r.status==='checking'?'live':''}" title="Standard verification"></i><i class="${r.status==='merged'?'done':''}" title="Merge complete"></i></span>${runActions(r)}</div></article>`;}).join('');
  const queue=rows.filter(r=>['passed','merging','waiting_review','waiting_owner'].includes(r.status)),next=rows.filter(r=>r.status==='queued'||r.status==='interrupted');
  const merge=`<div class="merge-track"><span class="merge-line"></span>${queue.map((r,i)=>`<div class="merge-position" style="left:${10+(i/(Math.max(1,queue.length)))*65}%">${runLink(r,r.item+'·'+r.step)}<i class="${r.status==='merging'?'live':''}"></i></div>`).join('')}<div class="merge-position main"><span>main</span><i></i></div></div>${!queue.length?'<p class="hint">Merge queue is empty.</p>':''}`;
  const old={innerHTML:''};nowMap(old);
  el.innerHTML=`${cards || frame('Workers',empty(projectObj()?.paused?'Factory paused. No workers are running.':'No active workers. Ready work appears below.'))}<div class="split">${frame('Merge queue → main',merge)}${frame('Next',next.length?next.map(runRow).join(''):empty('Nothing queued.'))}</div>${old.innerHTML}`;
 }
-function usage(el) {
- const t=state.telemetry,accounts=t.accounts || [];
- el.innerHTML=`<div class="usage-legend mono"><span><i class="used-key"></i>used</span><span><i class="live-key"></i>running</span><span><i class="booked-key"></i>reserved</span><span><i class="hours-key"></i>your hours</span><span>│ reset</span><span class="muted">local time · today</span></div><div class="dial-grid">${accounts.map(a=>dial(a,t.account_sessions || t.run_details || [])).join('') || empty('Connect an account in Setup to see its usage instrument.')}</div>${accounts.filter(a=>a.monthly_cap_usd).map(a=>frame(esc(a.name)+' · monthly spending',`<div class="spending"><span class="mono">$${fmt(a.month_used)} / $${fmt(a.monthly_cap_usd)}</span><div class="linear-meter"><i style="width:${percent(a.month_used,a.monthly_cap_usd)}%"></i></div></div>`)).join('')}${frame('Account windows',accounts.length?accounts.flatMap(a=>(a.windows || []).map(w=>`<div class="window-row"><span class="mono">${esc(a.name)} · ${esc(w.name)}</span><div class="linear-meter"><i style="width:${percent(w.used,w.capacity)}%"></i></div><span class="mono">${compact(w.used)} / ${compact(w.capacity)}</span><span class="quiet mono">reset ${date(w.reset)} ${time(w.reset)}</span><span class="k">${w.learned?'learned':'estimate'}</span></div>`)).join(''):empty('No configured windows'))}<p class="hint">Holt records what each CLI reports, which may arrive only at completion. Other sessions are excluded. Dials show recorded run intervals, not continuous token throughput. Booked reservations have no predicted clock time. Capacities are estimates until learned from a provider limit.${t.sample_truncated?' The displayed history is limited to the latest 10,000 reports.':''}</p>`;
+function usageAccount(account) {
+ const report=account.provider_usage;
+ if(report?.available!==true || !Array.isArray(report.windows))return account;
+ const windows=report.windows.filter(w=>Number.isFinite(w.used_percent)&&w.used_percent>=0&&w.used_percent<=100&&w.seconds>0&&w.reset_unix>0).map(w=>({
+  ...w,capacity:100,used:w.used_percent,source:'provider',reserved:0,
+  reset:new Date(w.reset_unix*1000).toISOString(),start:new Date((w.reset_unix-w.seconds)*1000).toISOString()
+ }));
+ if(!windows.length)return account;
+ return {...account,scheduling_windows:account.windows,recorded_reserved:account.reserved,reserved:0,windows,
+  limit_observed_at:report.observed_at_unix?new Date(report.observed_at_unix*1000).toISOString():null,
+  limit_stale:!report.observed_at_unix||Date.now()/1000-report.observed_at_unix>1800||windows.some(w=>w.expired)};
 }
-function metricLimit(name){return name==='overhead'?state.telemetry.budget_overhead:name==='revert_rate'?.2:name==='verify_failure_rate'?.3:name==='duplication'?.2:name==='audit_missed'?0:name==='missed_bugs'?0:name.endsWith('_check_failed')?0:null;}
+function usage(el) {
+ el.innerHTML=usageOverview(state,(state.telemetry.accounts||[]).map(usageAccount));
+}
+function routeEditor(config,stage,route) {
+ const workers=Array.isArray(route)?route:[];
+ const rows=workers.map((worker,i)=>{
+  const value=typeof worker==='string'?worker:String(worker);
+  const options=Object.keys(config.agents || {}).map(name=>`<option value="${esc(name)}" ${name===value.split(':')[0]?'selected':''}>${esc(name)}</option>`).join('');
+  return `<div class="route-row" data-index="${i}"><select class="route-agent" aria-label="Model for group position ${i+1}">${options || '<option value="">No models</option>'}</select><input class="route-model" aria-label="Provider model for group position ${i+1}" value="${esc(value.includes(':')?value.slice(value.indexOf(':')+1):'')}" placeholder="CLI default"><button class="small amber" data-action="remove-route-row" aria-label="Remove group position ${i+1}">×</button></div>`;
+ }).join('');
+ const open=state.routeOpen===stage;
+ const summary=Array.isArray(route)?workers.join(' → '):route?'Different vendor from builder':'Automatic · enabled connections';
+ return `<div class="route-editor ${open?'expanded':''}" data-stage="${esc(stage)}"><button class="route-group-summary" data-action="toggle-route-group" data-stage="${esc(stage)}" aria-expanded="${open}" aria-controls="route-body-${stage}"><span class="group-glyph">⌘</span><strong>${esc(stage)}</strong><span class="mono group-members">${esc(summary||'Automatic · enabled connections')}</span><span class="group-count">${workers.length?workers.length+' models':'Policy'}</span><span class="group-chevron">${open?'−':'+'}</span></button><div class="route-group-body" id="route-body-${stage}" ${open?'':'hidden'}>${route&&!Array.isArray(route)?'<p class="hint">Different-vendor review policy. Saving an explicit group replaces this policy.</p>':''}<div class="route-rows">${rows || '<p class="hint">Empty. Holt chooses enabled models using their default order.</p>'}</div><label class="add-route"><select class="route-new" aria-label="Add model to ${esc(stage)} group">${Object.keys(config.agents || {}).map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('') || '<option value="">No models</option>'}</select><input class="route-new-model" aria-label="Provider model to add to ${esc(stage)}" placeholder="CLI default">${button('Add to group','add-route-row',`data-stage="${esc(stage)}"`,'small')}</label><div class="actions">${button('Save route group','save-route',`data-stage="${esc(stage)}"`,'small primary')}${button('Clear group','clear-route',`data-stage="${esc(stage)}"`,'small')}</div></div></div>`;
+}
+function models(el) {
+  const config=state.config || {agents:{}},models=modelDirectory(config),t=state.telemetry,stages=['direction','research','prioritise','plan','build','review'];
+ state.modelsOpen=true;
+ const activeStage=stages.includes(state.modelStage)?state.modelStage:'build';
+ el.innerHTML=`<div class="page-intro"><span class="mono muted">Connections · routes · limits</span><h1>Models</h1><button class="primary" data-action="add-custom-model" ${state.modelBusy?'disabled':''}>+ Add provider</button></div>${routingVisual(state,stages,activeStage,models)}${frame('Route groups',stages.map(stage=>routeEditor(config,stage,state.routes?.[stage])).join(''))}${frame('Configure models',modelDirectoryContent(state))}${frame('Accounts and limits',config.agents?Object.entries(config.agents).map(([name,agent])=>`<article class="account-editor"><div class="account-head"><div><span class="k">${agent.enabled?'Enabled':'Disabled'}</span><h3>${esc(name)}</h3><p class="mono">${esc(agent.adapter)} · ${esc((agent.accounts||[]).join(', ')||'no accounts')}</p></div><span class="account-badge">${agent.secret_ref?'CUSTOM':'CLI'}</span></div><div class="limit-grid">${(agent.accounts||[]).map(account=>{const a=config.accounts?.[account]||{};return `<div class="limit-row"><strong class="mono">${esc(account)}</strong><label>5h<input data-account="${esc(account)}" data-field="5h" value="${esc(a.guess?.['5h']||'')}" placeholder="2000000"></label><label>7d<input data-account="${esc(account)}" data-field="7d" value="${esc(a.guess?.['7d']||'')}" placeholder="20000000"></label><label>Reserve %<input data-account="${esc(account)}" data-field="reserve" value="${esc((a.reserve||0)*100)}"></label><label>Owner hours<input data-account="${esc(account)}" data-field="owner_hours" value="${esc(a.owner_hours||'')}"></label><label>USD cap<input data-account="${esc(account)}" data-field="monthly_cap_usd" value="${esc(a.monthly_cap_usd||'')}"></label></div>`;}).join('')||'<p class="hint">No pacing profile attached.</p>'}</div><div class="actions"><button class="small" data-action="save-limits" data-name="${esc(name)}">Save limits</button>${button('Info','agent-login',`data-name="${esc(name)}" ${state.modelBusy?'disabled':''}`)}</div></article>`).join(''):empty('No models configured.'))}<p class="hint">Limit boxes are per account. Leaving a window blank keeps its current value. Changing these numbers writes the machine config and wakes the scheduler; it never bypasses a cooldown.</p>`;
+}
+function metricLimit(name){return name==='overhead'?state.telemetry.budget_overhead:name==='revert_rate'?.2:name==='verify_failure_rate'?.3:name==='duplication'?.2:name==='audit_missed'?0:name==='missed_bugs'?0:name==='work_off_direction'?0:name.endsWith('_check_failed')?0:null;}
 function metricFlag(m){const limit=metricLimit(m.name);return limit!==null && m.value>limit;}
 function health(el) {
  const hist=state.telemetry.health?.history || [],groups=new Map();for(const m of hist){if(!groups.has(m.name))groups.set(m.name,[]);groups.get(m.name).push(m);}
- const actions={overhead:'Research interval stretches above the budget',revert_rate:'Repeated reverts require stricter review',verify_failure_rate:'Repeated failures prompt smaller steps',duplication:'Large duplicate changes can queue a refactor',churn:'Inspect frequently changed files',missed_bugs:'Missed audits tighten review'};
+ const actions={overhead:'Research interval stretches above the budget',revert_rate:'Repeated reverts require stricter review',verify_failure_rate:'Repeated failures prompt smaller steps',duplication:'Large duplicate changes can queue a refactor',churn:'Inspect frequently changed files',missed_bugs:'Bug work raises review strictness',work_off_direction:'Approved work outside direction is flagged in the digest'};
  const reviews=state.telemetry.reviews || [];
  el.innerHTML=`${stageRing(samples(),state.telemetry.budget_overhead??.15)}<p class="hint">Last 30 days · audit sample ${fmt((state.telemetry.audit_rate || 0)*100)}% · reported CLI tokens only</p>${frame('Measured project health',groups.size?[...groups].map(([name,series])=>{const m=series[0],flag=metricFlag(m),limit=metricLimit(name);return `<div class="metric-row ${flag?'flag':''}"><span>${esc(name.replaceAll('_',' '))}</span><div>${spark([...series].reverse(),{limit,label:name})}</div><strong>${fmt(m.value)}</strong><span class="metric-action">${esc(actions[name] || (name.endsWith('_check_failed')?'Configured project-tool result; inspect the health report':'Recorded measurement'))}</span><time class="muted mono">${date(m.at)}</time></div>`;}).join(''):empty('Metrics appear after a merge or daily health check.'))}<div class="review-classes">${['low','normal','guarded'].map(risk=>{const rr=reviews.filter(r=>r.risk===risk);return `<section><span class="k">${risk} · ${rr.filter(r=>r.caught).length}/${rr.length} caught</span><div class="review-bars">${Array.from({length:risk==='low'?1:risk==='normal'?2:3},()=>'<i></i>').join('')}</div><p class="hint">${risk==='low'?'Deterministic checks':risk==='normal'?'Checks and model review':'Checks, different-vendor review and security pass'}</p></section>`;}).join('')}</div>`;
 }
@@ -261,9 +310,21 @@ async function docs(el,version) {
  el.innerHTML=`<div class="section-heading"><span class="hint">${list.length} documents · saves straight to main, no task queue</span>${button('New document','new-doc')}</div><div class="docs-layout"><aside class="doc-browser">${groups || empty('No documents yet')}</aside><section class="doc-editor">${selected?`<h2 class="mono">${esc(selected.path)}</h2><p class="hint">${selected.updated?'Updated '+date(selected.updated*1000):'No commit timestamp'}${selected.code_changed?' · governed code changed after this document':''}</p><div class="doc-metadata"><label>Kind<select id="doc-kind">${['reference','review','research'].map(k=>`<option ${h.kind===k?'selected':''}>${k}</option>`).join('')}</select></label><label>Paths · comma separated<input id="doc-paths" value="${esc(h.paths)}" ${h.kind!=='reference'?'disabled':''}></label></div><textarea id="doc-body" aria-label="Document source" spellcheck="false">${esc(h.body)}</textarea><div class="sticky-actions"><span id="draft-status" class="mono muted">${text===original?'No unsaved changes':'Unsaved document draft'}</span>${button('Discard','discard-doc')}${button('Save','save-doc','','primary')}</div>`:empty('Create a document to begin.')}</section></div>`;
 }
 async function setup(el) {
- const config=state.config || {agents:{},accounts:{},runners:{},devices:{}},agents=state.online?await api('agents_status'):{};state.config=config;
- el.innerHTML=`<div class="page-intro"><span class="mono muted">Local configuration · ~/.holt/config.yaml</span><h1>This machine</h1></div><section class="setup-step"><span class="setup-number">01</span><div><h2>Foreman</h2><p class="quiet">${state.online?'Running locally · owner-only Unix socket':'Start the foreman to add projects and run workers.'}</p>${!state.online?button('Start foreman','start-foreman','','primary'):button('Add a project','add-project')}</div></section><section class="setup-step"><span class="setup-number">02</span><div><h2>Agents</h2>${Object.entries(agents).map(([name,a])=>`<div class="agent-row"><div><strong>${esc(name)}</strong><p class="mono quiet">${esc(a.version || 'Version not reported')}</p><p class="hint">${a.installed?(a.signed_in===true?'Installed and signed in':a.signed_in===false?'Sign in through the agent’s CLI':'Installed · authentication checked on first run'):'Not available on PATH'}</p></div>${badge(a.installed?'available':'offline')}${button('Login command','agent-login',`data-name="${esc(name)}"`)}</div>`).join('') || empty('Connect an installed coding agent.')}<div class="actions wrap">${button('Connect Codex','connect-codex')}${button('Connect Antigravity','connect-antigravity')}${button('Connect Gemini','connect-gemini')}${button('Advanced settings','configure')}</div></div></section><section class="setup-step"><span class="setup-number">03</span><div><h2>Accounts</h2>${Object.entries(config.accounts || {}).map(([name,a])=>`<div class="account-settings fr"><div class="section-heading"><strong class="mono">${esc(name)}</strong><span class="mono quiet">${esc((a.windows || []).join(' · '))}</span></div><div class="settings-grid"><label>Owner hours<input data-account="${esc(name)}" data-field="owner_hours" value="${esc(a.owner_hours || '')}" placeholder="09:00-19:00"></label><label>Reserve %<input type="number" min="0" max="100" data-account="${esc(name)}" data-field="reserve" value="${a.reserve*100}"></label><label>Monthly cap USD<input type="number" min="0" step="0.01" data-account="${esc(name)}" data-field="monthly_cap_usd" value="${a.monthly_cap_usd || ''}" placeholder="Subscription"></label></div><div class="owner-hours-strip" aria-hidden="true">${Array.from({length:24},(_,h)=>{const parts=(a.owner_hours || '').split('-').map(s=>Number(s.split(':')[0]));const inside=parts.length===2&&(parts[1]>parts[0]?h>=parts[0]&&h<parts[1]:h>=parts[0]||h<parts[1]);return `<i class="${inside?'owner':''}" title="${h}:00"></i>`;}).join('')}</div><div class="dial-foot mono muted"><span>00</span><span>24</span></div>${button('Save account','save-account',`data-name="${esc(name)}"`)}</div>`).join('') || empty('No accounts configured.')}</div></section><section class="setup-step"><span class="setup-number">04</span><div><h2>Runners &amp; devices</h2>${Object.entries(config.runners || {}).map(([n,r])=>`<div class="row"><span class="mono">${esc(n)}</span><span class="quiet">${esc(r.labels.join(' · '))}</span></div>`).join('') || '<p class="hint">Local runner is available.</p>'}${Object.entries(config.devices || {}).map(([n,d])=>`<div class="row"><span class="mono">${esc(n)}</span><span class="quiet mono">${esc(d.port)} · ${esc(d.runner)}</span></div>`).join('')}${button('Detect serial ports','detect-devices')}<details><summary>Add runner</summary><div class="settings-grid"><label>Name<input id="runner-name" placeholder="local-lab"></label><label>Labels · comma separated<input id="runner-labels" placeholder="macos, arm64"></label></div>${button('Save runner','save-runner')}</details><details><summary>Add device</summary><div class="settings-grid"><label>Name<input id="device-name" placeholder="test-board"></label><label>Serial port<input id="device-port" placeholder="/dev/cu.usbmodem…"></label><label>Runner<select id="device-runner"><option>local</option>${Object.keys(config.runners || {}).filter(n=>n!=='local').map(n=>`<option>${esc(n)}</option>`).join('')}</select></label></div>${button('Save device','save-device')}</details><div id="serial-results"></div></div></section>${frame('Projects',state.projects.map(p=>`<div class="row"><div class="grow"><h3>${esc(p.name)}</h3><p class="mono">${esc(p.path)}</p></div>${badge(p.paused?'paused':'running')}</div>`).join('') || empty('No projects yet.'))}`;
- state.agentStatuses=agents;
+ const config=state.config || {agents:{},accounts:{},runners:{},devices:{}};
+ const modelRows=Object.entries(config.agents||{}).filter(([,agent])=>!agent.secret_ref).map(([id])=>`<option value="${esc(id)}">${esc(id)}</option>`).join('');
+ const accountCards=Object.entries(config.accounts||{}).map(([name,a])=>{
+  const owners=Object.entries(config.agents||{}).filter(([,agent])=>agent.accounts.includes(name)).map(([id])=>id),attach=Object.entries(config.agents||{}).filter(([id,agent])=>agent.secret_ref==null&&!agent.accounts.includes(name)&&!owners.includes(id)).map(([id])=>id);
+  const detachable=owners.filter(model=>config.agents[model].accounts.length>1);
+  const owner=!!a.owner_hours;
+  return `<article class="account-editor"><div class="account-head"><div><span class="k">${owners.length?owners.length===1?'Model account':'Shared pacing profile':'Unlinked account'}</span><h3>${esc(name)}</h3><p class="mono">${esc(owners.join(' · ')||'Not attached to a model')} · ${esc((a.windows||[]).join(' / ')||'monthly USD')}</p></div><span class="account-badge">${owners.length?'Attached':'Detached'}</span></div><div class="account-fields"><label>Owner hours<input data-account="${esc(name)}" data-field="owner_hours" value="${esc(a.owner_hours||'')}" placeholder="09:00-19:00"></label><label>Reserve <span class="mono">${fmt((a.reserve||0)*100)}%</span><input type="range" min="0" max="100" step="5" data-account="${esc(name)}" data-field="reserve" value="${(a.reserve||0)*100}"></label><label>Monthly cap USD<input type="number" min="0" step="0.01" data-account="${esc(name)}" data-field="monthly_cap_usd" value="${a.monthly_cap_usd||''}" placeholder="No USD cap"></label></div><div class="owner-hours-strip" aria-hidden="true">${Array.from({length:24},(_,h)=>{const parts=(a.owner_hours||'').split('-').map(s=>Number(s.split(':')[0]));const inside=parts.length===2&&(parts[1]>parts[0]?h>=parts[0]&&h<parts[1]:h>=parts[0]||h<parts[1]);return `<i class="${inside?'owner':''}" title="${h}:00"></i>`;}).join('')}</div><div class="account-actions">${button('Save limits','save-account',`data-name="${esc(name)}"`,'primary')}${button('Rename','rename-account',`data-name="${esc(name)}"`)}${owners.map(model=>button('Connection info','agent-login',`data-name="${esc(model)}"`)).join('')}${detachable.map(model=>button('Detach','unlink-account',`data-name="${esc(name)}" data-model="${esc(model)}"`)).join('')}${owners.length?'':`<select class="account-link-model" id="link-${esc(name)}">${attach.map(model=>`<option>${esc(model)}</option>`).join('')}</select>${button('Attach','link-account',`data-name="${esc(name)}" ${attach.length?'':'disabled'}`)}`}${button('Delete account','remove-account',`data-name="${esc(name)}"`,'amber')}</div>${owner?'<p class="hint">Owner hours are held back from model allocation so you can use the subscription yourself.</p>':'<p class="hint">No owner-only hours are reserved. Holt may use the full rolling allowance after the reserve.</p>'}</article>`;
+ }).join('');
+ el.innerHTML=`<div class="page-intro"><span class="mono muted">Local configuration</span><h1>This machine</h1></div><section class="setup-step"><span class="setup-number">01</span><div><h2>Foreman</h2><p class="quiet">${state.online?'Running locally · owner-only Unix socket':'Start the foreman to add projects and run workers.'}</p>${!state.online?button('Start foreman','start-foreman','','primary'):button('Add a project','add-project')}</div></section><section class="setup-step"><span class="setup-number">02</span><div>${modelPanel(state)}</div></section><section class="setup-step"><span class="setup-number">03</span><div><div class="section-heading"><div><h2>Accounts</h2><p class="quiet">Accounts are pacing profiles for model connections. Sign-in and secrets stay with each model.</p></div>${button('Add account','add-account',`data-model="${esc(Object.keys(config.agents||{})[0]||'')}"`)}</div>${accountCards||empty('No accounts configured. Open Models and connect one to create its account.')}${Object.keys(config.agents||{}).length?`<div class="account-add"><label>Attach a new account to model<select id="new-account-model">${modelRows}</select></label></div>`:''}</div></section><section class="setup-step"><span class="setup-number">04</span><div><h2>Runners &amp; devices</h2>${Object.entries(config.runners || {}).map(([n,r])=>`<div class="row"><span class="mono">${esc(n)}</span><span class="quiet">${esc(r.labels.join(' · '))}</span></div>`).join('') || '<p class="hint">Local runner is available.</p>'}${Object.entries(config.devices || {}).map(([n,d])=>`<div class="row"><span class="mono">${esc(n)}</span><span class="quiet mono">${esc(d.port)} · ${esc(d.runner)}</span></div>`).join('')}${button('Detect serial ports','detect-devices')}<details><summary>Add runner</summary><div class="settings-grid"><label>Name<input id="runner-name" placeholder="local-lab"></label><label>Labels · comma separated<input id="runner-labels" placeholder="macos, arm64"></label></div>${button('Save runner','save-runner')}</details><details><summary>Add device</summary><div class="settings-grid"><label>Name<input id="device-name" placeholder="test-board"></label><label>Serial port<input id="device-port" placeholder="/dev/cu.usbmodem…"></label><label>Runner<select id="device-runner"><option>local</option>${Object.keys(config.runners || {}).filter(n=>n!=='local').map(n=>`<option>${esc(n)}</option>`).join('')}</select></label></div>${button('Save device','save-device')}</details><div id="serial-results"></div></div></section>${frame('Projects',state.projects.map(p=>`<div class="row"><div class="grow"><h3>${esc(p.name)}</h3><p class="mono">${esc(p.path)}</p></div>${badge(p.paused?'paused':'running')}</div>`).join('') || empty('No projects yet.'))}`;
+}
+async function refreshModels() {
+ if(state.modelBusy)return;
+ state.modelBusy=true;
+ try {state.config=await api('machine_config');state.agentStatuses=await api('agents_status');}
+ finally {state.modelBusy=false;await renderView();}
 }
 async function addProject(el) {
  const w=state.wizard || (state.wizard={step:0,path:'',project:'',config:'',direction:'',checks:'',share:1});
@@ -316,11 +377,116 @@ async function act(action,el) {
  case 'select-doc':state.docPath=el.dataset.path;await renderView();break;
  case 'discard-doc':delete state.drafts[state.project+':doc:'+state.docPath];await renderView();break;
  case 'save-doc':{const text=collectDoc();await api('write_doc',{project:state.project,path:state.docPath,text});delete state.drafts[state.project+':doc:'+state.docPath];await refresh();break;}
- case 'agent-login':{const a=state.agentStatuses[el.dataset.name];await editor('Sign in through '+el.dataset.name,(a.login_argv || []).join(' '),null,'Run this command in your Terminal. Credentials stay with the agent CLI.');break;}
+ case 'agent-login':{const name=el.dataset.name,a=state.agentStatuses[name] || {},connection=state.config.agents[name],custom=!!connection.secret_ref;const command=(a.login_argv || []).map(part=>"'"+String(part).replaceAll("'","'\\''")+"'").join(' ');await editor(name+' · connection details',[custom?'API key stored in macOS Keychain':a.installed?'CLI installed':'CLI installation not confirmed',a.version || 'Version not reported',a.signed_in===true?(custom?'Connection ready':'Signed in'):a.signed_in===false?'Needs attention':'Checked on first use','Adapter: '+connection.adapter,'Stages: '+((connection.stages||['CLI defaults']).join(', ')),'Accounts: '+(connection.accounts || []).join(', '),a.error || '',command?'Login command:\n'+command:custom?'The API key is never displayed. Remove or replace this connection through Advanced settings.':'No login command was reported by this adapter.'].filter(Boolean).join('\n\n'),null,custom?'Secret value is unavailable to the UI.':'Credentials stay with your coding CLI.');break;}
  case 'detect-devices':{const ports=await api('serial_ports');$('#serial-results').innerHTML=ports.length?ports.map(p=>`<div class="row mono">${esc(p)}</div>`).join(''):empty('No serial test devices detected.');break;}
  case 'save-runner':{const name=$('#runner-name').value.trim(),labels=$('#runner-labels').value.split(',').map(s=>s.trim()).filter(Boolean);if(!name||!labels.length)throw Error('Give the runner a name and at least one label.');const c=await api('machine_config');c.runners ||= {};if(c.runners[name])throw Error('That runner already exists. Edit it through Advanced settings.');c.runners[name]={labels};await api('write_machine_config',c);await refresh();break;}
  case 'save-device':{const name=$('#device-name').value.trim(),port=$('#device-port').value.trim(),runner=$('#device-runner').value;if(!name||!port)throw Error('Give the device a name and serial port.');const c=await api('machine_config');c.devices ||= {};if(c.devices[name])throw Error('That device already exists. Edit it through Advanced settings.');c.devices[name]={runner,port};await api('write_machine_config',c);await refresh();break;}
  case 'save-account':{const c=await api('machine_config'),name=el.dataset.name;for(const node of document.querySelectorAll('[data-account]'))if(node.dataset.account===name){const k=node.dataset.field;c.accounts[name][k]=k==='reserve'?Number(node.value)/100:k==='monthly_cap_usd'?(node.value?Number(node.value):null):(node.value || null);}await api('write_machine_config',c);await refresh();break;}
+ case 'save-limits':{const c=await api('machine_config'),agent=el.dataset.name;for(const node of document.querySelectorAll('[data-account]')){const account=node.dataset.account,k=node.dataset.field,a=c.accounts[account]||={windows:['5h','7d'],reserve:.3,guess:{}};if(k==='reserve'){a.reserve=Number(node.value||0)/100;a.reserve=Math.max(0,Math.min(1,a.reserve));}else if(k==='monthly_cap_usd')a.monthly_cap_usd=node.value?Number(node.value):null;else if(k==='owner_hours'){a.owner_hours=node.value||null;if(a.owner_hours)a.windows=Array.from(new Set([...a.windows||[],'5h','7d']));}else if(node.value)a.guess[k]=Number(node.value);if(!a.guess['5h'])a.guess['5h']=2000000;if(!a.guess['7d'])a.guess['7d']=20000000;if(!a.windows.length)a.windows=['5h','7d'];}await api('write_machine_config',c);state.config=await api('machine_config');await renderView();break;}
+case 'add-account':{const model=$('#new-account-model')?.value||el.dataset.model;if(!model)throw Error('Connect a model first.');const id=await ask(`Name the new account for ${model}`);if(!id)return;state.config=await api('add_account',{id,model});await renderView();break;}
+ case 'rename-account':{const name=el.dataset.name,next=await ask(`Rename account “${name}”`,name);if(!next||next===name)return;state.config=await api('rename_account',{id:name,name:next});await renderView();break;}
+ case 'link-account':{const id=el.dataset.name,model=$('#link-'+id)?.value;if(!model)throw Error('No model is available to attach.');state.config=await api('link_account',{id,model});await renderView();break;}
+ case 'unlink-account':{const id=el.dataset.name,model=el.dataset.model;state.config=await api('unlink_account',{id,model});await renderView();break;}
+ case 'remove-account':{const name=el.dataset.name,confirmed=await ask(`Type REMOVE to detach account “${name}”`);if(confirmed!=='REMOVE')return;state.config=await api('remove_account',{id:name});await renderView();break;}
+ case 'open-models':state.modelsOpen=true;await renderView();if(state.modelsOpen&&state.online)await refreshModels();break;
+ case 'refresh':await refresh();break;
+ case 'usage-period':state.usageDays=Number(el.dataset.value);usage($('#content'));break;
+ case 'usage-mode':state.usageLeft=el.dataset.value==='left';usage($('#content'));break;
+ case 'model-stage':state.modelStage=el.dataset.stage;models($('#content'));break;
+ case 'toggle-route-group':state.routeOpen=state.routeOpen===el.dataset.stage?'':el.dataset.stage;models($('#content'));break;
+ case 'pick-model-provider':state.modelProvider=el.dataset.provider;await renderView();break;
+ case 'refresh-models':await refreshModels();break;
+ case 'add-route-row':{
+  const editor=$(`.route-editor[data-stage="${el.dataset.stage}"]`);
+  if(!editor)throw Error('Route editor is unavailable.');
+  const agent=editor.querySelector('.route-new')?.value;
+  if(!agent)throw Error('Connect a model before adding it to a route group.');
+  const model=editor.querySelector('.route-new-model')?.value.trim();
+  const row=document.createElement('div');row.className='route-row';
+  row.innerHTML=`<select class="route-agent"><option value="${esc(agent)}" selected>${esc(agent)}</option></select><input class="route-model" value="${esc(model)}" placeholder="CLI default"><button class="small amber" data-action="remove-route-row" aria-label="Remove route position">×</button>`;
+  editor.querySelector('.route-rows .hint')?.remove();
+  editor.querySelector('.route-rows')?.append(row);
+  break;
+ }
+ case 'remove-route-row':el.closest('.route-row')?.remove();break;
+ case 'save-route':{
+  const stage=el.dataset.stage,editor=$(`.route-editor[data-stage="${stage}"]`);
+  if(!editor)throw Error('Route editor is unavailable.');
+  const workers=[...editor.querySelectorAll('.route-row')].map(row=>{
+    const agent=row.querySelector('.route-agent')?.value,model=row.querySelector('.route-model')?.value.trim();
+    if(!agent)throw Error('Every route position needs a connected model.');
+    return model?`${agent}:${model}`:agent;
+  });
+  state.routes=await api('set_project_route',{project:state.project,stage,workers});
+  await renderView();
+  break;
+ }
+ case 'clear-route':state.routes=await api('set_project_route',{project:state.project,stage:el.dataset.stage,workers:[]});await renderView();break;
+ case 'add-custom-model':{
+   const values=await customModelDialog(state.projects.map(project=>[project.name,project.name]));if(!values)return;
+  const before=new Set(Object.keys(state.config.agents||{}));
+  state.modelBusy=true;await renderView();
+  try {
+   const routed=values.route!=='0',project=values.project||state.project;
+   state.config=await api('add_custom_model',{name:values.name,base_url:values.base_url,model:values.model,api_key:values.api_key,project,route_project:routed,route_stage:values.route==='0'?'both':values.route});
+   const id=Object.keys(state.config.agents).find(id=>!before.has(id)&&state.config.agents[id].adapter==='holt-agent-custom');
+   if(!id)throw Error('The custom connection was saved but its identifier was not returned.');
+   state.modelProvider='Custom connection';state.modelSearch='';
+   state.agentStatuses[id]=await api('adapter_status',{adapter:'holt-agent-custom',secret_ref:state.config.agents[id].secret_ref});
+   if(routed&&project===state.project)state.routes=await api('route_snapshot',{project});
+  } finally {state.modelBusy=false;await renderView();}
+  break;
+ }
+ case 'enable-custom-build':{
+  const config=await api('machine_config'),connection=config.agents[el.dataset.name];
+  if(!connection?.secret_ref)throw Error('Select an API connection.');
+  if(connection.stages&&!connection.stages.includes('build'))connection.stages.push('build');
+  await api('write_machine_config',config);state.config=config;await renderView();break;
+ }
+ case 'test-custom-model':{
+  const name=el.dataset.name,connection=state.config.agents?.[name];if(!connection?.secret_ref)throw Error('Only custom connections can be tested.');
+  state.modelBusy=true;await renderView();
+  try {
+   const result=await api('test_custom_model',{name});
+   await editor(name+' · connection test',[result.test,'Keychain key present: '+(result.keychain_present?'yes':'no'),'Endpoint: '+(result.endpoint_host||'HTTPS endpoint'),'Connection: '+(result.status?.installed?'ready':'needs attention'),'Paid model request: no'].join('\n'),null,'The secret value is not shown or sent to this test.');
+  } finally {state.modelBusy=false;await renderView();}
+  break;
+ }
+ case 'remove-custom-model':{
+  const name=el.dataset.name;if(!state.config.agents?.[name]?.secret_ref)throw Error('Only custom connections can be removed.');
+  const confirmed=await ask(`Type REMOVE to delete custom connection “${name}” and its Keychain key`);
+  if(confirmed!=='REMOVE')return;
+  state.modelBusy=true;await renderView();
+  try {await api('remove_custom_model',{name});state.config=await api('machine_config');delete state.agentStatuses[name];if(state.project)state.routes=await api('route_snapshot',{project:state.project});}
+  finally {state.modelBusy=false;await renderView();}
+  break;
+ }
+ case 'close-connection-details':{if($('#editor').open)$('#editor').close();break;}
+ case 'toggle-model':{
+  if(state.modelBusy)return;
+  const name=el.dataset.name,connection=state.config.agents?.[name];if(!connection)throw Error('Model is not connected.');
+  state.modelBusy=true;await renderView();
+  try {state.config=await api('set_agent_enabled',{name,enabled:connection.enabled===false});}
+  finally {state.modelBusy=false;await renderView();}
+  break;
+ }
+ case 'connect-model':{
+  if(state.modelBusy)return;
+  const model=modelDirectory(state.config).find(model=>model.id===el.dataset.name&&!model.connected);if(!model)throw Error('Connection is already configured or unsupported.');
+  state.modelBusy=true;await renderView();
+  try {
+   const config=await api('machine_config');config.agents ||= {};config.accounts ||= {};
+   if(!config.agents[model.id]){
+    config.agents[model.id]={adapter:model.adapter,accounts:[model.account],enabled:true};
+    config.accounts[model.account] ??= {windows:model.windows,reserve:.3,guess:Object.fromEntries(model.windows.map(window=>[window,window==='7d'?20000000:2000000]))};
+    await api('write_machine_config',config);
+   }
+   state.config=await api('machine_config');
+   const adapter=state.config.agents[model.id].adapter;
+   state.agentStatuses[model.id]=await api('adapter_status',{adapter});
+  } finally {state.modelBusy=false;await renderView();}
+  break;
+ }
  case 'wizard-back':captureWizard();state.wizard.step=Math.max(0,state.wizard.step-1);await renderView();break;
  case 'wizard-check':{el.disabled=true;el.textContent='Checking…';try{const r=await api('check_project',{project:state.wizard.project});state.wizard.checks=r.output;state.wizard.checked=true;}catch(e){state.wizard.checks=String(e);state.wizard.checked=false;}await renderView();break;}
  case 'wizard-next':{const w=state.wizard;captureWizard();if(w.step===0){if(!w.path)throw Error('Choose a repository path.');const known=state.projects.find(p=>p.path===w.path);const result=known || await api('add_project',{path:w.path});w.project=result.name;state.project=result.name;const [c,d]=await Promise.all([api('project_config',{project:w.project}),api('direction',{project:w.project})]);w.config=c.text;w.direction=d;}else if(w.step===1){await api('write_project_config',{project:w.project,text:w.config});w.checked=false;}else if(w.step===2){await api('write_direction',{project:w.project,text:w.direction});}else if(w.step===3){if(!w.checked)throw Error('Run standard checks successfully before continuing.');}else {const c=await api('machine_config');c.projects[w.project].share=w.share;await api('write_machine_config',c);state.view='bridge';state.wizard=null;await refresh();break;}w.step++;await refresh();break;}
@@ -345,9 +511,6 @@ async function act(action,el) {
  case 'give-item':await api('give',{project:state.project,id:state.itemId});await refresh();break;
  case 'edit-item':{const d=state.currentItem;await editor(`${d.record.id} · edit details`,d.text,text=>api('write_item',{project:state.project,id:d.record.id,text}),'Advanced item record');break;}
  case 'park-item':{const reason=await ask('Why are you parking this item?');if(reason){await api('move_item',{project:state.project,id:state.itemId,status:'parked',reason});await refresh();}break;}
- case 'connect-antigravity':{const c=await api('machine_config');c.agents.antigravity ||= {adapter:'holt-agent-antigravity',accounts:['antigravity-subscription']};if(c.agents.antigravity.accounts.includes('antigravity-subscription'))c.accounts['antigravity-subscription'] ??= {windows:['5h','7d'],reserve:.3,guess:{'5h':2000000,'7d':20000000}};await api('write_machine_config',c);await refresh();break;}
- case 'connect-gemini':{const c=await api('machine_config');c.agents.gemini ||= {adapter:'holt-agent-gemini',accounts:['gemini-subscription']};if(c.agents.gemini.accounts.includes('gemini-subscription'))c.accounts['gemini-subscription'] ??= {windows:['1d'],reserve:.3,guess:{'1d':2000000}};await api('write_machine_config',c);await refresh();break;}
- case 'connect-codex':{const c=await api('machine_config');c.agents.codex ||= {adapter:'holt-agent-codex',accounts:['subscription']};if(c.agents.codex.accounts.includes('subscription'))c.accounts.subscription ??={windows:['5h','7d'],reserve:.3,guess:{'5h':2000000,'7d':20000000}};await api('write_machine_config',c);await refresh();break;}
  case 'submit-owner':{const i=state.currentItem.record;const step=await ask('Step number to submit',String(i.steps.find(s=>s.owner&&['planned','building'].includes(s.status)).n));if(!step)return;const branch=await ask('Committed local branch to verify and merge');if(!branch)return;await api('merge_owner',{project:state.project,id:i.id,step:Number(step),branch});state.view='now';await refresh();break;}
  case 'split-failed':{const n=state.needs.find(n=>String(n.id)===el.dataset.id);await api('split',{project:n.project,id:n.item,step:n.step});await refresh();break;}
  case 'retry-review':await api('retry_review',{id:Number(el.dataset.id)});state.view='now';await refresh();break;
@@ -366,6 +529,8 @@ function collectDoc(){const kind=$('#doc-kind').value,paths=$('#doc-paths').valu
 function captureWizard(){const w=state.wizard;if(!w)return;if(w.step===0)w.path=$('#wizard-path').value.trim();if(w.step===1)w.config=$('#wizard-config').value;if(w.step===2)w.direction=$('#wizard-direction').value;if(w.step===4)w.share=Number($('#wizard-share').value);}
 document.addEventListener('input',e=>{
  const node=e.target;
+  if(node.id==='model-search'){const pos=node.selectionStart;state.modelSearch=node.value;state.modelProvider='';Promise.resolve(state.view==='models'?models($('#content')):setup($('#content'))).then(()=>{const next=$('#model-search');next?.focus();next?.setSelectionRange?.(pos,pos);});return;}
+ if(node.id==='model-stage'){state.modelStage=node.value;models($('#content'));return;}
  if(node.id==='board-search'){const pos=node.selectionStart;state.search=node.value;board($('#content'));$('#board-search').focus();$('#board-search').setSelectionRange(pos,pos);return;}
  if(node.dataset.directionSection){const key=state.project+':direction',text=state.drafts[key]??state.telemetry.direction,s=sections(text);s[node.dataset.directionSection]=node.value+'\n';state.drafts[key]=(s.preamble || '# Direction\n')+Object.entries(s).filter(([k])=>k!=='preamble').map(([k,v])=>'## '+k+'\n'+v).join('\n');$('#direction-text').value=state.drafts[key];$('#draft-status').textContent='Unsaved direction draft';}
  if(node.id==='direction-text'){state.drafts[state.project+':direction']=node.value;$('#draft-status').textContent='Unsaved direction draft';}
@@ -377,14 +542,15 @@ $('#pause-all').onclick=async()=>{try{await api('pause');await refresh();}catch(
 $('#new-idea').onclick=()=>editor('New idea','',async text=>{const [title,...rest]=text.trim().split('\n');if(!title)throw Error('Give the idea a title.');await api('new_item',{project:state.project,title,body:rest.join('\n')});state.view='board';},'First line: title. Remaining lines: goal and context.');
 document.addEventListener('keydown',e=>{const control=e.target?.closest?.('[role=button][data-action]');if(control&&['Enter',' '].includes(e.key)){e.preventDefault();act(control.dataset.action,control).catch(error);return;}if(e.key==='Escape'&&state.guide){state.guide=false;$('#guide').innerHTML='';nav();return;}if(e.key==='?'&&!['INPUT','TEXTAREA'].includes(e.target?.tagName)){act('help',{});return;}if(!e.metaKey || $('#editor').open || $('#question').open)return;if(e.key==='n'){e.preventDefault();if(e.shiftKey)act('add-project',{});else $('#new-idea').click();}if(e.key===','){e.preventDefault();state.view='setup';renderView().catch(error);}if(e.key==='p'){e.preventDefault();$('#pause-all').click();}const i=Number(e.key)-1;if(i>=0&&i<views.length){e.preventDefault();state.view=views[i][0];renderView().catch(error);}});
 await refresh();
+if(!popover)invoke('show_main_now').catch(error);
 let updateTimer;
-await window.__TAURI__.event.listen('holt://event',()=>{clearTimeout(updateTimer);updateTimer=setTimeout(()=>{if(!$('#editor').open && !$('#question').open && !['direction','docs','review','addproject','setup'].includes(state.view))refresh();},200);});
+ await window.__TAURI__.event.listen('holt://event',()=>{clearTimeout(updateTimer);updateTimer=setTimeout(()=>{if(!$('#editor').open && !$('#question').open && !['direction','docs','review','addproject','setup'].includes(state.view))refresh();},200);});
 await invoke('subscribe');
 
 await window.__TAURI__.event.listen('holt://error',e=>error(e.payload));
 
 // Dials keep local clock/reset labels fresh, without replacing focused fields or editor drafts.
-if(typeof window.setInterval==='function')window.setInterval(()=>{if(!$('#editor').open&&!$('#question').open&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)&&!['direction','docs','review','setup','addproject'].includes(state.view))refresh().catch(error);},30000);
+if(typeof window.setInterval==='function')window.setInterval(()=>{if(!$('#editor').open&&!$('#question').open&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)&&!(state.view==='models'&&state.routeOpen)&&!['direction','docs','review','setup','addproject'].includes(state.view))refresh().catch(error);},30000);
 
 await window.__TAURI__.event.listen('holt://refresh',()=>refresh());
 await window.__TAURI__.event.listen('holt://navigate',async e=>{if(e.payload.project)state.project=e.payload.project;await refresh(false);if(e.payload.item)await openItem(e.payload.item);else {state.view='bridge';await renderView();}});

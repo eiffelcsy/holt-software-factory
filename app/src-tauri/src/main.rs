@@ -3,6 +3,10 @@ use serde_json::Value;
 use std::{path::PathBuf, process::Command};
 use tauri::{Emitter, Manager};
 #[tauri::command]
+fn show_main_now(app: tauri::AppHandle) {
+    show_main(&app);
+}
+#[tauri::command]
 async fn api(method: String, params: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         holt::api::call(&method, params).map_err(|e| format!("{e:#}"))
@@ -202,6 +206,7 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+            show_main(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -217,8 +222,17 @@ fn main() {
             api,
             start_foreman,
             subscribe,
-            open_main
+            open_main,
+            show_main_now
         ])
-        .run(tauri::generate_context!())
-        .expect("Holt could not start");
+        .build(tauri::generate_context!())
+        .expect("Holt could not start")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

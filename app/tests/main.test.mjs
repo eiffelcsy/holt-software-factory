@@ -9,10 +9,27 @@ async function app() {
  const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,dataset:{},addEventListener(){},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(){this.open=false;},focus(){}});return nodes.get(selector);};
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
- const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},resume:true};
- const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{calls.push([command,args]);if(command!=='api')return;assert.ok(Object.hasOwn(responses,args.method),`missing mock ${args.method}`);return responses[args.method];}},event:{listen:async()=>()=>{}}}}});
+ const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
+ const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
+  calls.push([command,structuredClone(args)]);if(command!=='api')return;
+  if(args.method==='set_agent_enabled'){
+   responses.machine_config=structuredClone(responses.machine_config);
+   responses.machine_config.agents[args.params.name].enabled=args.params.enabled;
+   return structuredClone(responses.machine_config);
+  }
+  if(args.method==='write_machine_config'){responses.machine_config=structuredClone(args.params);return true;}
+  assert.ok(Object.hasOwn(responses,args.method),`missing mock ${args.method}`);
+  if(responses[args.method] instanceof Error)throw responses[args.method];
+  return structuredClone(responses[args.method]);
+ }},event:{listen:async()=>()=>{}}}},FormData:class{constructor(){}},
+});
  const source=readFileSync(new URL('../src/main.js',import.meta.url),'utf8')+'\nglobalThis.testHooks={state,act,openItem};';
- const module=new vm.SourceTextModule(source,{context});await module.link(async specifier=>{const dep=new vm.SourceTextModule(readFileSync(new URL("../src/"+specifier.replace("./",""),import.meta.url),"utf8"),{context});await dep.link(()=>{});return dep;});await module.evaluate();
+ const modules=new Map();
+ const load=specifier=>{
+  if(!modules.has(specifier)){const dep=new vm.SourceTextModule(readFileSync(new URL("../src/"+specifier.replace("./",""),import.meta.url),"utf8"),{context});modules.set(specifier,dep.link(load).then(()=>dep));}
+  return modules.get(specifier);
+ };
+ const module=new vm.SourceTextModule(source,{context});await module.link(load);await module.evaluate();
  return {node,calls,hooks:context.testHooks,responses,emit:(type,target)=>listeners.get(type)?.({target})};
 }
 test('opens a live Bridge and sends project controls over the native API',async()=>{
@@ -41,9 +58,67 @@ test('a queued review shows its blocking reason instead of claiming no worker ex
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
 });
 
-test('reconnecting Codex preserves existing account limits and adapter routing',async()=>{
+test('Setup reads the existing model status without replacing its account limits',async()=>{
  const {hooks,responses,calls}=await app();responses.machine_config={agents:{codex:{adapter:'/custom/adapter',accounts:['personal']}},accounts:{personal:{reserve:0.7,windows:['5h'],guess:{'5h':12345}}}};responses.write_machine_config=true;
- await hooks.act('connect-codex',{});const saved=calls.find(([,a])=>a?.method==='write_machine_config')[1].params;assert.equal(saved.agents.codex.adapter,'/custom/adapter');assert.equal(saved.accounts.personal.reserve,0.7);assert.equal(saved.accounts.subscription,undefined);
+ hooks.state.config=responses.machine_config;responses.agents_status={codex:{installed:true,signed_in:true,version:'1.2.3'}};await hooks.act('view',{dataset:{view:'setup'}});await hooks.act('open-models',{});assert.equal(hooks.state.agentStatuses.codex.version,'1.2.3');assert.ok(!calls.some(([,a])=>a?.method==='write_machine_config'));
+});
+test('Models lists connected models first and preserves configuration when switched off',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.machine_config={agents:{codex:{adapter:'/custom/adapter',accounts:['personal'],enabled:true}},accounts:{personal:{reserve:0.7,windows:['5h'],guess:{'5h':12345}}},runners:{},devices:{}};hooks.state.config=structuredClone(responses.machine_config);responses.agents_status={codex:{installed:true,signed_in:true,version:'9.9.9'}};hooks.state.routes={build:['codex:configured-model'],review:{vendor:'different_from_builder'}};
+ await hooks.act('view',{dataset:{view:'setup'}});await hooks.act('open-models',{});const html=node('#content').innerHTML;
+ assert.match(html,/Choose models/);assert.match(html,/model-rail/);assert.match(html,/OpenAI Codex/);assert.match(html,/Signed in/);assert.match(html,/9\.9\.9/);assert.match(html,/configured-model/);assert.match(html,/role="switch" aria-checked="true"/);
+ await hooks.act('toggle-model',{dataset:{name:'codex'}});
+ assert.match(node('#content').innerHTML,/role="switch" aria-checked="false"/);assert.match(node('#content').innerHTML,/0\/1 enabled/);
+ assert.equal(responses.machine_config.agents.codex.enabled,false);assert.equal(responses.machine_config.agents.codex.adapter,'/custom/adapter');assert.equal(responses.machine_config.accounts.personal.reserve,0.7);
+ await hooks.act('go-board',{});await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/role="switch" aria-checked="false"/);
+ await hooks.act('toggle-model',{dataset:{name:'codex'}});assert.match(node('#content').innerHTML,/role="switch" aria-checked="true"/);assert.equal(calls.filter(([,args])=>args?.method==='set_agent_enabled').length,2);
+});
+test('connecting an available model adds its adapter and account without a second button cluster',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.write_machine_config=true;await hooks.act('view',{dataset:{view:'setup'}});assert.doesNotMatch(node('#content').innerHTML,/Connect Codex/);assert.doesNotMatch(node('#content').innerHTML,/Connect Antigravity/);
+ await hooks.act('open-models',{});await hooks.act('connect-model',{dataset:{name:'antigravity'}});const saved=calls.find(([,a])=>a?.method==='write_machine_config')[1].params;
+ assert.equal(saved.agents.antigravity.adapter,'holt-agent-antigravity');assert.equal(saved.agents.antigravity.enabled,true);assert.ok(saved.accounts['antigravity-subscription']);
+ assert.match(node('#content').innerHTML,/1\/1 enabled/);assert.match(node('#content').innerHTML,/role="switch" aria-checked="true"/);
+});
+test('Models page renders routing, limits and editable route groups without recursion',async()=>{
+ const {node,hooks,responses}=await app();
+ responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['personal'],enabled:true}},accounts:{personal:{windows:['5h','7d'],reserve:.3,guess:{'5h':1000,'7d':10000}}},runners:{},devices:{}};
+ hooks.state.config=structuredClone(responses.machine_config);
+ hooks.state.routes={build:['codex:configured-model','antigravity'],review:{vendor:'different_from_builder'}};
+ hooks.state.telemetry.accounts=[{name:'personal',windows:[{name:'5h',capacity:1000,used:250}]}];
+ hooks.state.runs=[{id:9,project:'demo',item:'D-1',stage:'build',status:'running',agent:'codex',summary:'worker started'}];
+ responses.set_project_route={build:['antigravity']};
+ hooks.state.view='models';
+ await hooks.act('view',{dataset:{view:'models'}});
+ const html=node('#content').innerHTML;
+ assert.match(html,/Live routing/);assert.match(html,/routing-holt/);assert.match(html,/OpenAI Codex/);assert.match(html,/configured-model/);
+ assert.match(html,/model-picker/);assert.match(html,/5h/);assert.match(html,/7d/);assert.match(html,/Route groups/);
+ assert.match(html,/route-editor/);
+
+});
+test('Routing records use real run timestamps instead of em dashes',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.telemetry.routing_log=[{id:23,project:'demo',item:'D-1',stage:'build',status:'running',started:'2026-12-02T10:20:00Z',ended:null,requested:'codex',selected:true,agent:'codex',account:'personal',route:['codex'],reason:'worker started'}];
+ await hooks.act('view',{dataset:{view:'usage'}});
+ assert.match(node('#content').innerHTML,/build #23/);
+ assert.doesNotMatch(node('#content').innerHTML,/<span class="mono">—<\/span><span class="mono">build #23/);
+});
+test('Models includes custom connections and ordinary refresh does not probe CLIs',async()=>{
+ const {node,hooks,calls,responses}=await app();assert.ok(!calls.some(([,args])=>args?.method==='agents_status'));
+ responses.machine_config={agents:{'personal <unsafe>':{adapter:'/custom/worker',accounts:[],enabled:false,secret_ref:'dev.holt.custom.68747470733a2f2f6578616d706c652e636f6d2f76312f636861742f636f6d706c6574696f6e73/personal-model'}},accounts:{}};
+ await hooks.act('view',{dataset:{view:'setup'}});await hooks.act('open-models',{});
+ assert.match(node('#content').innerHTML,/personal &lt;unsafe&gt;/);assert.doesNotMatch(node('#content').innerHTML,/<unsafe>/);assert.match(node('#content').innerHTML,/CLI unavailable|Status not checked/);assert.match(node('#content').innerHTML,/data-action="remove-custom-model" data-name="personal &lt;unsafe&gt;"/);
+ responses.agents_status=new Error('status check failed');await assert.rejects(hooks.act('refresh-models',{}),/status check failed/);assert.equal(hooks.state.modelBusy,false);
+});
+test('Accounts can be created, renamed, attached and removed through explicit controls',async()=>{
+ const {node,hooks,responses}=await app();
+ responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['personal'],enabled:true}},accounts:{personal:{reserve:.3,windows:['5h'],guess:{'5h':1000}}},runners:{},devices:{}};
+ hooks.state.config=structuredClone(responses.machine_config);await hooks.act('view',{dataset:{view:'setup'}});
+ const html=node('#content').innerHTML;
+ assert.match(html,/Accounts are pacing profiles/);assert.match(html,/data-action="add-account"/);assert.match(html,/data-action="rename-account"/);assert.match(html,/data-action="remove-account"/);assert.match(html,/data-action="agent-login" data-name="codex"/);
+ assert.doesNotMatch(html,/data-action="unlink-account"/);
+ responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['fallback'],enabled:true},antigravity:{adapter:'/agy',accounts:['personal','fallback'],enabled:true}},accounts:{personal:{reserve:.3,windows:['5h'],guess:{'5h':1000}},fallback:{reserve:.3,windows:['5h'],guess:{'5h':1000}}},runners:{},devices:{}};
+ hooks.state.config=structuredClone(responses.machine_config);responses.unlink_account=structuredClone(responses.machine_config);responses.unlink_account.agents.antigravity.accounts=['fallback'];
+ await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/data-action="unlink-account" data-name="personal" data-model="antigravity"/);
+ await hooks.act('unlink-account',{dataset:{name:'personal',model:'antigravity'}});assert.deepEqual([...hooks.state.config.agents.antigravity.accounts],['fallback']);
 });
 test('queued runs offer Start now and invoke start_run',async()=>{
  const {node,hooks,responses,calls}=await app();responses.start_run=true;hooks.state.runs=[{id:13,item:'D-4',step:1,stage:'build',status:'queued',project:'demo',summary:'Waiting for account pacing or reset'}];
@@ -68,8 +143,23 @@ test('Now renders branching factory mind map with step phase rails and toggles t
 
 test('Usage renders only configured real account dials, resets and explicit estimates',async()=>{
  const {node,hooks}=await app();hooks.state.telemetry.accounts=[{name:'personal <unsafe>',agents:['worker'],reserve:.3,reserved:100,windows:[{name:'5h',seconds:18000,capacity:1000,used:250,reset:'2026-12-02T01:00Z',learned:false}]}];
+ hooks.state.telemetry.stages=[{stage:'build',units:60,runs:2},{stage:'review',units:40,runs:1}];hooks.state.telemetry.projects_usage=[{project:'demo <unsafe>',units_7d:75,runs:2},{project:'other',units_7d:25,runs:1}];
  await hooks.act('view',{dataset:{view:'usage'}});const html=node('#content').innerHTML;
- assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
+ assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Subscription limits unavailable/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
+});
+test('Usage and Now expose the routing queue and reported request ledger',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.runs=[{id:23,item:'D-4',step:1,stage:'build',status:'queued',project:'demo',summary:'Waiting for account pacing or reset; scheduler retries in 3600 seconds'},{id:24,item:'D-4',step:1,stage:'review',status:'merged',project:'demo',agent:'antigravity',account:'subscription'}];
+ hooks.state.telemetry.run_details=[{id:23,stage:'build',status:'queued',eligible_accounts:['personal']},{id:24,stage:'review',status:'merged',account:'subscription'}];
+ hooks.state.telemetry.accounts=[{name:'personal <safe>',agents:['codex'],reserve:.3,reserved:0,windows:[{name:'5h',seconds:18000,capacity:1000,used:250,reset:'2026-12-02T01:00Z',learned:false}]}];
+ hooks.state.telemetry.samples=[{id:1,at:'2026-12-02T05:10:00Z',run:24,account:'subscription',stage:'review',input:200,output:80,units:280},{id:2,at:'2026-12-02T05:12:00Z',run:23,account:'personal',stage:'build',input:300,output:50,units:350}];
+ hooks.state.telemetry.routing_log=[{id:23,at:'2026-12-02T05:15:00Z',project:'demo',item:'D-4',stage:'build',status:'queued',requested:'foreman',selected:false,agent:null,account:null,model:null,route:['codex:configured-model','antigravity'],reason:'Waiting for account pacing or reset; scheduler retries in 3600 seconds'},{id:24,at:'2026-12-02T05:10:00Z',project:'demo',item:'D-4',stage:'review',status:'merged',requested:'antigravity',selected:true,agent:'antigravity',account:'subscription',model:'gemini-flash',route:['antigravity'],reason:'stage complete'}];
+ await hooks.act('view',{dataset:{view:'usage'}});
+ let html=node('#content').innerHTML;
+ assert.match(html,/Routing · live and recent/);assert.match(html,/Requests · reported usage/);assert.match(html,/build #23/);assert.match(html,/Waiting for account pacing/);assert.match(html,/review #24/);assert.doesNotMatch(html,/<safe>/);
+ await hooks.act('view',{dataset:{view:'now'}});
+ html=node('#content').innerHTML;
+ assert.match(html,/Waiting for account pacing/);assert.match(html,/routing-note/);assert.doesNotMatch(html,/<safe>/);
 });
 test('Board uses foreman readiness and synchronises selected item detail',async()=>{
  const {node,hooks}=await app();hooks.state.items.push({id:'D-2',title:'Second task',status:'planned',impact:'M',effort:'M',steps:[],depends_on:['D-1']});hooks.state.telemetry.ready=[{item:'D-1',step:1}];
@@ -151,4 +241,77 @@ test('a previous provider limit does not disable an available fallback route',as
  const {node,hooks}=await app();hooks.state.runs=[{id:12,item:'D-1',project:'demo',stage:'review',status:'queued',account:'limited'}];
  hooks.state.telemetry.accounts=[{name:'limited',empty_until:'2099-12-07T09:56:33Z'},{name:'available',empty_until:null}];hooks.state.telemetry.run_details=[{id:12,eligible_accounts:['limited','available']}];
  await hooks.act('view',{dataset:{view:'now'}});assert.doesNotMatch(node('#content').innerHTML,/data-id="12" disabled/);
+});
+
+test('subscription windows display provider quota separately from Holt token budgets',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.telemetry.accounts=[{name:'codex',agents:['codex'],reserved:50000,reserve:.3,windows:[{name:'7d',seconds:604800,capacity:20000000,used:1500000}],provider_usage:{available:true,source:'Account service',plan:'edu',observed_at_unix:Date.now()/1000,windows:[{name:'5h',seconds:18000,used_percent:98,reset_unix:Date.now()/1000+1200},{name:'7d',seconds:604800,used_percent:82,reset_unix:Date.now()/1000+60000}]}}];
+ await hooks.act('view',{dataset:{view:'usage'}});
+ const html=node('#content').innerHTML;
+ assert.match(html,/98% <small>used/);assert.match(html,/82% <small>used/);
+ await hooks.act('usage-mode',{dataset:{value:'left'}});assert.match(node('#content').innerHTML,/2% <small>left/);assert.match(node('#content').innerHTML,/18% <small>left/);assert.match(html,/PROVIDER/);
+ assert.doesNotMatch(html,/50K%|50000%|82 \/ 100 tokens|1.5M \/ 20M/);
+ assert.equal(hooks.state.telemetry.accounts[0].windows[0].capacity,20000000);
+});
+test('unavailable and expired subscription limits are explicit',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.telemetry.accounts=[{name:'codex',reserve:.3,windows:[],provider_usage:{available:false,reason:'Sign-in required'}}];
+ await hooks.act('view',{dataset:{view:'usage'}});assert.match(node('#content').innerHTML,/Sign-in required/);
+ hooks.state.telemetry.accounts[0].provider_usage={available:true,source:'Account service',observed_at_unix:100,windows:[{name:'5h',seconds:18000,used_percent:98,reset_unix:200,expired:true}]};
+ await hooks.act('view',{dataset:{view:'usage'}});assert.match(node('#content').innerHTML,/LAST READING/);assert.match(node('#content').innerHTML,/Refresh needed/);
+});
+
+test('Usage period filters aggregate tokens while counting a run once and retaining unassigned reports',async()=>{
+ const {node,hooks}=await app(),now=Date.now();
+ hooks.state.runs=[{id:40,project:'demo',agent:'coding-cli',model:'my-model'}];
+ hooks.state.telemetry.run_details=[{id:40,stage:'build'}];
+ hooks.state.telemetry.samples=[{run:40,at:new Date(now-1000).toISOString(),account:'personal',input:100,output:20},{run:40,at:new Date(now-2000).toISOString(),account:'personal',input:50,output:10},{run:41,at:new Date(now-3*86400000).toISOString(),account:'other',input:200,output:80},{run:null,at:new Date(now-3000).toISOString(),account:'personal',input:5,output:1}];
+ await hooks.act('view',{dataset:{view:'usage'}});let html=node('#content').innerHTML;
+ assert.match(html,/my-model/);assert.match(html,/<strong title="466">466<\/strong>/);assert.match(html,/<strong title="2">2<\/strong>/);
+ await hooks.act('usage-period',{dataset:{value:'1'}});html=node('#content').innerHTML;
+ assert.match(html,/<strong title="186">186<\/strong>/);assert.match(html,/<strong title="1">1<\/strong>/);assert.match(html,/24 hours/);assert.match(html,/underlying API call/);
+});
+
+test('Stage pills switch routes and compact groups expand without writing config',async()=>{
+ const {node,hooks,calls}=await app();hooks.state.config={agents:{worker:{adapter:'/worker',enabled:true,accounts:['personal']}},accounts:{}};hooks.state.routes={build:['worker:builder'],review:{vendor:'different_from_builder'}};
+ await hooks.act('view',{dataset:{view:'models'}});let html=node('#content').innerHTML;
+ assert.match(html,/data-action="model-stage" data-stage="build" aria-pressed="true"/);assert.doesNotMatch(html,/<select id="model-stage"/);
+ assert.match(html,/id="route-body-build" hidden/);
+ await hooks.act('toggle-route-group',{dataset:{stage:'build'}});assert.match(node('#content').innerHTML,/id="route-body-build" >/);
+ await hooks.act('model-stage',{dataset:{stage:'review'}});html=node('#content').innerHTML;assert.match(html,/data-stage="review" aria-pressed="true"/);assert.match(html,/Different vendor from builder/);
+ await hooks.act('toggle-route-group',{dataset:{stage:'build'}});assert.match(node('#content').innerHTML,/id="route-body-build" hidden/);
+ assert.ok(!calls.some(([,a])=>['set_project_route','write_machine_config','start_run'].includes(a?.method)));
+});
+
+test('Routing animates assigned running workers only and freezes for paused or queued work',async()=>{
+ const {node,hooks}=await app();hooks.state.config={agents:{worker:{adapter:'/worker',enabled:true,accounts:[]}},accounts:{}};hooks.state.routes={build:['worker']};hooks.state.projects[0].paused=false;
+ hooks.state.runs=[{id:50,project:'demo',stage:'build',agent:'worker',status:'queued'}];
+ await hooks.act('view',{dataset:{view:'models'}});assert.doesNotMatch(node('#content').innerHTML,/routing-wire flowing|animateMotion/);
+ hooks.state.runs[0].status='running';await hooks.act('model-stage',{dataset:{stage:'build'}});assert.match(node('#content').innerHTML,/routing-wire flowing/);assert.match(node('#content').innerHTML,/animateMotion/);
+ hooks.state.projects[0].paused=true;await hooks.act('model-stage',{dataset:{stage:'build'}});assert.doesNotMatch(node('#content').innerHTML,/routing-wire flowing|animateMotion/);
+});
+
+test('Expanded route editor saves the ordered connections and provider models through the project API',async()=>{
+ const {node,hooks,responses,calls}=await app();
+ const rows=[{querySelector:s=>({value:s==='.route-agent'?'worker':'specific-model'})},{querySelector:s=>({value:s==='.route-agent'?'fallback':''})}];
+ node('.route-editor[data-stage="build"]').querySelectorAll=()=>rows;
+ responses.set_project_route={build:['worker:specific-model','fallback']};
+ await hooks.act('save-route',{dataset:{stage:'build'}});
+ const request=calls.find(([,a])=>a?.method==='set_project_route')[1].params;
+ assert.equal(request.project,'demo');assert.equal(request.stage,'build');assert.deepEqual([...request.workers],['worker:specific-model','fallback']);
+});
+
+test('Usage refresh rereads telemetry through the native API',async()=>{
+ const {hooks,calls}=await app();await hooks.act('view',{dataset:{view:'usage'}});const before=calls.filter(([,a])=>a?.method==='ui_snapshot').length;await hooks.act('refresh',{});assert.equal(calls.filter(([,a])=>a?.method==='ui_snapshot').length,before+1);
+});
+
+test('existing custom API connections can enable builds without replacing their Keychain reference',async()=>{
+ const {node,hooks,responses}=await app();
+ responses.machine_config={agents:{custom:{adapter:'holt-agent-custom',secret_ref:'keychain-reference',stages:['plan','review'],accounts:['api'],enabled:true}},accounts:{api:{reserve:0}},runners:{},devices:{}};
+ hooks.state.config=structuredClone(responses.machine_config);hooks.state.modelProvider='Custom connection';
+ await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#content').innerHTML,/Enable builds/);
+ await hooks.act('enable-custom-build',{dataset:{name:'custom'}});
+ assert.deepEqual([...responses.machine_config.agents.custom.stages],['plan','review','build']);
+ assert.equal(responses.machine_config.agents.custom.secret_ref,'keychain-reference');
+ assert.doesNotMatch(node('#content').innerHTML,/Enable builds/);
 });
