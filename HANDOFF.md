@@ -15,7 +15,7 @@ Do not claim all milestones are complete. Signing, visual acceptance and hardwar
 
 ## Checkout and critical state
 
-- Repository: `/Users/shiangking/Documents/ChatGPT/softwarefactory/holt-software-factory`
+- Repository: the local clone of this preview
 - Expected branch: `codex/local-preview` (verify).
 - Latest committed checkpoint: `209cd0d` — review JSON schemas/recovery/pacing fixes.
 - **A substantial implementation after that commit is UNCOMMITTED**, including new files. It passed the
@@ -97,7 +97,7 @@ those narrow interleavings safe.
 Most recent full checks, immediately before handoff:
 
 ```sh
-cd /Users/shiangking/Documents/ChatGPT/softwarefactory/holt-software-factory
+cd /path/to/holt-software-factory-preview
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test --workspace
@@ -115,7 +115,7 @@ scripts/build-app.sh
 ```
 
 An earlier execution of the revised packaging script successfully installed and verified
-`/Users/shiangking/Applications/Holt.app`, but it predates some current source changes.
+`~/Applications/Holt.app`.
 No complete interactive/visual native-app pass has been performed. A local-file browser action was blocked
 by browser URL policy; do not bypass that policy using another browser surface or a local HTTP proxy.
 
@@ -210,7 +210,7 @@ Use absolute paths or run from this checkout. Each command opens one short-lived
 ```python
 import json, socket
 from pathlib import Path
-ROOT = Path('/Users/shiangking/Documents/ChatGPT/softwarefactory/holt-software-factory')
+ROOT = Path('/path/to/holt-software-factory-preview')
 HOME = Path((ROOT / 'trial/github-acceptance/home-path').read_text().strip())
 # For the owner's trial instead: HOME = ROOT / 'trial/state'
 def call(method, params=None):

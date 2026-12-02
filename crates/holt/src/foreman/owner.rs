@@ -436,7 +436,19 @@ fn verify_submission(
             ],
         )?;
         ensure_checking()?;
-        if git::git(worktree, &["rebase", "main"]).is_err() {
+        if git::git(
+            worktree,
+            &[
+                "-c",
+                "user.name=Holt",
+                "-c",
+                "user.email=holt@localhost",
+                "rebase",
+                "main",
+            ],
+        )
+        .is_err()
+        {
             let _ = git::git(worktree, &["rebase", "--abort"]);
             anyhow::bail!("resolve owner branch conflicts before resubmitting");
         }
