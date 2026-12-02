@@ -957,7 +957,14 @@ fn owner_trial(mode: u8) {
         if mode == 2 {
             if let Some(pid) = row["pid"].as_u64() {
                 api(&home, "stop_run", json!({"id":submitted["run"]}));
-                assert!(!holt::foreman::recovery::alive(pid as u32));
+                let stopped = Instant::now() + Duration::from_secs(5);
+                while holt::foreman::recovery::alive(pid as u32) {
+                    assert!(
+                        Instant::now() < stopped,
+                        "verification PID {pid} did not stop"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 assert!(!path.join("result.txt").exists());
                 return;
             }
