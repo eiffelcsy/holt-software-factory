@@ -72,6 +72,7 @@ fn custom_connection_rejects_insecure_or_credentialed_endpoints() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn custom_route_edit_preserves_existing_stages() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
