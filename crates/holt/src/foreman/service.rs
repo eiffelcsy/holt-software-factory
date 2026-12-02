@@ -1,6 +1,7 @@
 //! Install the user service; no root privileges or network listener.
 use anyhow::{ensure, Result};
 use std::{path::Path, process::Command};
+#[cfg(target_os = "macos")]
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
