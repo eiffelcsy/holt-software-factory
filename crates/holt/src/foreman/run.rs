@@ -434,8 +434,9 @@ pub fn execute(
         },
         caps: Caps {
             max_turns: 30,
-            max_tokens: machine.limits.run_max_tokens,
-        },
+            max_tokens: machine.limits.effective_run_tokens(),
+        }
+        .bounded(),
     };
     let Some(summary) = super::agent::execute(
         core,

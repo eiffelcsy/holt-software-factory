@@ -317,6 +317,17 @@ pub struct Limits {
     pub run_max_tokens: u64,
     pub run_timeout_seconds: u64,
 }
+impl Limits {
+    /// `0` records the owner's no-cap choice while retaining a large safety bound.
+    #[must_use]
+    pub fn effective_run_tokens(&self) -> u64 {
+        if self.run_max_tokens == 0 {
+            100_000_000
+        } else {
+            self.run_max_tokens
+        }
+    }
+}
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -349,9 +360,7 @@ impl MachineConfig {
     pub fn validate(&self) -> Result<()> {
         let c = self;
         anyhow::ensure!(
-            c.limits.max_parallel_runs > 0
-                && c.limits.run_max_tokens > 0
-                && c.limits.run_timeout_seconds > 0,
+            c.limits.max_parallel_runs > 0 && c.limits.run_timeout_seconds > 0,
             "limits must be positive"
         );
         for (name, a) in &c.agents {

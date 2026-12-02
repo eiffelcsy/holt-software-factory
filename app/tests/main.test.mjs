@@ -10,7 +10,7 @@ async function app() {
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
  const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
- const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
+ const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
   calls.push([command,structuredClone(args)]);if(command!=='api')return;
   if(args.method==='set_agent_enabled'){
    responses.machine_config=structuredClone(responses.machine_config);
@@ -314,4 +314,16 @@ test('existing custom API connections can enable builds without replacing their 
  assert.deepEqual([...responses.machine_config.agents.custom.stages],['plan','review','build']);
  assert.equal(responses.machine_config.agents.custom.secret_ref,'keychain-reference');
  assert.doesNotMatch(node('#content').innerHTML,/Enable builds/);
+});
+
+test('account editor exposes the active configured window and saves it without forcing other estimates',async()=>{
+ const {node,hooks,responses}=await app();
+ responses.machine_config={agents:{deepseek:{adapter:'holt-agent-custom',accounts:['deepseek-account'],enabled:true}},accounts:{'deepseek-account':{windows:['1d'],reserve:0,guess:{'1d':1000000,'5h':3000000000}}},runners:{},devices:{}};
+ hooks.state.config=structuredClone(responses.machine_config);hooks.state.modelProvider='Custom connection';
+ await hooks.act('view',{dataset:{view:'models'}});const html=node('#content').innerHTML;
+ assert.match(html,/data-account="deepseek-account" data-field="1d"/);assert.match(html,/1d/);assert.match(html,/value="1000000"/);
+ const field=node('[data-account="deepseek-account"][data-field="1d"]');field.dataset.account='deepseek-account';field.dataset.field='1d';field.value='5000000';
+ await hooks.act('save-limits',{dataset:{name:'deepseek'}});
+ const saved=responses.machine_config.accounts['deepseek-account'];
+ assert.equal(saved.guess['1d'],5000000);assert.equal(saved.guess['5h'],3000000000);assert.deepEqual([...saved.windows],['1d']);
 });

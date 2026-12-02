@@ -652,6 +652,8 @@ Custom provider setup repair (M): expose Add provider at the top of Models, acce
 
 Custom API builds (M): add a bounded chat-completions tool loop with worktree file inspection/editing and sandboxed test commands. Keep command environments free of credentials, enforce turn/token/output/time caps, retain per-turn usage, and leave verification/merge gates with the foreman. Existing connections can opt into build without re-entering their Keychain key. Accept with deterministic adversarial fixtures and a disposable live-provider build when available.
 
+Account limit editor (S): show every configured window, including `1d`, beside its active estimate. Saving preserves unrelated windows and allows values above current usage. Run token cap is removable by clearing it; a removed cap is not sent to the adapter and does not interrupt a run.
+
 Finder metadata (S): macOS `.DS_Store` and `Icon\r` files are filesystem browsing metadata, not owner source changes. Exclude them from Holt's clean-main and worker-output checks while retaining strict rejection of every other tracked or untracked change.
 
 GitHub release completion (S): in PR mode, publication pushes the release commit on `main` before creating the remote tag and release. A remote tag alone does not count as shipped when its commit is absent from remote `main`.

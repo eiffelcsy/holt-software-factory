@@ -199,7 +199,8 @@ pub fn execute(
                             };
                             ensure!(units.is_finite() && units >= 0., "invalid metered usage");
                             core.store()?.db.execute("INSERT INTO usage(at,run,account,stage,effort,input,output,cache_read,cache_write,units) VALUES(?1,?2,?3,?10,?4,?5,?6,?7,?8,?9)",params![now(),id,run.account,effort,input as i64,output as i64,cache_read as i64,cache_write as i64,units,run.stage])?;
-                            if tokens > machine.limits.run_max_tokens {
+                            let budget = machine.limits.effective_run_tokens();
+                            if tokens > budget && budget < 100_000_000 {
                                 unsafe {
                                     libc::kill(-(pid as i32), libc::SIGKILL);
                                 };
