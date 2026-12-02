@@ -264,8 +264,8 @@ impl Tools {
                 "/sbin".into(),
                 "/Library/Developer".into(),
                 "/Library/Frameworks".into(),
-                "/opt/homebrew".into(),
                 "/Applications/Xcode.app".into(),
+                "/opt/homebrew".into(),
                 self.root.to_string_lossy().into_owned(),
                 temp.to_string_lossy().into_owned(),
             ];
@@ -278,6 +278,14 @@ impl Tools {
                     ".local/bin",
                 ] {
                     readable.push(Path::new(&home).join(suffix).to_string_lossy().into_owned());
+                }
+            }
+            if let Ok(developer_dir) = std::env::var("DEVELOPER_DIR") {
+                readable.push(developer_dir);
+            }
+            if let Ok(output) = Command::new("/usr/bin/xcode-select").arg("-p").output() {
+                if output.status.success() {
+                    readable.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
                 }
             }
             let rules = readable
