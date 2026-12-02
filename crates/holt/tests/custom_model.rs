@@ -73,6 +73,7 @@ fn custom_connection_rejects_insecure_or_credentialed_endpoints() {
 
 #[test]
 #[cfg(target_os = "macos")]
+#[ignore = "requires interactive macOS Keychain approval"]
 fn custom_route_edit_preserves_existing_stages() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -197,6 +198,7 @@ fn custom_route_edit_preserves_existing_stages() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires interactive macOS Keychain approval"]
 fn custom_provider_base_url_stores_only_a_keychain_reference() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
