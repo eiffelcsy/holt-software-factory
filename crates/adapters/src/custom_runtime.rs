@@ -676,7 +676,7 @@ mod tests {
             .shell(&json!({"command":"test \"$(rustc --crate-type lib --emit=metadata lib.rs -o check.rmeta 2>&1)\" = \"\" && test -f check.rmeta","timeout_seconds":60}))
             .unwrap();
         assert_eq!(result["exit_code"], 0, "{result}");
-        assert!(directory.path().join("lib.rmeta").exists());
+        assert!(directory.path().join("check.rmeta").exists());
     }
 
     #[test]
