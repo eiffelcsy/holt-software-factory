@@ -56,7 +56,22 @@ pub fn execute(
     let worktree = request.worktree.clone();
     let project = run.project.as_str();
     let gitdir = logdir.to_string_lossy();
-    let command: AgentCommand = adapter::call(adapter_name, "command", &request)?;
+    let reference = run
+        .agent
+        .as_deref()
+        .and_then(|name| machine.agents.get(name))
+        .filter(|agent| agent.adapter == adapter_name)
+        .and_then(|agent| agent.secret_ref.as_deref());
+    let command: AgentCommand = if let Some(reference) = reference {
+        adapter::call_with_env(
+            adapter_name,
+            "command",
+            &request,
+            &[("HOLT_SECRET_REF", reference)],
+        )?
+    } else {
+        adapter::call(adapter_name, "command", &request)?
+    };
     ensure!(!command.argv.is_empty(), "adapter returned empty command");
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("__worker")
@@ -68,6 +83,15 @@ pub fn execute(
         if let Some(value) = std::env::var_os(key) {
             cmd.env(key, value);
         }
+    }
+    if let Some(reference) = reference {
+        let (service, account) = reference
+            .split_once('/')
+            .context("custom Keychain reference")?;
+        cmd.env(
+            "HOLT_CUSTOM_API_KEY",
+            crate::keychain::get(service, account)?,
+        );
     }
     cmd.envs(&command.env)
         .env("HOLT_HOME", &core.home)
@@ -91,14 +115,12 @@ pub fn execute(
             input.write_all(prompt.as_bytes())?;
         }
     }
-    let mut parser = Process(
-        Command::new(adapter_name)
-            .arg("parse")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?,
-        false,
-    );
+    let mut parser_command = Command::new(adapter_name);
+    parser_command
+        .arg("parse")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut parser = Process(parser_command.spawn()?, false);
     let source = child.stdout.take().context("worker stdout")?;
     let mut parser_input = parser.stdin.take().context("parser stdin")?;
     let stream_path =

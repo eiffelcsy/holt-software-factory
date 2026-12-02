@@ -162,6 +162,19 @@ pub fn call_at(home: &Path, method: &str, params: Value) -> Result<Value> {
 fn required<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().with_context(|| format!("{key} required"))
 }
+fn id_preview(name: &str) -> String {
+    let id: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    id.trim_matches('-').to_string()
+}
 fn events(core: &Foreman, after: i64) -> Result<Value> {
     let store = core.store()?;
     let mut q = store
@@ -178,7 +191,69 @@ fn project(core: &Foreman, p: &Value) -> Result<(String, PathBuf)> {
 pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
     match method {
         "ui_snapshot" => ui::snapshot(core, required(p, "project")?),
+        "route_snapshot" => {
+            let (_, path) = project(core, p)?;
+            let text = std::fs::read_to_string(path.join(crate::config::PATH))?;
+            Ok(json!(crate::config::ProjectConfig::parse(&text)?.route))
+        }
         "ui_item" => ui::item(core, required(p, "project")?, required(p, "id")?),
+        "set_project_route" => {
+            let (name, path) = project(core, p)?;
+            let stage = required(p, "stage")?;
+            ensure!(
+                matches!(
+                    stage,
+                    "direction" | "research" | "prioritise" | "plan" | "build" | "review"
+                ),
+                "unknown routing stage"
+            );
+            let workers: Vec<String> = p["workers"]
+                .as_array()
+                .context("workers must be an array")?
+                .iter()
+                .map(|worker| {
+                    worker
+                        .as_str()
+                        .with_context(|| "route worker must be a string")
+                        .map(str::trim)
+                        .map(String::from)
+                })
+                .collect::<Result<_>>()?;
+            let machine = MachineConfig::load(&core.home)?;
+            for worker in &workers {
+                let agent = worker.split(':').next().unwrap_or(worker);
+                ensure!(
+                    machine.agents.contains_key(agent),
+                    "route contains unknown model {agent}"
+                );
+            }
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let original = std::fs::read_to_string(path.join(crate::config::PATH))?;
+            let mut project = crate::config::ProjectConfig::parse(&original)?;
+            if workers.is_empty() {
+                project.route.remove(stage);
+            } else {
+                project.route.insert(
+                    stage.to_string(),
+                    crate::config::AgentRoute::Agents(workers.clone()),
+                );
+            }
+            let mut value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&original)?;
+            value["route"] = serde_yaml_ng::to_value(&project.route)?;
+            let text = serde_yaml_ng::to_string(&value)?;
+            crate::config::ProjectConfig::parse(&text)?;
+            crate::records::write_atomic(&path.join(crate::config::PATH), &text)?;
+            if let Err(error) =
+                foreman::run::commit(&path, "Owner: update route group", &[crate::config::PATH])
+            {
+                crate::records::write_atomic(&path.join(crate::config::PATH), &original)?;
+                return Err(error.context("save route group"));
+            }
+            core.notify();
+            Ok(json!(project.route))
+        }
         "project_config" | "write_project_config" | "check_project" => {
             ui::project_config(core, method, p)
         }
@@ -204,11 +279,183 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "digest" => Ok(json!(foreman::report::digest(core)?)),
         "machine_config" => Ok(serde_json::to_value(MachineConfig::load(&core.home)?)?),
         "write_machine_config" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
             let config: MachineConfig = serde_json::from_value(p.clone())?;
             config.save(&core.home)?;
             MachineConfig::load(&core.home)?;
             core.notify();
             Ok(json!(true))
+        }
+        "set_agent_enabled" => {
+            let name = required(p, "name")?;
+            let enabled = p["enabled"].as_bool().context("enabled boolean required")?;
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut config = MachineConfig::load(&core.home)?;
+            config
+                .agents
+                .get_mut(name)
+                .context("unknown agent connection")?
+                .enabled = enabled;
+            config.save(&core.home)?;
+            core.store()?.event(
+                None,
+                "agent_enabled",
+                &json!({"name":name,"enabled":enabled}).to_string(),
+            )?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "add_account" => {
+            let mut config = MachineConfig::load(&core.home)?;
+            let requested = required(p, "id")?.trim().to_string();
+            let id = id_preview(&requested);
+            ensure!(
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+                "account name must use letters, numbers, - or _"
+            );
+            ensure!(!config.accounts.contains_key(&id), "account already exists");
+            let model = required(p, "model")?;
+            let agent = config.agents.get_mut(model).context("unknown model")?;
+            ensure!(
+                agent.secret_ref.is_none(),
+                "custom API connections have a dedicated account"
+            );
+            agent.accounts.push(id.clone());
+            config
+                .accounts
+                .insert(id.clone(), crate::config::Account::default());
+            config.validate()?;
+            config.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "rename_account" => {
+            let old = required(p, "id")?;
+            let new = id_preview(required(p, "name")?);
+            ensure!(
+                !new.is_empty()
+                    && new.len() <= 64
+                    && new
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+                "account name must use letters, numbers, - or _"
+            );
+            ensure!(old != new, "the account name is unchanged");
+            let mut config = MachineConfig::load(&core.home)?;
+            let account = config.accounts.remove(old).context("unknown account")?;
+            ensure!(
+                !config.accounts.contains_key(&new),
+                "account name already exists"
+            );
+            config.accounts.insert(new.clone(), account);
+            for agent in config.agents.values_mut() {
+                for id in &mut agent.accounts {
+                    if id == old {
+                        *id = new.clone();
+                    }
+                }
+            }
+            core.store()?.db.execute(
+                "UPDATE run SET account=?2 WHERE account=?1",
+                params![old, new],
+            )?;
+            core.store()?.db.execute(
+                "UPDATE usage SET account=?2 WHERE account=?1",
+                params![old, new],
+            )?;
+            core.store()?.db.execute(
+                "UPDATE account_state SET account=?2 WHERE account=?1",
+                params![old, new],
+            )?;
+            config.validate()?;
+            config.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "link_account" => {
+            let account = required(p, "id")?;
+            let model = required(p, "model")?;
+            let mut config = MachineConfig::load(&core.home)?;
+            ensure!(config.accounts.contains_key(account), "unknown account");
+            let agent = config.agents.get_mut(model).context("unknown model")?;
+            ensure!(
+                agent.secret_ref.is_none(),
+                "custom API connections use their Keychain account"
+            );
+            ensure!(
+                !agent.accounts.iter().any(|id| id == account),
+                "account is already attached to this model"
+            );
+            agent.accounts.push(account.into());
+            config.validate()?;
+            config.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "unlink_account" => {
+            let account = required(p, "id")?;
+            let model = required(p, "model")?;
+            let mut config = MachineConfig::load(&core.home)?;
+            let agent = config.agents.get_mut(model).context("unknown model")?;
+            ensure!(
+                agent.accounts.iter().any(|id| id == account),
+                "account is not attached to this model"
+            );
+            ensure!(
+                agent.accounts.len() > 1,
+                "a model needs at least one pacing account"
+            );
+            let active: i64 = core.store()?.db.query_row(
+                "SELECT count(*) FROM run WHERE account=?1 AND status IN ('starting','running','checking','passed','merging','waiting_review','waiting_owner','queued')",
+                [account],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                active == 0,
+                "stop active work before detaching this account"
+            );
+            agent.accounts.retain(|id| id != account);
+            config.validate()?;
+            config.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "remove_account" => {
+            let id = required(p, "id")?;
+            let mut config = MachineConfig::load(&core.home)?;
+            ensure!(config.accounts.contains_key(id), "unknown account");
+            let active: i64 = core.store()?.db.query_row(
+                "SELECT count(*) FROM run WHERE account=?1 AND status IN ('starting','running','checking','passed','merging','waiting_review','waiting_owner','queued')",
+                [id],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                active == 0,
+                "stop or reassign active work before removing this account"
+            );
+            for agent in config.agents.values_mut() {
+                agent.accounts.retain(|account| account != id);
+            }
+            let custom = config
+                .agents
+                .values()
+                .any(|agent| agent.secret_ref.is_some() && agent.accounts.is_empty());
+            ensure!(!custom, "remove the custom model instead of its account");
+            config.accounts.remove(id);
+            config.validate()?;
+            config.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
         }
         "serial_ports" => {
             let mut ports = Vec::new();
@@ -230,13 +477,233 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let config = MachineConfig::load(&core.home)?;
             let mut out = serde_json::Map::new();
             for (name, agent) in config.agents {
+                let reference = agent.secret_ref.as_deref().unwrap_or_default();
                 out.insert(
                     name,
-                    crate::adapter::call::<_, Value>(&agent.adapter, "status", &json!({}))
-                        .unwrap_or_else(|e| json!({"installed":false,"error":e.to_string()})),
+                    crate::adapter::call_with_env::<_, Value>(
+                        &agent.adapter,
+                        "status",
+                        &json!({}),
+                        &[("HOLT_SECRET_REF", reference)],
+                    )
+                    .unwrap_or_else(|e| json!({"installed":false,"error":e.to_string()})),
                 );
             }
             Ok(Value::Object(out))
+        }
+        "adapter_status" => {
+            let reference = p["secret_ref"].as_str();
+            let present = reference
+                .and_then(|reference| reference.split_once('/'))
+                .is_some_and(|(service, account)| crate::keychain::has(service, account));
+            crate::adapter::call_with_env::<_, Value>(
+                required(p, "adapter")?,
+                "status",
+                &json!({}),
+                &[
+                    ("HOLT_SECRET_REF", reference.unwrap_or_default()),
+                    ("HOLT_SECRET_PRESENT", if present { "1" } else { "0" }),
+                ],
+            )
+            .or_else(|e| Ok(json!({"installed":false,"error":e.to_string()})))
+        }
+        "add_custom_model" => {
+            let name = required(p, "name")?.trim();
+            let endpoint = custom_endpoint(
+                p["base_url"]
+                    .as_str()
+                    .or_else(|| p["endpoint"].as_str())
+                    .context("base URL is required")?,
+            )?;
+            let model = required(p, "model")?.trim();
+            let api_key = required(p, "api_key")?.trim();
+            ensure!(
+                !name.is_empty() && name.len() <= 64,
+                "connection name is required"
+            );
+            ensure!(!model.is_empty(), "provider model name is required");
+            ensure!(
+                !id_preview(name).starts_with("custom-"),
+                "name uses a reserved custom-connection prefix"
+            );
+            ensure!(api_key.len() >= 8, "API key is too short");
+            let endpoint_url = url::Url::parse(&endpoint).context("invalid endpoint URL")?;
+            ensure!(
+                endpoint_url.scheme() == "https"
+                    && endpoint_url.host().is_some()
+                    && endpoint_url.username().is_empty()
+                    && endpoint_url.password().is_none()
+                    && endpoint_url.fragment().is_none()
+                    && endpoint_url.query().is_none(),
+                "endpoint must be a credential-free HTTPS URL"
+            );
+            let id = id_preview(name);
+            ensure!(!id.is_empty(), "connection name needs letters or numbers");
+            let service = format!(
+                "dev.holt.custom.{}",
+                endpoint
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+            let account = format!("v2/{id}/{model}");
+            let reference = format!("{service}/{account}");
+            let stages = vec![
+                "build".into(),
+                "plan".into(),
+                "direction".into(),
+                "research".into(),
+                "prioritise".into(),
+                "review".into(),
+            ];
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut config = MachineConfig::load(&core.home)?;
+            ensure!(
+                !config.agents.contains_key(&id),
+                "a connection with this name already exists"
+            );
+            crate::keychain::set(&service, &account, api_key)?;
+            let account_name = format!("{id}-account");
+            config.agents.insert(
+                id.clone(),
+                crate::config::Agent {
+                    adapter: "holt-agent-custom".into(),
+                    accounts: vec![account_name.clone()],
+                    enabled: true,
+                    secret_ref: Some(reference),
+                    stages: Some(stages.clone()),
+                },
+            );
+            config.accounts.insert(
+                account_name.clone(),
+                crate::config::Account {
+                    windows: vec!["1d".into()],
+                    reserve: 0.,
+                    owner_hours: None,
+                    monthly_cap_usd: None,
+                    guess: std::collections::BTreeMap::from([("1d".into(), 1_000_000.)]),
+                },
+            );
+            if let Err(error) = config.save(&core.home) {
+                let _ = crate::keychain::delete(&service, &account);
+                return Err(error);
+            }
+            let route_project = p["route_project"].as_bool().unwrap_or(true);
+            let route_path = if route_project {
+                Some(core.store()?.project_path(required(p, "project")?)?)
+            } else {
+                None
+            };
+            if let Some(route_path) = route_path {
+                let route_text = std::fs::read_to_string(route_path.join(crate::config::PATH))?;
+                let mut project = crate::config::ProjectConfig::parse(&route_text)?;
+                let stages: &[&str] = match p["route_stage"].as_str().unwrap_or("both") {
+                    "build" => &["build"],
+                    "build_review" => &["build", "review"],
+                    "plan" => &["plan"],
+                    "review" => &["review"],
+                    _ => &["plan", "review"],
+                };
+                for stage in stages {
+                    project.route.insert(
+                        (*stage).into(),
+                        crate::config::AgentRoute::Agents(vec![id.clone()]),
+                    );
+                }
+                let mut value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&route_text)?;
+                value["route"] = serde_yaml_ng::to_value(project.route)?;
+                let text = serde_yaml_ng::to_string(&value)?;
+                crate::config::ProjectConfig::parse(&text)?;
+                if let Err(error) = (|| -> Result<()> {
+                    crate::records::write_atomic(&route_path.join(crate::config::PATH), &text)?;
+                    foreman::run::commit(
+                        &route_path,
+                        &format!("Owner: route to {name}"),
+                        &[crate::config::PATH],
+                    )
+                })() {
+                    config.agents.remove(&id);
+                    config.accounts.remove(&account_name);
+                    let _ = config.save(&core.home);
+                    let _ = crate::keychain::delete(&service, &account);
+                    return Err(error.context("route custom connection"));
+                }
+            }
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "remove_custom_model" => {
+            let id = required(p, "name")?;
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut config = MachineConfig::load(&core.home)?;
+            let agent = config
+                .agents
+                .remove(id)
+                .context("unknown custom connection")?;
+            ensure!(
+                agent.secret_ref.is_some(),
+                "only custom connections can be removed"
+            );
+            if let Some((service, account)) =
+                agent.secret_ref.as_deref().and_then(|r| r.split_once('/'))
+            {
+                crate::keychain::delete(service, account)
+                    .context("remove the custom API key from Keychain")?;
+            }
+            for account in agent.accounts {
+                config.accounts.remove(&account);
+            }
+            config.save(&core.home)?;
+            core.notify();
+            Ok(json!(true))
+        }
+        "test_custom_model" => {
+            let id = required(p, "name")?;
+            let config = MachineConfig::load(&core.home)?;
+            let agent = config.agents.get(id).context("unknown connection")?;
+            ensure!(
+                agent.secret_ref.is_some(),
+                "only custom connections can be tested"
+            );
+            let present = agent
+                .secret_ref
+                .as_deref()
+                .and_then(|reference| reference.split_once('/'))
+                .is_some_and(|(service, account)| crate::keychain::has(service, account));
+            let reference = agent
+                .secret_ref
+                .as_deref()
+                .context("custom Keychain reference")?;
+            let endpoint = agent
+                .secret_ref
+                .as_deref()
+                .and_then(|r| r.split_once('/'))
+                .and_then(|(service, _)| service.strip_prefix("dev.holt.custom."))
+                .and_then(|encoded| {
+                    (0..encoded.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(encoded.get(i..i + 2)?, 16).ok())
+                        .collect::<Option<Vec<_>>>()
+                })
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            ensure!(present, "API key is missing from macOS Keychain");
+            crate::adapter::call_with_env::<_, Value>(
+                &agent.adapter,
+                "status",
+                &json!({}),
+                &[
+                    ("HOLT_SECRET_REF", reference),
+                    ("HOLT_SECRET_PRESENT", if present { "1" } else { "0" }),
+                ],
+            )
+            .map(|status| json!({"status":status,"keychain_present":present,"endpoint_host":endpoint.as_deref().and_then(|url| url::Url::parse(url).ok()).and_then(|url| url.host_str().map(String::from)),"test":"validated Keychain presence and HTTPS endpoint; this button makes no paid request"}))
         }
         "add_project" => {
             let path = git::root(Path::new(required(p, "path")?))?.canonicalize()?;
@@ -1000,4 +1467,61 @@ pub fn managed_project(repo: &Path) -> Result<Option<String>> {
         .into_iter()
         .find(|(_, p)| p.path.canonicalize().ok().as_ref() == Some(&canonical))
         .map(|(name, _)| name))
+}
+
+fn custom_endpoint(input: &str) -> Result<String> {
+    let mut url = url::Url::parse(input.trim()).context("invalid base URL")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "base URL must be a credential-free HTTPS URL"
+    );
+    let path = url.path().trim_end_matches('/');
+    if !path.ends_with("/chat/completions") {
+        let path = if path.is_empty() {
+            "/v1/chat/completions".to_string()
+        } else {
+            format!("{path}/chat/completions")
+        };
+        url.set_path(&path);
+    }
+    Ok(url.to_string())
+}
+
+#[cfg(test)]
+mod custom_endpoint_tests {
+    use super::custom_endpoint;
+    #[test]
+    fn accepts_base_urls_and_completion_endpoints() {
+        for base in [
+            "https://api.example",
+            "https://api.example/v1",
+            "https://api.example/v1/",
+        ] {
+            assert_eq!(
+                custom_endpoint(base).unwrap(),
+                "https://api.example/v1/chat/completions"
+            );
+        }
+        assert_eq!(
+            custom_endpoint("https://api.example/api/v2").unwrap(),
+            "https://api.example/api/v2/chat/completions"
+        );
+        assert_eq!(
+            custom_endpoint("https://api.example/v1/chat/completions").unwrap(),
+            "https://api.example/v1/chat/completions"
+        );
+        for base in [
+            "http://api.example",
+            "https://user:password@api.example",
+            "https://api.example?key=secret",
+            "https://api.example/#secret",
+        ] {
+            assert!(custom_endpoint(base).is_err());
+        }
+    }
 }

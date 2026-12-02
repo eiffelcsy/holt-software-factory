@@ -267,6 +267,17 @@ pub struct Agent {
     pub adapter: String,
     #[serde(default)]
     pub accounts: Vec<String>,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    /// Non-secret Keychain locator for owner-defined adapters.
+    #[serde(default)]
+    pub secret_ref: Option<String>,
+    /// Stages this connection can safely execute; `None` means all stages.
+    #[serde(default)]
+    pub stages: Option<Vec<String>>,
+}
+fn enabled() -> bool {
+    true
 }
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -511,5 +522,27 @@ mod audit_tests {
         let a = super::Audit::default();
         assert_eq!(a.sample("H-10"), a.sample("H-10"));
         assert!(super::ProjectConfig::parse("audit: {rate: 2}").is_err());
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    #[test]
+    fn existing_agents_default_to_enabled_and_can_be_disabled() {
+        let mut machine: super::MachineConfig = serde_json::from_value(serde_json::json!({
+            "agents": {"codex": {"adapter": "holt-agent-codex", "accounts": ["personal"]}},
+            "accounts": {"personal": {}}
+        }))
+        .unwrap();
+        assert!(machine.agents["codex"].enabled);
+
+        machine.agents.get_mut("codex").unwrap().enabled = false;
+        let saved = serde_json::to_value(&machine).unwrap();
+        let again: super::MachineConfig = serde_json::from_value(saved).unwrap();
+        assert!(!again.agents["codex"].enabled);
+        assert_eq!(again.agents["codex"].adapter, "holt-agent-codex");
+        assert_eq!(again.agents["codex"].accounts, ["personal"]);
+        assert_eq!(again.agents["codex"].stages, None);
+        assert_eq!(again.agents["codex"].secret_ref, None);
     }
 }

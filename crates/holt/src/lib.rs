@@ -7,6 +7,7 @@ pub mod check;
 pub mod config;
 pub mod foreman;
 pub mod git;
+pub mod keychain;
 pub mod mcp;
 pub mod records;
 pub mod state;

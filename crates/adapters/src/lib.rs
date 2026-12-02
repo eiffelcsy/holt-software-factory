@@ -1,4 +1,5 @@
 //! Agent CLI differences, isolated from Holt's core. Unknown output is ignored.
+mod quota;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -321,8 +322,10 @@ pub fn status(vendor: &str) -> Value {
     } else {
         None
     };
-    json!({"units":if vendor=="claude" {vec!["tokens","usd"]}else{vec!["tokens"]},"installed":installed,"signed_in":signed,"version":version.ok().map(|o|String::from_utf8_lossy(&o.stdout).trim().to_string()),"login_argv":match vendor {"claude"=>vec!["claude","auth","login"],"codex"=>vec!["codex","login"],"antigravity"=>vec!["agy"],_=>vec!["gemini"]}})
+    let value = json!({"units":if vendor=="claude" {vec!["tokens","usd"]}else{vec!["tokens"]},"installed":installed,"signed_in":signed,"version":version.ok().map(|o|String::from_utf8_lossy(&o.stdout).trim().to_string()),"login_argv":match vendor {"claude"=>vec!["claude","auth","login"],"codex"=>vec!["codex","login"],"antigravity"=>vec!["agy"],_=>vec!["gemini"]}});
+    value
 }
+
 fn drain_json_values<W: Write>(
     vendor: &str,
     buf: &mut String,
@@ -413,6 +416,10 @@ pub fn main_for(vendor: &str) -> Result<()> {
                 }
             }
         }
+        return Ok(());
+    }
+    if method == "quota" {
+        writeln!(out, "{}", quota::read(vendor))?;
         return Ok(());
     }
     if method == "status" {
