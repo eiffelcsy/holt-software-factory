@@ -217,3 +217,16 @@ app or foreman no longer changes the Keychain trust identity. macOS may prompt o
 legacy item is migrated; new and migrated items can then be read by normal Holt requests without a
 password prompt. Status and **Test** inspect Keychain metadata and never read the key. Credentials
 remain out of configuration, command arguments, logs and worker environments.
+
+### Operating notes
+
+- **Two environments.** The trial uses `trial/state`. The live GitHub acceptance uses its own state home,
+  named in `trial/github-acceptance/home-path`. It sits under `/private/tmp` because macOS limits Unix
+  socket path length, so a reboot can clear it. Check each PID's command before you stop a process.
+- **Restarts.** Replacing a binary doesn't upgrade a running foreman or app. Rebuild, then reopen with
+  `python3 scripts/start-trial.py`; it keeps history and pause state and starts no model calls.
+- **Antigravity (`agy`).** `agy -p` needs the prompt as its argument. Stdin is one line,
+  `{"event":"user","message":{"content":"…"}}`. Read-only stages use `--mode plan --sandbox`, and builds
+  use `accept-edits`. Model names change, so check `agy models`. When you add it beside Codex, set
+  explicit stage routes: the default agent order is alphabetical, so a new agent can change the default.
+- Never commit `trial/`, `target/`, `dist/`, databases or CLI auth stores.

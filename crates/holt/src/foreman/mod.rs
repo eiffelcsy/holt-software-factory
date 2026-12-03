@@ -81,7 +81,7 @@ impl Foreman {
     pub fn waiting(&self, id: i64, reason: &str) -> Result<()> {
         let store = self.store()?;
         let changed = store.db.execute(
-            "UPDATE run SET summary=?2 WHERE id=?1 AND status='queued' AND summary IS NOT ?2",
+            "UPDATE run SET summary=?2 WHERE id=?1 AND status IN ('queued','passed') AND summary IS NOT ?2",
             rusqlite::params![id, reason],
         )?;
         if changed > 0 {

@@ -44,6 +44,15 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
     {
         return finish(core, &r, &repo, &branch, None);
     }
+    // The owner's checkout is theirs: wait for it instead of failing verified work.
+    if !super::run::source_status(&repo)?.trim().is_empty()
+        || git::git(&repo, &["branch", "--show-current"])?.trim() != "main"
+    {
+        return core.waiting(
+            id,
+            "Waiting for the project checkout to be clean and on main",
+        );
+    }
     let machine = crate::config::MachineConfig::load(&core.home)?;
     let config = ProjectConfig::load(&repo)?;
     let Some(mut resources) = super::resource::locks(&machine, &config, &["build", "standard"])
@@ -54,14 +63,6 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
     if !core.store()?.claim(id, &resources)? {
         return Ok(());
     }
-    ensure!(
-        super::run::source_status(&repo)?.trim().is_empty(),
-        "owner changes on main; cannot merge"
-    );
-    ensure!(
-        git::git(&repo, &["branch", "--show-current"])?.trim() == "main",
-        "main checkout required"
-    );
     let worktree = core
         .home
         .join("worktrees")
@@ -88,6 +89,22 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
     let findings = irreversible::detect(&repo, "main", &branch, &config)?;
     let changed = git::git(&repo, &["diff", "--name-only", &format!("main...{branch}")])?;
     let changed: Vec<_> = changed.lines().map(String::from).collect();
+    let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
+    // Checks and rules come from `.factory`, which reviewers never see: a worker may change only its log.
+    if r.agent.as_deref() != Some("owner") {
+        if let Some(path) = changed
+            .iter()
+            .find(|p| p.starts_with(".factory/") && **p != log)
+        {
+            run::fail(
+                core,
+                id,
+                &format!("workers may change only their work log under .factory, not {path}"),
+                1,
+            )?;
+            return Ok(());
+        }
+    }
     let mut risk = Risk::new(&config.risk)?.classify(&changed);
     if super::health::strict(core, &r.project)? {
         risk.class = Class::Guarded;
@@ -126,7 +143,6 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         core.change(id, "waiting_owner", "merge requires owner approval")?;
         return Ok(());
     }
-    let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
     if worktree.join(&log).exists() {
         let text = std::fs::read_to_string(worktree.join(&log))?;
         let at = crate::state::now();

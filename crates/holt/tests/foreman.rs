@@ -1440,3 +1440,91 @@ fn existing_review_trial(failing: bool) {
         assert_eq!(item["record"]["steps"][1]["status"], "planned");
     }
 }
+/// A trial project with an approved direction and one owner step, not yet resumed.
+fn approved_step(d: &Path, adapter: &Path) -> (PathBuf, PathBuf, Daemon) {
+    let home = d.join("home");
+    let project = d.join("trial");
+    repo(&project);
+    let daemon = start(&home);
+    let config = json!({"agents":{"fake":{"adapter":adapter,"accounts":["test"]}},"accounts":{"test":{"windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}});
+    api(&home, "write_machine_config", config);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Build result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Build result\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Write result, effort: S, status: planned }\n---\nCreate result.txt.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    (home, project, daemon)
+}
+fn build_run(home: &Path, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = api(home, "runs", json!({}));
+        if let Some(run) = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["stage"] == "build" && done(r))
+        {
+            return run.clone();
+        }
+        assert!(Instant::now() < deadline, "runs: {runs}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+#[test]
+fn a_dirty_owner_checkout_makes_work_wait_not_fail() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    std::fs::write(project.join("scratch.txt"), "owner edit\n").unwrap();
+    api(&home, "resume", json!({"project":"trial"}));
+    let run = build_run(&home, |r| {
+        r["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("checkout to be clean"))
+    });
+    assert_eq!(run["status"], "queued", "{run}");
+    assert_eq!(run["tries"], 0, "{run}");
+    std::fs::remove_file(project.join("scratch.txt")).unwrap();
+    api(&home, "resume", json!({"project":"trial"}));
+    build_run(&home, |r| r["status"] == "merged");
+}
+#[test]
+fn a_worker_that_edits_factory_checks_never_merges() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let agent = d.path().join("worker.sh");
+    let script = std::fs::read_to_string(&agent).unwrap().replacen(
+        "git add .",
+        "printf 'checks: {quick: [], standard: []}\\n' > .factory/config.yaml\ngit add .",
+        1,
+    );
+    std::fs::write(&agent, script).unwrap();
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let run = build_run(&home, |r| {
+        assert_ne!(r["status"], "merged", "worker config edit merged: {r}");
+        r["status"] == "needs_owner"
+    });
+    assert!(
+        run["summary"]
+            .as_str()
+            .unwrap()
+            .contains(".factory/config.yaml"),
+        "{run}"
+    );
+    assert!(!project.join("result.txt").exists());
+}

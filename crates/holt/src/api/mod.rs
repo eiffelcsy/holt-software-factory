@@ -535,6 +535,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             );
             ensure!(!model.is_empty(), "provider model name is required");
             ensure!(
+                crate::keychain::safe_field(model),
+                "provider model name cannot contain spaces or quotes"
+            );
+            ensure!(
                 !id_preview(name).starts_with("custom-"),
                 "name uses a reserved custom-connection prefix"
             );

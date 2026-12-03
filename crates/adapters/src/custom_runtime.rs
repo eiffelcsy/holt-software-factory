@@ -161,7 +161,12 @@ impl Tools {
                 && !relative
                     .components()
                     .any(|part| matches!(part, Component::ParentDir))
-                && !relative.components().any(|part| part.as_os_str() == ".git"),
+                // macOS names ignore case, so `.GIT` is `.git`.
+                && !relative.components().any(|part| {
+                    part.as_os_str()
+                        .to_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+                }),
             "path must stay in the worktree and outside Git metadata"
         );
         let path = self.root.join(relative);
@@ -616,12 +621,26 @@ mod tests {
         let tools = Tools {
             root: directory.path().canonicalize().unwrap(),
         };
-        for path in ["../secret", "/etc/passwd", "escape/secret", ".git/config"] {
+        // A worktree's `.git` is a file pointing at Git's data.
+        fs::write(directory.path().join(".git"), "gitdir: /elsewhere\n").unwrap();
+        for path in [
+            "../secret",
+            "/etc/passwd",
+            "escape/secret",
+            ".git/config",
+            ".git",
+            ".GIT",
+            "sub/.Git",
+        ] {
             assert!(tools.run("read_file", &json!({"path":path})).is_err());
             assert!(tools
                 .run("write_file", &json!({"path":path,"content":"overwrite"}))
                 .is_err());
         }
+        assert_eq!(
+            fs::read_to_string(directory.path().join(".git")).unwrap(),
+            "gitdir: /elsewhere\n"
+        );
         tools
             .run("write_file", &json!({"path":"new.txt","content":"inside"}))
             .unwrap();

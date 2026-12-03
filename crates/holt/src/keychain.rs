@@ -94,9 +94,11 @@ fn read_through_security(service: &str, account: &str) -> Result<Option<String>>
 #[cfg(target_os = "macos")]
 fn write_through_security(service: &str, account: &str, secret: &str) -> Result<()> {
     ensure!(
-        !service.contains(['\r', '\n']) && !account.contains(['\r', '\n']) && !secret.is_empty(),
+        safe_field(service) && safe_field(account) && !secret.is_empty(),
         "invalid Keychain fields"
     );
+    // A failed write must not leave an older key that `metadata_exists` would report as saved.
+    delete_exact(service, account)?;
     let encoded = secret
         .as_bytes()
         .iter()
@@ -189,8 +191,23 @@ pub fn delete(service: &str, account: &str) -> Result<()> {
     Ok(())
 }
 
+/// `security -i` splits its command line on spaces and quotes, so names must contain none.
+pub fn safe_field(text: &str) -> bool {
+    !text.is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\'))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keychain_fields_refuse_what_security_would_split() {
+        assert!(super::safe_field("v2/deepseek/meta-llama/Llama-3.1-8B"));
+        for bad in ["llama 3", "a\tb", "x\"y", "x'y", "x\\y", ""] {
+            assert!(!super::safe_field(bad), "{bad}");
+        }
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn stable_service_keeps_the_existing_reference_compatible() {
