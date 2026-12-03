@@ -115,6 +115,32 @@ pub fn tick(core: &Foreman) -> Result<Duration> {
                 "PR head changed outside the foreman; inspect before merging"
             );
             if checks["merged"] != true {
+                if checks["all_complete"] == true && checks["failed"].is_object() {
+                    let name = checks["failed"]["name"]
+                        .as_str()
+                        .unwrap_or("required check");
+                    let conclusion = checks["failed"]["conclusion"].as_str().unwrap_or("FAILED");
+                    let url = checks["failed"]["url"].as_str().unwrap_or("no check URL");
+                    let detail = format!(
+                        "GitHub check `{name}` completed with {conclusion}. {url}. The PR was not merged. Fix the check or restore host capacity, then retry."
+                    );
+                    core.change(r.id, "waiting_owner", &detail)?;
+                    core.store()?.ask(
+                        &r.project,
+                        "failed",
+                        Some(&r.item),
+                        Some(r.step),
+                        &json!({
+                            "run":r.id,
+                            "report":detail,
+                            "host_check":checks["failed"],
+                            "branch":r.branch,
+                            "options":["retry","park","take"]
+                        }),
+                    )?;
+                    core.notify();
+                    return Ok(());
+                }
                 if checks["ready"] != true {
                     wait = wait.min(Duration::from_secs(60));
                     return Ok(());

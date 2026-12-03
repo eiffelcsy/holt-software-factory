@@ -37,21 +37,51 @@ fn gh(v: &Value, args: &[&str], body: Option<&str>) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 pub fn checks(v: &Value) -> Value {
-    let complete = v["statusCheckRollup"].as_array().is_some_and(|checks| {
-        !checks.is_empty()
-            && checks.iter().all(|c| {
-                if let Some(state) = c["state"].as_str() {
-                    state == "SUCCESS"
-                } else {
-                    c["status"] == "COMPLETED"
-                        && matches!(
-                            c["conclusion"].as_str(),
-                            Some("SUCCESS" | "SKIPPED" | "NEUTRAL")
-                        )
-                }
-            })
+    let details = v["statusCheckRollup"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let all_complete = !details.is_empty()
+        && details
+            .iter()
+            .all(|c| c["state"].as_str().is_some() || c["status"] == "COMPLETED");
+    let complete = all_complete
+        && details.iter().all(|c| {
+            if let Some(state) = c["state"].as_str() {
+                state == "SUCCESS"
+            } else {
+                c["status"] == "COMPLETED"
+                    && matches!(
+                        c["conclusion"].as_str(),
+                        Some("SUCCESS" | "SKIPPED" | "NEUTRAL")
+                    )
+            }
+        });
+    let failed = details.iter().find(|c| {
+        c["state"]
+            .as_str()
+            .is_some_and(|state| matches!(state, "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT"))
+            || (c["status"] == "COMPLETED"
+                && c["conclusion"].as_str().is_some_and(|conclusion| {
+                    matches!(
+                        conclusion,
+                        "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED"
+                    )
+                }))
     });
-    json!({"ready":complete && matches!(v["mergeStateStatus"].as_str(),Some("CLEAN"|"HAS_HOOKS")),"merged":v["state"]=="MERGED","head":v["headRefOid"],"url":v["url"],"details":v["statusCheckRollup"]})
+    json!({
+        "ready":complete && matches!(v["mergeStateStatus"].as_str(),Some("CLEAN"|"HAS_HOOKS")),
+        "merged":v["state"]=="MERGED",
+        "head":v["headRefOid"],
+        "url":v["url"],
+        "all_complete":all_complete,
+        "failed":failed.map(|check| json!({
+            "name":check["name"].as_str().or_else(||check["context"].as_str()).unwrap_or("required check"),
+            "conclusion":check["conclusion"].as_str().or_else(||check["state"].as_str()).unwrap_or("FAILED"),
+            "url":check["detailsUrl"].as_str().or_else(||check["targetUrl"].as_str())
+        })),
+        "details":details
+    })
 }
 pub fn run(method: &str, v: &Value) -> Result<Value> {
     match method {
@@ -211,5 +241,26 @@ mod tests {
         assert_eq!(checks(&v)["ready"], false);
         v["statusCheckRollup"] = Value::Null;
         assert_eq!(checks(&v)["ready"], false);
+    }
+    #[test]
+    fn completed_failed_checks_are_terminal_and_identify_the_failure() {
+        let value = json!({
+            "state":"OPEN",
+            "headRefOid":"abc",
+            "mergeStateStatus":"UNSTABLE",
+            "statusCheckRollup":[{
+                "__typename":"CheckRun",
+                "name":"test",
+                "status":"COMPLETED",
+                "conclusion":"FAILURE",
+                "detailsUrl":"https://example.test/check"
+            }]
+        });
+        let result = checks(&value);
+        assert_eq!(result["ready"], false);
+        assert_eq!(result["all_complete"], true);
+        assert_eq!(result["failed"]["name"], "test");
+        assert_eq!(result["failed"]["conclusion"], "FAILURE");
+        assert_eq!(result["failed"]["url"], "https://example.test/check");
     }
 }

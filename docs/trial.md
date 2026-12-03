@@ -210,6 +210,11 @@ successfully at the recorded head before Holt merges the PR. Merge updates local
 approval then pushes the release commit and tag, creates the GitHub release and closes linked issues.
 The GitHub CLI login stays in its own credential store and is not exposed to worker commands.
 
+If every GitHub check is complete but one has failed, been cancelled, timed out or needs action,
+Holt stops polling and moves the build to **Needs you** with the check name, conclusion and URL.
+Pending checks still wait normally. After fixing CI configuration or restoring GitHub Actions
+capacity, choose **Retry** for that build; Holt reuses the branch without rebuilding the code.
+
 ### Stable Keychain access
 
 Custom API keys are stored through Apple's system Security tool, so rebuilding Holt's ad-hoc-signed

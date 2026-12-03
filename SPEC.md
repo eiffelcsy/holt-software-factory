@@ -660,6 +660,8 @@ Finder metadata (S): macOS `.DS_Store` and `Icon\r` files are filesystem browsin
 
 GitHub release completion (S): in PR mode, publication pushes the release commit on `main` before creating the remote tag and release. A remote tag alone does not count as shipped when its commit is absent from remote `main`.
 
+Host check terminal states (S): once every required check is completed, a failed/cancelled/timed-out conclusion is a final failed gate, not a reason to poll forever. Stop the merge run, preserve the PR and branch, and ask the owner once with the failed check name/conclusion and provider-reported reason. Pending checks continue to poll.
+
 Worker capacity and idea automation (S): expose the machine-wide active-run cap from 1 to 32 and explain shared quota effects. Automatic research remains opt-in through project `research.every_seconds` and `research.idea_floor`; generated ideas enter the owner-review gate, and only approved ideas proceed to exact-head planning followed by normal build/review/merge/release routing.
 
 ## 16. Open questions

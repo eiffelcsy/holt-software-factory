@@ -229,6 +229,13 @@ test('a hard provider cooldown explains the reset and disables Start now',async(
  assert.match(html,/Provider limit · limited · resets/);assert.match(html,/data-id="12" disabled title=/);assert.match(html,/cannot override a provider limit/);
 });
 
+test('completed failed host checks produce a single retry action instead of an endless wait',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.answer=true;hooks.state.needs=[{id:52,project:'demo',kind:'failed',item:'D-15',step:1,payload:{run:66,host_check:{name:'test',conclusion:'FAILURE',url:'https://example.test/check'},report:'GitHub check test completed with FAILURE. GitHub Actions billing blocked this job.',branch:'d-15/work'}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Check test: FAILURE/);assert.match(html,/Retry host check/);assert.match(html,/billing blocked/);assert.doesNotMatch(html,/Waiting for host checks/);
+ await hooks.act('answer',{dataset:{id:'52',answer:'retry'}});assert.ok(calls.some(([,a])=>a?.method==='answer'&&a.params.answer==='retry'&&a.params.id===52));
+});
+
 test('idea titles and engine stages expose working record and keyboard targets',async()=>{
  const {node,hooks}=await app();hooks.state.needs=[{id:8,project:'demo',kind:'ideas',payload:{ideas:[{id:'D-1',title:'Inspect this idea',source:'owner',effort:'S',impact:'H'}]}}];
  await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
