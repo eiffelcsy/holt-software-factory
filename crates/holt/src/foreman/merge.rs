@@ -150,7 +150,16 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         return super::host::submit(core, id, &repo, &branch, &config);
     }
     git::git(&repo, &["merge", "--ff-only", &branch])?;
-    finish(core, &r, &repo, &branch, Some(&stats))
+    finish(core, &r, &repo, &branch, Some(&stats))?;
+    if config.git.push_main {
+        git::git(&repo, &["push", "origin", "main:main"])?;
+        core.store()?.event(
+            Some(&r.project),
+            "remote_main",
+            "local verification merged and pushed main",
+        )?;
+    }
+    Ok(())
 }
 pub(super) fn finish(
     core: &Foreman,

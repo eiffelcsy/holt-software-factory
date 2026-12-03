@@ -475,6 +475,102 @@ fn irreversible_and_guarded_changes_wait_for_separate_owner_approvals() {
 fn host_queue_uses_an_external_adapter_and_syncs_remote_main() {
     build_trial(false, true);
 }
+#[test]
+fn local_verification_can_push_main_without_waiting_for_host_checks() {
+    let d = tempfile::tempdir().unwrap();
+    let project = d.path().join("trial");
+    repo(&project);
+    let remote = d.path().join("remote.git");
+    assert!(Command::new("git")
+        .args(["clone", "--bare"])
+        .arg(&project)
+        .arg(&remote)
+        .status()
+        .unwrap()
+        .success());
+    git(
+        &project,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [], standard: [{extends: quick}]}\ngit: {merge: local, push_main: true}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "local push fixture",
+        ],
+    );
+    git(&project, &["push", "origin", "main"]);
+    let home = d.path().join("home");
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"fake":{"adapter":setup_worker(d.path()),"accounts":["test"]}},"accounts":{"test":{"windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}}),
+    );
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(&home, "answer", json!({"id":direction,"answer":"approve"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Build locally and push","kind":"plan"}),
+    );
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":"---\nid: T-1\ntitle: Build locally and push\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Write result, effort: S, status: planned }\n---\nCreate result.txt.\n"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let run = loop {
+        if let Some(run) = api(&home, "runs", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["stage"] == "build" && run["status"] == "merged")
+        {
+            break run.clone();
+        }
+        assert!(Instant::now() < deadline, "build did not merge");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert!(run["summary"]
+        .as_str()
+        .unwrap()
+        .contains("local fast-forward"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let remote_head = Command::new("git")
+            .args(["--git-dir"])
+            .arg(&remote)
+            .args(["rev-parse", "main"])
+            .output()
+            .unwrap();
+        let local_head = Command::new("git")
+            .args(["-C"])
+            .arg(&project)
+            .args(["rev-parse", "main"])
+            .output()
+            .unwrap();
+        if remote_head.stdout == local_head.stdout {
+            break;
+        }
+        assert!(Instant::now() < deadline, "remote main did not synchronize");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
 fn build_trial(gated: bool, hosted: bool) {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");

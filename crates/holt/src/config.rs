@@ -473,12 +473,14 @@ pub struct Device {
 pub struct GitConfig {
     pub merge: String,
     pub adapter: Option<String>,
+    pub push_main: bool,
 }
 impl Default for GitConfig {
     fn default() -> Self {
         Self {
             merge: "local".into(),
             adapter: None,
+            push_main: false,
         }
     }
 }

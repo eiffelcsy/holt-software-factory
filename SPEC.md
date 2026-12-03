@@ -662,6 +662,8 @@ GitHub release completion (S): in PR mode, publication pushes the release commit
 
 Host check terminal states (S): once every required check is completed, a failed/cancelled/timed-out conclusion is a final failed gate, not a reason to poll forever. Stop the merge run, preserve the PR and branch, and ask the owner once with the failed check name/conclusion and provider-reported reason. Pending checks continue to poll.
 
+Local verification with remote sync (S): a project may set `git.merge: local` and `git.push_main: true`. Holt then uses its own exact-head standard checks, fast-forwards local `main`, and pushes that commit to `origin/main` without opening or polling a PR. GitHub remains the code remote and, when an adapter is configured, the release/tag host. CI availability cannot block this mode.
+
 Worker capacity and idea automation (S): expose the machine-wide active-run cap from 1 to 32 and explain shared quota effects. Automatic research remains opt-in through project `research.every_seconds` and `research.idea_floor`; generated ideas enter the owner-review gate, and only approved ideas proceed to exact-head planning followed by normal build/review/merge/release routing.
 
 ## 16. Open questions

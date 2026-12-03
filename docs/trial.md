@@ -215,6 +215,19 @@ Holt stops polling and moves the build to **Needs you** with the check name, con
 Pending checks still wait normally. After fixing CI configuration or restoring GitHub Actions
 capacity, choose **Retry** for that build; Holt reuses the branch without rebuilding the code.
 
+To use Holt's local tests as the merge gate while still keeping GitHub as the code remote:
+
+```yaml
+git:
+  merge: local
+  push_main: true
+  adapter: /absolute/path/to/holt-host-github
+```
+
+Holt rebases the worker branch, runs its exact-head standard checks, fast-forwards local `main`,
+and pushes that commit to `origin/main`. It neither opens nor polls a pull request in this mode.
+Provider CI minutes are irrelevant. The host adapter remains available for approved tags/releases.
+
 ### Stable Keychain access
 
 Custom API keys are stored through Apple's system Security tool, so rebuilding Holt's ad-hoc-signed

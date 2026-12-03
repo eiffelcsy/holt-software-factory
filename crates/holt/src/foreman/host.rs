@@ -289,7 +289,7 @@ pub fn queue_release(
     items: &[&str],
 ) -> Result<()> {
     let config = ProjectConfig::load(repo)?;
-    if config.git.merge != "pr" {
+    if config.git.merge != "pr" && !config.git.push_main {
         return Ok(());
     }
     let all = crate::records::item::load(repo)?;
@@ -332,7 +332,10 @@ fn publish_tick(core: &Foreman) -> Result<Duration> {
         let outcome = (|| -> Result<()> {
             let repo = core.store()?.project_path(&project)?;
             let config = ProjectConfig::load(&repo)?;
-            ensure!(config.git.merge == "pr", "remote publication was disabled");
+            ensure!(
+                config.git.merge == "pr" || config.git.push_main,
+                "remote publication was disabled"
+            );
             let host = config.git.adapter.context("host adapter missing")?;
             let payload: Value = serde_json::from_str(&raw)?;
             git::git(&repo, &["push", "origin", "main:main"])?;
