@@ -203,7 +203,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             ensure!(
                 matches!(
                     stage,
-                    "direction" | "research" | "prioritise" | "plan" | "build" | "review"
+                    "direction"
+                        | "research"
+                        | "prioritise"
+                        | "plan"
+                        | "build"
+                        | "review"
+                        | "repair"
                 ),
                 "unknown routing stage"
             );

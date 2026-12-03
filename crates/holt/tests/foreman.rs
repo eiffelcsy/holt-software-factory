@@ -1567,3 +1567,71 @@ fn a_worker_that_edits_factory_checks_never_merges() {
     );
     assert!(!project.join("result.txt").exists());
 }
+
+fn stage_project(d: &Path, agents: Value) -> (PathBuf, PathBuf, Daemon) {
+    let home = d.join("home");
+    let path = d.join("trial");
+    repo(&path);
+    let daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":agents,"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":2}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    (home, path, daemon)
+}
+fn stage_adapter(dir: &Path, output: Value) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    setup_stage(dir, output)
+}
+#[test]
+fn malformed_stage_output_is_reformatted_on_the_repair_route() {
+    let d = tempfile::tempdir().unwrap();
+    let bad = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null,"bogus":1}]});
+    let good = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null}]});
+    let agents = json!({"big":{"adapter":stage_adapter(&d.path().join("big"),bad),"accounts":["test"]},
+        "cheap":{"adapter":stage_adapter(&d.path().join("cheap"),good),"accounts":["test"],"stages":["build"]}});
+    let (home, _path, _daemon) = stage_project(d.path(), agents);
+    api(
+        &home,
+        "set_project_route",
+        json!({"project":"trial","stage":"plan","workers":["big"]}),
+    );
+    api(
+        &home,
+        "set_project_route",
+        json!({"project":"trial","stage":"repair","workers":["cheap"]}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Potential improvement"}),
+    );
+    let queued = api(
+        &home,
+        "approve_idea",
+        json!({"project":"trial","id":"T-1","owner_changes":"Keep it to one step"}),
+    );
+    let run = wait_stage(&home, &queued["run"]);
+    assert_eq!(run["status"], "merged", "{run}");
+    assert_eq!(
+        run["agent"], "cheap",
+        "the reformat ran on the repair route"
+    );
+    let request =
+        std::fs::read_to_string(home.join(format!("requests/{}.json", queued["run"]))).unwrap();
+    assert!(
+        request.contains("Keep it to one step") && !request.contains("\"repair\""),
+        "{request}"
+    );
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["steps"][0]["title"], "Implement");
+}

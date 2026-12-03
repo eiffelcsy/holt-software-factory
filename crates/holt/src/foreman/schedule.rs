@@ -292,11 +292,9 @@ pub fn select_with_pace(
         let Some(agent) = machine.agents.get(name).filter(|agent| agent.enabled) else {
             continue;
         };
-        if agent
-            .stages
-            .as_ref()
-            .is_some_and(|stages| !stages.iter().any(|allowed| allowed == stage))
-        {
+        if agent.stages.as_ref().is_some_and(|stages| {
+            stage != "repair" && !stages.iter().any(|allowed| allowed == stage)
+        }) {
             continue;
         }
         if excluded == Some(agent.adapter.as_str()) {
