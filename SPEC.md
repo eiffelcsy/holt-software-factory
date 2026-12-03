@@ -715,6 +715,9 @@ fall-through drop subscription accounts for every `auto` start. Owner actions st
 dispatched. Subscription failures come straight to Needs you with a Retry click. Accept with a test that no `auto`
 run ever lands on a subscription account, in both modes, including retry and repair paths.
 
+Bundled adapters (S): a bare adapter name resolves next to the `holt` binary before PATH, so a foreman installed
+from a terminal still finds the app's adapters. Paths and names with no sibling keep PATH lookup.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

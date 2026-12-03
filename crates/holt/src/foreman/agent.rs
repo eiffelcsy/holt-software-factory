@@ -115,7 +115,7 @@ pub fn execute(
             input.write_all(prompt.as_bytes())?;
         }
     }
-    let mut parser_command = Command::new(adapter_name);
+    let mut parser_command = Command::new(adapter::executable(adapter_name));
     parser_command
         .arg("parse")
         .stdin(Stdio::piped())
