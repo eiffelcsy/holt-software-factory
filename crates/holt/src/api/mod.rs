@@ -1419,18 +1419,23 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 );
                 ensure!(
                     items.iter().any(|(_, i)| i.id == id
-                        && matches!(i.status, Status::Idea | Status::Considering)),
+                        && matches!(i.status, Status::Idea | Status::Considering)
+                        && !records::item::reserved_elsewhere(i, &records::item::me(&path))),
                     "idea is no longer available"
                 );
             }
+            let mut approval = p.clone();
+            if let Some(o) = approval.as_object_mut() {
+                o.remove("changes");
+            }
             for id in ids {
-                foreman::stage::enqueue(
-                    core,
-                    &name,
-                    id.as_str().context("idea id")?,
-                    "plan",
-                    &json!({"approval":p}),
-                )?;
+                let id = id.as_str().context("idea id")?;
+                // An owner's "change this" note travels with the approval to the planner.
+                let mut request = json!({"approval":approval});
+                if let Some(note) = p["changes"][id].as_str().filter(|n| !n.trim().is_empty()) {
+                    request["owner_changes"] = json!(note);
+                }
+                foreman::stage::enqueue(core, &name, id, "plan", &request)?;
             }
         }
         "publication" => {
