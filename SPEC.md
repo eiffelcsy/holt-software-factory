@@ -673,6 +673,9 @@ H-5/H-7 reliability: add a bounded isolated daemon soak with deterministic adapt
 merge/release cycles, alternating enabled connections and periodic restarts. Persist progress and failures; keep
 this measured runtime evidence separate from live-model quota calibration and real cross-vendor acceptance.
 
+H-19 implementation: bound the soak by an explicit positive `--cycles` (accepting `--interval-seconds 0`) and write
+a path-scrubbed evidence JSON atomically with `--evidence`, so one bounded deterministic run is citable from H-5/H-7.
+
 Reporting acceptance: derive non-build overhead from reported input/output tokens, keep dollar caps separate,
 use UTC monthly boundaries consistently, show observed health and actual queue/pause reasons, and omit absent
 measurements. Missed-bug evidence comes from recorded audit findings, never a connection/source-name heuristic.

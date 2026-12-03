@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise a real isolated daemon with deterministic adapters, never a live model.
 
-Keeps a summary.json and daemon log under a fresh output directory. This measures
+Keeps a summary.json and daemon log under a fresh output directory, and a scrubbed
+evidence JSON (``--evidence``) for citing a bounded run from the repo. This measures
 local workflow reliability, not live-provider calibration or cross-vendor quality.
 """
 import argparse
@@ -55,6 +56,34 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def evidence(summary, cycles_requested, roots=None):
+    """Portable copy of a summary: counts, status and commit, with local paths scrubbed."""
+    def clean(value):
+        for path, placeholder in (roots or {}).items():
+            value = value.replace(str(path), placeholder)
+        return value
+    return {
+        'kind': 'deterministic-local-daemon-soak-evidence',
+        'status': 'passed' if summary['status'] == 'passed' else 'failed',
+        'cycles_requested': cycles_requested,
+        'cycles_completed': summary['cycles'],
+        'restarts': summary['restarts'],
+        'failures': [clean(failure) for failure in summary['failures']],
+        'commit': summary.get('commit'),
+        'binary_sha256': summary['binary_sha256'],
+        'started': summary['started'],
+        'ended': summary.get('ended') or timestamp(),
+    }
+
+
+def write_evidence(target, document):
+    """Atomic, like summary.json."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix('.tmp')
+    temporary.write_text(json.dumps(document, indent=2) + '\n')
+    temporary.replace(target)
+
+
 class Soak:
     def __init__(self, args):
         self.args = args
@@ -82,6 +111,16 @@ class Soak:
         temporary = target.with_suffix('.tmp')
         temporary.write_text(json.dumps(self.summary, indent=2) + '\n')
         temporary.replace(target)
+
+    def save_evidence(self):
+        if not self.args.evidence:
+            return
+        try:
+            self.summary['commit'] = self.git('rev-parse', 'HEAD')
+        except Exception:
+            self.summary['commit'] = None
+        write_evidence(self.args.evidence, evidence(self.summary, self.args.cycles,
+                                                    {self.home: '<home>', self.output: '<output>'}))
 
     def git(self, *argv):
         return subprocess.check_output(['git', *argv], cwd=self.repo, text=True, stderr=subprocess.STDOUT).strip()
@@ -209,14 +248,12 @@ class Soak:
         print(json.dumps(self.summary), flush=True)
 
     def run(self):
-        begin = time.monotonic()
         try:
             self.prepare()
-            while time.monotonic() - begin < self.args.duration_seconds:
+            while self.summary['cycles'] < self.args.cycles:
                 self.cycle()
-                if self.args.max_cycles and self.summary['cycles'] >= self.args.max_cycles:
-                    break
-                time.sleep(max(0, min(self.args.interval_seconds, self.args.duration_seconds - (time.monotonic() - begin))))
+                if self.summary['cycles'] < self.args.cycles:
+                    time.sleep(self.args.interval_seconds)
             self.summary['status'] = 'passed'
         except BaseException as error:
             self.summary['status'] = 'interrupted' if isinstance(error, KeyboardInterrupt) else 'failed'
@@ -234,22 +271,59 @@ class Soak:
                     self.summary['status'] = 'failed'
             self.stop()
             self.summary['ended'] = timestamp()
-            self.summary['elapsed_seconds'] = round(time.monotonic() - begin, 1)
             self.save()
+            self.save_evidence()
             self.log.close()
+
+
+def self_test():
+    """Exercise the evidence writer without a daemon."""
+    workspace = Path(tempfile.mkdtemp(prefix='holt-soak-self-test-'))
+    home = workspace / 'home'
+    home.mkdir()
+    output = workspace / 'output'
+    roots = {home: '<home>', output: '<output>'}
+    base = {'cycles': 2, 'restarts': 1, 'failures': [], 'home': str(home),
+            'started': '2026-12-03T00:00:00+00:00', 'ended': '2026-12-03T00:10:00+00:00',
+            'binary_sha256': 'ab' * 32, 'commit': 'cd' * 20}
+    failed = dict(base, status='failed',
+                  failures=[f'RuntimeError: timed out at {home}/holt.sock', f'dirty: {output}/repo'])
+    for summary, expected in [(dict(base, status='passed'), 'passed'), (failed, 'failed')]:
+        target = workspace / 'evidence.json'
+        write_evidence(target, evidence(summary, 20, roots))
+        text = target.read_text()
+        document = json.loads(text)
+        assert set(document) == {'kind', 'status', 'cycles_requested', 'cycles_completed', 'restarts',
+                                 'failures', 'commit', 'binary_sha256', 'started', 'ended'}, document
+        assert document['status'] == expected, document
+        assert document['cycles_requested'] == 20 and document['cycles_completed'] == 2, document
+        for forbidden in ('/Users/', '/home/', str(home), str(output)):
+            assert forbidden not in text, (forbidden, text)
+    assert json.loads(target.read_text())['failures'] == ['RuntimeError: timed out at <home>/holt.sock',
+                                                          'dirty: <output>/repo']
+    shutil.rmtree(workspace)
+    print('soak self-test passed')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, required=True, help='Must not already exist')
+    parser.add_argument('--output', type=Path, help='Must not already exist')
     parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/holt')
-    parser.add_argument('--duration-seconds', type=int, default=28800)
+    parser.add_argument('--cycles', type=int, help='Stop after this many full cycles')
     parser.add_argument('--interval-seconds', type=int, default=60)
     parser.add_argument('--restart-every', type=int, default=10)
-    parser.add_argument('--max-cycles', type=int, default=0)
+    parser.add_argument('--evidence', type=Path, help='Write a scrubbed evidence JSON here')
+    parser.add_argument('--self-test', action='store_true', help='Check the evidence writer and exit')
     args = parser.parse_args()
-    if min(args.duration_seconds, args.restart_every) <= 0 or min(args.interval_seconds, args.max_cycles) < 0:
-        parser.error('Duration/restart interval must be positive; cycle limit/interval must not be negative')
+    if args.self_test:
+        self_test()
+        return
+    if args.output is None:
+        parser.error('--output is required')
+    if args.cycles is None or args.cycles <= 0:
+        parser.error('--cycles must be a positive integer')
+    if args.restart_every <= 0 or args.interval_seconds < 0:
+        parser.error('--restart-every must be positive; --interval-seconds must not be negative')
     args.binary = args.binary.resolve(strict=True)
     def interrupted(*_):
         raise KeyboardInterrupt()
