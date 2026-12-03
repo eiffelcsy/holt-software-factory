@@ -108,6 +108,7 @@ class Soak:
         self.daemon = None
         self.log = (self.output / 'foreman.log').open('ab')
         self.env = dict(os.environ, HOLT_HOME=str(self.home))
+        self.begin = time.monotonic()
         self.summary = {'kind': 'deterministic-local-daemon-soak', 'status': 'starting',
                         'started': timestamp(), 'home': str(self.home), 'cycles': 0,
                         'restarts': 0, 'failures': [], 'model_calls': 0,
@@ -116,6 +117,7 @@ class Soak:
         self.save()
 
     def save(self):
+        self.summary['elapsed_seconds'] = round(time.monotonic() - self.begin, 3)
         self.summary['updated'] = timestamp()
         target = self.output / 'summary.json'
         temporary = target.with_suffix('.tmp')
@@ -304,6 +306,7 @@ def self_test():
             args = argparse.Namespace(cycles=20, evidence=workspace / 'evidence.json',
                                       output=workspace / 'output', binary=binary)
             soak = Soak(args, home)
+            assert 'elapsed_seconds' in json.loads((soak.output / 'summary.json').read_text())
             # A fixture repo with its own commit: the evidence must never record this HEAD instead of Holt's.
             subprocess.run([*git, 'init', '-q', '-b', 'main'], cwd=soak.repo, check=True)
             subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'fixture'], cwd=soak.repo, check=True)
