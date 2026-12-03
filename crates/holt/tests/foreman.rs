@@ -39,7 +39,20 @@ fn request(home: &Path, method: &str, p: Value) -> Value {
     BufReader::new(stream).read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
 }
-fn api(home: &Path, method: &str, p: Value) -> Value {
+fn api(home: &Path, method: &str, mut p: Value) -> Value {
+    // These trials drive the automatic factory, which needs api billing and full autonomy (SPEC §7.9).
+    if method == "write_machine_config" && p.get("autonomy").is_none() {
+        p["autonomy"] = json!("full");
+        for account in p["accounts"]
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|a| a.values_mut())
+        {
+            if account.get("billing").is_none() {
+                account["billing"] = json!("api");
+            }
+        }
+    }
     let v = request(home, method, p);
     assert_eq!(v["ok"], true, "{method}: {v}");
     v["result"].clone()
@@ -1869,5 +1882,50 @@ fn reservations_are_pushed_and_skipped_by_other_machines() {
     assert!(
         api(&home, "item", json!({"project":"trial","id":"T-2"}))["record"]["reserved_by"]
             .is_null()
+    );
+}
+#[test]
+fn a_subscription_runs_only_on_owner_clicks_and_never_retries_unattended() {
+    let d = tempfile::tempdir().unwrap();
+    let bad = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null,"bogus":1}]});
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"autonomy":"split","agents":{"brain":{"adapter":stage_adapter(&d.path().join("brain"),bad),"accounts":["sub"]}},
+            "accounts":{"sub":{"billing":"subscription"}},"limits":{"max_parallel_runs":1,"verify_tries":3}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Potential improvement"}),
+    );
+    let queued = api(&home, "approve_idea", json!({"project":"trial","id":"T-1"}));
+    let run = wait_stage(&home, &queued["run"]);
+    assert_eq!(run["status"], "needs_owner", "{run}");
+    assert_eq!(
+        run["account"], "sub",
+        "the owner's click may use the subscription"
+    );
+    assert_eq!(run["tries"], 1, "no unattended retry or repair: {run}");
+    let failed = api(&home, "needs_you", json!({}));
+    assert!(
+        failed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "failed"),
+        "an owner-started failure is shown at once: {failed}"
     );
 }

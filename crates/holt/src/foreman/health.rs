@@ -343,7 +343,11 @@ mod tests {
             .unwrap();
         assert_eq!(multiplier, 7.);
         let config = crate::config::ProjectConfig::load(&repo).unwrap();
-        let due = super::super::stage::automatic(&core, "test", &repo, &config).unwrap();
+        let machine = crate::config::MachineConfig {
+            autonomy: crate::config::Autonomy::Full,
+            ..Default::default()
+        };
+        let due = super::super::stage::automatic(&core, &machine, "test", &repo, &config).unwrap();
         assert!(due.as_secs() > 360);
     }
     #[test]

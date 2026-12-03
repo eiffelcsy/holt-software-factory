@@ -1,7 +1,7 @@
 //! Pick ready work; wake on state changes and account reset times.
 use super::{pace, Foreman};
 use crate::{
-    config::{MachineConfig, ProjectConfig},
+    config::{Billing, MachineConfig, ProjectConfig},
     records::item,
 };
 use anyhow::Result;
@@ -9,6 +9,7 @@ use rusqlite::{params, OptionalExtension};
 use std::{sync::Arc, time::Duration};
 pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
     let machine = MachineConfig::load(&core.home)?;
+    core.store()?.expire_owner_starts()?;
     super::ideas::reconcile(core)?;
     super::review::reconcile(core)?;
     let passed: Vec<_> = core
@@ -76,7 +77,9 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             continue;
         }
         let config = ProjectConfig::load(&path)?;
-        wait = wait.min(super::stage::automatic(core, name, &path, &config)?);
+        wait = wait.min(super::stage::automatic(
+            core, &machine, name, &path, &config,
+        )?);
         let steps = crate::records::ready::list(&path)?;
         for step in steps {
             let store = core.store()?;
@@ -192,7 +195,9 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 };
                 core.waiting(
                     run.id,
-                    &if eligible {
+                    &if eligible && !force_start && !api_route(&machine, &config, "build") {
+                        "No api account in the build route; press Start now to run it on your subscription".into()
+                    } else if eligible {
                         format!(
                             "Waiting for account pacing or reset; scheduler retries in {} seconds",
                             due.as_secs()
@@ -246,6 +251,25 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
     Ok(wait)
 }
 
+/// True when some enabled account in the stage's route may run automatically.
+pub fn api_route(machine: &MachineConfig, config: &ProjectConfig, stage: &str) -> bool {
+    let route = match config.route.get(stage) {
+        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
+        _ => machine.agents.keys().cloned().collect(),
+    };
+    route.iter().any(|worker| {
+        machine
+            .agents
+            .get(worker.split(':').next().unwrap_or(worker))
+            .is_some_and(|agent| {
+                agent.enabled
+                    && agent
+                        .accounts
+                        .iter()
+                        .any(|a| machine.billing(a) == Billing::Api)
+            })
+    })
+}
 pub struct Selection {
     pub agent: String,
     pub adapter: String,
@@ -276,7 +300,7 @@ pub fn select_with_pace(
     stage: &str,
     effort: &str,
     excluded: Option<&str>,
-    bypass_pace: bool,
+    owner: bool,
 ) -> Result<(Option<Selection>, Duration)> {
     let route = match config.route.get(stage) {
         Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
@@ -304,6 +328,10 @@ pub fn select_with_pace(
             let Some(account) = machine.accounts.get(account_name) else {
                 continue;
             };
+            // Subscriptions run only when the owner acts; nothing automatic may pick one (SPEC §7.9).
+            if !owner && machine.billing(account_name) == Billing::Subscription {
+                continue;
+            }
             if account.monthly_cap_usd.is_some() {
                 let status: serde_json::Value =
                     crate::adapter::call(&agent.adapter, "status", &serde_json::json!({}))?;
@@ -319,7 +347,7 @@ pub fn select_with_pace(
             let estimate = pace::estimate_for(&store, account_name, account, effort)?;
             let due = pace::next_due(&store, account_name, account, now)?;
             let urgency = if due <= 2700 { due } else { u64::MAX };
-            let unpaced = bypass_pace || matches!(stage, "review" | "prioritise");
+            let unpaced = owner || matches!(stage, "review" | "prioritise");
             let available = if unpaced {
                 pace::can_finish(&store, account_name, account, estimate, now)?
             } else {
@@ -395,7 +423,7 @@ mod tests {
     fn a_review_finishes_existing_work_without_relaxing_account_caps() {
         let dir = tempfile::tempdir().unwrap();
         let core = Foreman::open(dir.path()).unwrap();
-        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":2000000}}}})).unwrap();
+        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":2000000},"billing":"api"}}})).unwrap();
         let config = ProjectConfig::parse("checks: {quick: []}").unwrap();
         let now = jiff::Timestamp::now();
         pace::initialise(&core.store().unwrap(), "a", &machine.accounts["a"], now).unwrap();
@@ -479,8 +507,8 @@ mod tests {
                 "on": {"adapter": "enabled-adapter", "accounts": ["b"], "enabled": true}
             },
             "accounts": {
-                "a": {"windows": ["5h"], "guess": {"5h": 2000000}},
-                "b": {"windows": ["5h"], "guess": {"5h": 2000000}}
+                "a": {"windows": ["5h"], "guess": {"5h": 2000000}, "billing": "api"},
+                "b": {"windows": ["5h"], "guess": {"5h": 2000000}, "billing": "api"}
             }
         }))
         .unwrap();
@@ -533,5 +561,60 @@ mod tests {
                 .0
                 .is_none()
         );
+    }
+    #[test]
+    fn nothing_automatic_lands_on_a_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let machine: MachineConfig = serde_json::from_value(serde_json::json!({
+            "agents": {
+                "cli": {"adapter": "claude", "accounts": ["sub"]},
+                "custom": {"adapter": "openai-compatible", "accounts": ["key"], "secret_ref": "holt-custom:x"}
+            },
+            "accounts": {
+                "sub": {"windows": ["5h"], "guess": {"5h": 2000000}},
+                "key": {"windows": ["5h"], "guess": {"5h": 2000000}}
+            }
+        }))
+        .unwrap();
+        // Fail-safe default: a CLI account is a subscription, a key-only account is api.
+        assert_eq!(machine.billing("sub"), Billing::Subscription);
+        assert_eq!(machine.billing("key"), Billing::Api);
+        let now = jiff::Timestamp::now();
+        for account in ["sub", "key"] {
+            pace::initialise(
+                &core.store().unwrap(),
+                account,
+                &machine.accounts[account],
+                now,
+            )
+            .unwrap();
+        }
+        let cli = ProjectConfig::parse("checks: {quick: []}\nroute: {build: [cli]}").unwrap();
+        for stage in ["build", "review", "plan", "research", "repair"] {
+            assert!(select(&core, &machine, &cli, stage, "S", None)
+                .unwrap()
+                .0
+                .is_none_or(|s| s.agent == "custom"));
+        }
+        assert_eq!(
+            select_with_pace(&core, &machine, &cli, "build", "S", None, true)
+                .unwrap()
+                .0
+                .unwrap()
+                .agent,
+            "cli"
+        );
+        let both = ProjectConfig::parse("route: {build: [cli, custom]}").unwrap();
+        assert_eq!(
+            select(&core, &machine, &both, "build", "S", None)
+                .unwrap()
+                .0
+                .unwrap()
+                .agent,
+            "custom"
+        );
+        assert!(api_route(&machine, &both, "build"));
+        assert!(!api_route(&machine, &cli, "build"));
     }
 }

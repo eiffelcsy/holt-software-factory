@@ -25,6 +25,8 @@ pub struct Run {
     pub tries: u32,
     pub summary: Option<String>,
     pub pid: Option<u32>,
+    /// Started by an owner action rather than automatically (SPEC §7.9).
+    pub owner_started: bool,
 }
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
@@ -33,7 +35,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let mut version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 8, "state database is newer than this binary");
+        ensure!(version <= 9, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
@@ -72,6 +74,12 @@ PRAGMA user_version=1;COMMIT;")?;
         }
         if version < 8 {
             db.execute_batch("BEGIN;ALTER TABLE run ADD COLUMN force_start INTEGER NOT NULL DEFAULT 0;PRAGMA user_version=8;COMMIT;")?;
+        }
+        if version < 9 {
+            // force_start now means "started by an owner action"; owner_at bounds how long that click stays live.
+            db.execute_batch(
+                "BEGIN;ALTER TABLE run ADD COLUMN owner_at TEXT;PRAGMA user_version=9;COMMIT;",
+            )?;
         }
         Ok(Self {
             db,
@@ -146,7 +154,7 @@ PRAGMA user_version=1;COMMIT;")?;
         Ok(())
     }
     pub fn runs(&self, active: bool) -> Result<Vec<Run>> {
-        let mut q=self.db.prepare("SELECT id,project,item,step,stage,status,branch,agent,account,tries,summary,pid FROM run WHERE ?1=0 OR status NOT IN ('merged','cancelled','needs_owner') ORDER BY id DESC")?;
+        let mut q=self.db.prepare("SELECT id,project,item,step,stage,status,branch,agent,account,tries,summary,pid,force_start FROM run WHERE ?1=0 OR status NOT IN ('merged','cancelled','needs_owner') ORDER BY id DESC")?;
         let rows = q.query_map([active], |r| {
             Ok(Run {
                 id: r.get(0)?,
@@ -161,6 +169,7 @@ PRAGMA user_version=1;COMMIT;")?;
                 tries: r.get(9)?,
                 summary: r.get(10)?,
                 pid: r.get(11)?,
+                owner_started: r.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -186,6 +195,38 @@ PRAGMA user_version=1;COMMIT;")?;
             params![project, item, step],
         )?;
         Ok(self.db.last_insert_rowid())
+    }
+    /// Mark a queued run as started by an owner action: it may use subscriptions and skips soft pacing.
+    pub fn owner_start(&self, id: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE run SET force_start=1,owner_at=?2 WHERE id=?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+    pub fn owner_started(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT force_start FROM run WHERE id=?1", [id], |r| {
+                r.get(0)
+            })?)
+    }
+    /// An owner action not dispatched within 15 minutes is no longer attended; it becomes automatic work.
+    /// Runs of a paused project keep their click until Start.
+    pub fn expire_owner_starts(&self) -> Result<usize> {
+        let cutoff = jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_mins(15))?
+            .to_string();
+        let ids: Vec<i64> = self
+            .db
+            .prepare("SELECT id FROM run WHERE status='queued' AND force_start=1 AND (owner_at IS NULL OR owner_at<?1) AND project NOT IN (SELECT name FROM project WHERE paused=1)")?
+            .query_map([&cutoff], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in &ids {
+            self.db.execute("UPDATE run SET force_start=0,owner_at=NULL,summary='Your start expired after 15 minutes without a free worker; press Start now again' WHERE id=?1",[id])?;
+            self.db.execute("INSERT INTO event(at,run,project,kind,detail) SELECT ?2,id,project,'owner_start_expired','' FROM run WHERE id=?1",params![id, now()])?;
+        }
+        Ok(ids.len())
     }
     pub fn enqueue_stage(&self, project: &str, item: &str, stage: &str) -> Result<i64> {
         self.db.execute(
@@ -274,6 +315,23 @@ mod tests {
             s.change(id, status, "test").unwrap();
         }
         assert!(s.runs(true).unwrap().is_empty());
+    }
+    #[test]
+    fn an_unattended_owner_start_expires() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        let fresh = s.enqueue("p", "H-1", 1).unwrap();
+        let stale = s.enqueue("p", "H-2", 1).unwrap();
+        s.owner_start(fresh).unwrap();
+        s.owner_start(stale).unwrap();
+        s.db.execute(
+            "UPDATE run SET owner_at='2000-01-01T00:00:00Z' WHERE id=?1",
+            [stale],
+        )
+        .unwrap();
+        assert_eq!(s.expire_owner_starts().unwrap(), 1);
+        assert!(s.owner_started(fresh).unwrap());
+        assert!(!s.owner_started(stale).unwrap());
     }
 }
 

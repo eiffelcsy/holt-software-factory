@@ -275,17 +275,34 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
     let budget_stop = detail.starts_with("run token cap exceeded")
         || detail.starts_with("run timed out")
         || run.agent.as_deref() == Some("verification");
-    if attempt < tries && !budget_stop {
+    // A subscription is never retried or repaired unattended; that takes another owner click (SPEC §7.9).
+    let machine = MachineConfig::load(&core.home)?;
+    let subscription = run
+        .account
+        .as_deref()
+        .is_some_and(|a| machine.billing(a) == crate::config::Billing::Subscription);
+    if attempt < tries && !budget_stop && !subscription {
+        core.store()?.db.execute(
+            "UPDATE run SET force_start=0,owner_at=NULL WHERE id=?1",
+            [id],
+        )?;
         core.change(id, "queued", detail)?;
     } else {
         core.change(id, "needs_owner", detail)?;
-        core.store()?.ask(
+        let need = core.store()?.ask(
             &run.project,
             "failed",
             Some(&run.item),
             Some(run.step),
             &serde_json::json!({"run":id,"report":detail,"owner":run.agent.as_deref()==Some("owner"),"verification_only":run.agent.as_deref()==Some("verification"),"review_retry":run.stage=="build" && run.branch.is_some() && detail.starts_with("Review findings:"),"options":["retry","park","take"]}),
         )?;
+        // The owner just acted, so its failure is shown now rather than held for a sitting.
+        if run.owner_started || subscription {
+            core.store()?.db.execute(
+                "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
+                params![need, crate::state::now()],
+            )?;
+        }
     }
     Ok(())
 }

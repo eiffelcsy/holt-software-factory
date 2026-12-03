@@ -384,7 +384,8 @@ accounts:
   the runs it names at once, ahead of automatic work and outside soft pacing (hard caps, cooldowns and locks
   still hold). If the parallel cap is full they wait at most 15 minutes, then expire and show "click again".
   Runs started on approving an idea batch, a direction or a release are that click's runs, including the
-  direction prune; a project paused at that moment runs them on its Start click instead.
+  direction prune and the prioritise that follows a research click; a project paused at that moment runs them
+  on its Start click instead.
 - **Subscription runs** start only from an owner action. They are never retried, repaired, reviewed or continued
   automatically: a failure, a malformed answer or a follow-up stage on a subscription account comes straight to
   Needs you (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner

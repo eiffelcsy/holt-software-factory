@@ -603,6 +603,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             config.accounts.insert(
                 account_name.clone(),
                 crate::config::Account {
+                    billing: Some(crate::config::Billing::Api),
                     windows: vec!["1d".into()],
                     reserve: 0.,
                     owner_hours: None,
@@ -1027,6 +1028,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     params![name, method == "pause", until],
                 )?;
                 if method == "resume" {
+                    // Owner starts waiting on a pause count from the resume click.
+                    core.store()?.db.execute(
+                        "UPDATE run SET owner_at=?2 WHERE project=?1 AND status='queued' AND force_start=1",
+                        params![name, crate::state::now()],
+                    )?;
                     let interrupted: Vec<_> = core
                         .store()?
                         .runs(true)?
@@ -1087,8 +1093,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 |r| r.get(0),
             )?;
             ensure!(!paused, "resume {} before starting a run", run.project);
+            store.owner_start(id)?;
             store.db.execute(
-                "UPDATE run SET force_start=1,summary='Starting now (owner override)' WHERE id=?1",
+                "UPDATE run SET summary='Starting now (owner override)' WHERE id=?1",
                 [id],
             )?;
             store.event(Some(&run.project), "start_run", &format!("run {id}"))?;
@@ -1220,7 +1227,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     i.reserved_by.as_deref().unwrap_or_default()
                 );
             }
-            let id = foreman::stage::enqueue(core, &name, item, stage, p)?;
+            let id = foreman::stage::enqueue_owner(core, &name, item, stage, p)?;
             if stage == "plan" {
                 foreman::ideas::reconcile(core)?;
             }
@@ -1327,7 +1334,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             thread.push(
                 json!({"draft":payload["draft"],"questions":payload["questions"],"owner":note}),
             );
-            foreman::stage::enqueue(
+            foreman::stage::enqueue_owner(
                 core,
                 &name,
                 "@direction",
@@ -1370,7 +1377,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 .iter()
                 .any(|(_, i)| matches!(i.status, Status::Idea | Status::Considering));
             if open {
-                let _ = foreman::stage::enqueue(
+                let _ = foreman::stage::enqueue_owner(
                     core,
                     &name,
                     "@prioritise",
@@ -1474,7 +1481,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 if let Some(note) = p["changes"][id].as_str().filter(|n| !n.trim().is_empty()) {
                     request["owner_changes"] = json!(note);
                 }
-                foreman::stage::enqueue(core, &name, id, "plan", &request)?;
+                foreman::stage::enqueue_owner(core, &name, id, "plan", &request)?;
             }
         }
         "publication" => {
@@ -1584,6 +1591,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 "queued",
                 p["note"].as_str().unwrap_or("owner requested retry"),
             )?;
+            core.store()?.owner_start(run_id)?;
         }
     }
     core.store()?.event(Some(&name), "answer", answer)?;

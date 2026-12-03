@@ -275,7 +275,7 @@ pub fn split(core: &Foreman, project: &str, id: &str, step: u32) -> Result<i64> 
         "cancelled",
         "replaced by an owner-requested split",
     )?;
-    let stage = super::stage::enqueue(
+    let stage = super::stage::enqueue_owner(
         core,
         project,
         id,

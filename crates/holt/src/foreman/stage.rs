@@ -2,7 +2,7 @@
 use super::{agent, run, Foreman};
 use crate::{
     adapter::{Allow, Caps, CommandRequest},
-    config::{MachineConfig, ProjectConfig},
+    config::{Autonomy, MachineConfig, ProjectConfig},
     git,
     records::{
         self, frontmatter,
@@ -89,6 +89,18 @@ pub fn enqueue(
         &payload.to_string(),
     )?;
     core.notify();
+    Ok(id)
+}
+/// Enqueue a stage as part of an owner action (SPEC §7.9): it starts at once and may use subscriptions.
+pub fn enqueue_owner(
+    core: &Foreman,
+    project: &str,
+    item: &str,
+    stage: &str,
+    payload: &Value,
+) -> Result<i64> {
+    let id = enqueue(core, project, item, stage, payload)?;
+    core.store()?.owner_start(id)?;
     Ok(id)
 }
 fn json_result(text: &str) -> Result<Value> {
@@ -318,7 +330,13 @@ pub fn execute(
     core.change(id, "merging", "applying stage records")?;
     core.change(id, "merged", "stage complete")?;
     if r.stage == "research" {
-        let _ = enqueue(
+        // Scoring the batch is part of the same click when research was owner-started.
+        let follow = if r.owner_started {
+            enqueue_owner
+        } else {
+            enqueue
+        };
+        let _ = follow(
             core,
             &r.project,
             "@prioritise",
@@ -584,7 +602,10 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         .into_iter()
         .filter(|r| r.status == "queued" && r.stage != "build")
         .collect();
-    for r in queued.into_iter().rev() {
+    // Oldest first, with owner-started runs ahead of automatic work.
+    let mut queued: Vec<_> = queued.into_iter().rev().collect();
+    queued.sort_by_key(|r| !r.owner_started);
+    for r in queued {
         if core
             .store()?
             .runs(true)?
@@ -622,6 +643,17 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         let request: Value = serde_json::from_str(&std::fs::read_to_string(
             core.home.join("requests").join(format!("{}.json", r.id)),
         )?)?;
+        if machine.autonomy == Autonomy::Split
+            && !r.owner_started
+            && matches!(
+                r.stage.as_str(),
+                "direction" | "research" | "prioritise" | "plan"
+            )
+            && !request["repair"].is_object()
+        {
+            core.waiting(r.id, "Split mode runs this on your click; press Start now")?;
+            continue;
+        }
         let excluded = if r.stage == "review" && request["different"] == true {
             request["builder_adapter"].as_str()
         } else {
@@ -667,6 +699,8 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
                     "No coding agent configured; connect one in Setup"
                 } else if machine.agents.values().all(|agent| !agent.enabled) {
                     "No enabled coding model; enable one in Setup"
+                } else if !force_start && !super::schedule::api_route(&machine, &config, route) {
+                    "No api account can run this automatically; press Start now to run it on your subscription"
                 } else {
                     "Waiting for account capacity or an account reset"
                 },
@@ -701,10 +735,15 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
 
 pub fn automatic(
     core: &Foreman,
+    machine: &MachineConfig,
     project: &str,
     path: &Path,
     config: &ProjectConfig,
 ) -> Result<std::time::Duration> {
+    // Research is brain work: in split mode it runs only when the owner asks (SPEC §7.9).
+    if machine.autonomy == Autonomy::Split {
+        return Ok(std::time::Duration::from_secs(86400));
+    }
     let Some(research) = &config.research else {
         return Ok(std::time::Duration::from_secs(86400));
     };

@@ -260,6 +260,23 @@ pub struct MachineConfig {
     pub notifier: Option<String>,
     pub runners: BTreeMap<String, Runner>,
     pub devices: BTreeMap<String, Device>,
+    pub autonomy: Autonomy,
+}
+/// Who may start which runs automatically (SPEC §7.9).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Autonomy {
+    /// Brain stages run on owner action; muscle runs automatically on api accounts.
+    #[default]
+    Split,
+    /// Every stage runs automatically, on api accounts only.
+    Full,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Billing {
+    Subscription,
+    Api,
 }
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -282,6 +299,8 @@ fn enabled() -> bool {
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Account {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing: Option<Billing>,
     pub windows: Vec<String>,
     pub reserve: f64,
     pub owner_hours: Option<String>,
@@ -291,6 +310,7 @@ pub struct Account {
 impl Default for Account {
     fn default() -> Self {
         Self {
+            billing: None,
             windows: vec!["5h".into(), "7d".into()],
             reserve: 0.3,
             owner_hours: None,
@@ -348,6 +368,24 @@ pub fn home() -> Result<std::path::PathBuf> {
     )
 }
 impl MachineConfig {
+    /// An account's billing; unlabelled, it fails safe: any CLI agent using it makes it a subscription,
+    /// and only an account used solely by owner-defined API connections counts as api.
+    #[must_use]
+    pub fn billing(&self, account: &str) -> Billing {
+        if let Some(billing) = self.accounts.get(account).and_then(|a| a.billing) {
+            return billing;
+        }
+        let mut users = self
+            .agents
+            .values()
+            .filter(|a| a.accounts.iter().any(|n| n == account))
+            .peekable();
+        if users.peek().is_some() && users.all(|a| a.secret_ref.is_some()) {
+            Billing::Api
+        } else {
+            Billing::Subscription
+        }
+    }
     pub fn load(home: &Path) -> Result<Self> {
         let p = home.join("config.yaml");
         if !p.exists() {
