@@ -2,7 +2,7 @@
 item: H-19
 step: 2
 agent: deepseek
-updated: 2026-12-03T18:11:24Z
+updated: 2026-12-03T18:12:37.345994Z
 ---
 Done: `docs/trial.md` soak section now shows the bounded command
   `python3 scripts/soak-local.py --output "$PWD/trial/soak-new" --cycles 20 --restart-every 5 --interval-seconds 0 --evidence "docs/evidence/soak-<date>.json"`
