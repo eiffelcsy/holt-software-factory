@@ -108,6 +108,9 @@ pub struct Item {
     pub done_when: Vec<String>,
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// Who is building this item; committed so other machines skip it once they pull.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_by: Option<String>,
 }
 impl Item {
     pub fn parse(text: &str) -> Result<Self> {
@@ -226,6 +229,7 @@ pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<Str
         reason: None,
         done_when: vec![],
         steps: vec![],
+        reserved_by: None,
     };
     i.validate()?;
     write_atomic(
@@ -260,4 +264,17 @@ pub fn move_item(repo: &Path, id: &str, status: Status, reason: Option<String>) 
     write_atomic(&path, &text)?;
     crate::views::run(repo, false)?;
     Ok(())
+}
+
+/// This machine's reservation name: the repo's git user, as on its commits.
+pub fn me(repo: &Path) -> String {
+    crate::git::git(repo, &["config", "user.name"])
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "holt".into())
+}
+/// True when someone other than this machine's owner has reserved the item.
+pub fn reserved_elsewhere(item: &Item, me: &str) -> bool {
+    item.reserved_by.as_deref().is_some_and(|r| r != me)
 }

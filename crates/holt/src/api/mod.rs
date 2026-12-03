@@ -1143,6 +1143,58 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"project":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"item":r.get::<_,Option<String>>(3)?,"step":r.get::<_,Option<u32>>(4)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(5)?).unwrap_or(Value::Null),"created":r.get::<_,String>(6)?})))?;
             Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
         }
+        "reserve" => {
+            let (name, path) = project(core, p)?;
+            let id = required(p, "id")?;
+            let release = p["release"] == true;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let remote = git::git(&path, &["remote", "get-url", "origin"]).is_ok();
+            if remote {
+                git::git(&path, &["fetch", "origin", "main"])?;
+                if git::git(&path, &["rebase", "origin/main"]).is_err() {
+                    let _ = git::git(&path, &["rebase", "--abort"]);
+                    anyhow::bail!("local main has diverged from origin/main; sync it first");
+                }
+            }
+            let me = records::item::me(&path);
+            let (file, item) = records::item::load(&path)?
+                .into_iter()
+                .find(|(_, i)| i.id == id)
+                .context("unknown item")?;
+            ensure!(
+                release || !records::item::reserved_elsewhere(&item, &me),
+                "{id} is reserved by {}",
+                item.reserved_by.as_deref().unwrap_or_default()
+            );
+            ensure!(
+                release
+                    || !matches!(
+                        item.status,
+                        Status::Shipped | Status::Rejected | Status::Parked
+                    ),
+                "only open items can be reserved"
+            );
+            let value = if release {
+                "null".to_string()
+            } else {
+                serde_json::to_string(&me)?
+            };
+            let text =
+                frontmatter::set_field(&std::fs::read_to_string(&file)?, "reserved_by", &value)?;
+            records::item::Item::parse(&text)?;
+            records::write_atomic(&file, &text)?;
+            let verb = if release { "Release" } else { "Reserve" };
+            foreman::run::commit(&path, &format!("{verb} {id}"), &[".factory"])?;
+            // Git is the lock: if another machine pushed first, drop our record commit and refuse.
+            if remote && git::git(&path, &["push", "origin", "main:main"]).is_err() {
+                git::git(&path, &["reset", "--hard", "HEAD~1"])?;
+                anyhow::bail!("origin/main moved while reserving {id}; try again");
+            }
+            core.notify();
+            Ok(json!({"reserved_by": if release { Value::Null } else { json!(me) }}))
+        }
         "draft_direction" | "research" | "prioritise" | "approve_idea" => {
             let (name, path) = project(core, p)?;
             let (item, stage) = match method {
@@ -1161,6 +1213,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 ensure!(
                     matches!(i.status, Status::Idea | Status::Considering),
                     "only an idea can be approved for planning"
+                );
+                ensure!(
+                    !records::item::reserved_elsewhere(i, &records::item::me(&path)),
+                    "{item} is reserved by {}",
+                    i.reserved_by.as_deref().unwrap_or_default()
                 );
             }
             let id = foreman::stage::enqueue(core, &name, item, stage, p)?;

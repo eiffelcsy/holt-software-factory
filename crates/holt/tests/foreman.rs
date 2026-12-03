@@ -1635,3 +1635,130 @@ fn malformed_stage_output_is_reformatted_on_the_repair_route() {
     let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
     assert_eq!(item["record"]["steps"][0]["title"], "Implement");
 }
+#[test]
+fn reservations_are_pushed_and_skipped_by_other_machines() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    git(&path, &["config", "user.name", "me"]);
+    git(&path, &["config", "user.email", "me@example.com"]);
+    let remote = d.path().join("remote.git");
+    assert!(Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .arg(&path)
+        .arg(&remote)
+        .status()
+        .unwrap()
+        .success());
+    git(
+        &path,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    git(&path, &["push", "-q", "origin", "main"]);
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Shared idea"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Other idea"}),
+    );
+    api(&home, "reserve", json!({"project":"trial","id":"T-1"}));
+    let log = Command::new("git")
+        .args(["log", "-1", "--format=%s", "main"])
+        .current_dir(&remote)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "Reserve T-1");
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["reserved_by"], "me");
+    // Another machine's reservation arrives by pull; this machine may not plan or reserve it.
+    let other = d.path().join("other");
+    assert!(Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&remote)
+        .arg(&other)
+        .status()
+        .unwrap()
+        .success());
+    let file = other.join(".factory/items/T-2.md");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\n---\n", "\nreserved_by: them\n---\n");
+    std::fs::write(&file, text).unwrap();
+    git(
+        &other,
+        &[
+            "-c",
+            "user.name=them",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "Reserve T-2",
+        ],
+    );
+    git(&other, &["push", "-q", "origin", "main"]);
+    assert_eq!(
+        request(&home, "reserve", json!({"project":"trial","id":"T-2"}))["ok"],
+        false
+    );
+    assert_eq!(
+        request(&home, "approve_idea", json!({"project":"trial","id":"T-2"}))["ok"],
+        false
+    );
+    // A push race leaves no local reservation commit behind.
+    git(
+        &other,
+        &[
+            "-c",
+            "user.name=them",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "elsewhere",
+        ],
+    );
+    let hook = remote.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let head = |p: &Path| {
+        String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(p)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+    };
+    let before = head(&path);
+    assert_eq!(
+        request(
+            &home,
+            "reserve",
+            json!({"project":"trial","id":"T-1","release":true})
+        )["ok"],
+        false
+    );
+    assert_eq!(head(&path), before);
+    std::fs::remove_file(&hook).unwrap();
+    api(
+        &home,
+        "reserve",
+        json!({"project":"trial","id":"T-2","release":true}),
+    );
+    assert!(
+        api(&home, "item", json!({"project":"trial","id":"T-2"}))["record"]["reserved_by"]
+            .is_null()
+    );
+}

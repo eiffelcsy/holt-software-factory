@@ -41,6 +41,13 @@ enum Cli {
         #[arg(long)]
         step: Option<u32>,
     },
+    /// Reserve an item for this machine, committed and pushed so others skip it.
+    Reserve {
+        id: String,
+        /// Drop the reservation instead, including another machine's stale one.
+        #[arg(long)]
+        release: bool,
+    },
     /// Verify and merge a committed owner branch for an owned step.
     Merge {
         branch: String,
@@ -251,6 +258,15 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
         }
         Cli::Give { id, step } => {
             owner_action("give", id, step)?;
+            Ok(0)
+        }
+        Cli::Reserve { id, release } => {
+            let project = holt::api::managed_project(&repo_here()?)?
+                .ok_or_else(|| anyhow::anyhow!("register the project with the foreman first"))?;
+            holt::api::call(
+                "reserve",
+                serde_json::json!({"project":project,"id":id,"release":release}),
+            )?;
             Ok(0)
         }
         Cli::Split { id, step } => {

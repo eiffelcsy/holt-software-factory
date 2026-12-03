@@ -38,9 +38,11 @@ pub fn list(repo: &Path) -> Result<Vec<Ready>> {
         .map(|(_, i)| (i.id.clone(), i.clone()))
         .collect();
     let mut out = Vec::new();
+    let me = item::me(repo);
     for (path, i) in &rows {
         let d = depth(&i.id, &items, &mut BTreeSet::new())?;
-        if !matches!(i.status, Status::Planned | Status::Building)
+        if item::reserved_elsewhere(i, &me)
+            || !matches!(i.status, Status::Planned | Status::Building)
             || !i
                 .depends_on
                 .iter()
