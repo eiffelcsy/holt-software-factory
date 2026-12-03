@@ -3,4 +3,3 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-19 | Bounded isolated daemon soak as recorded H-5/H-7 evidence | M | S | 2.00 | considering |
