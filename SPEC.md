@@ -661,6 +661,10 @@ log refresh and its commit, preventing a second-boundary race from requeueing a 
 H-4/H-10 continuation: prove mid-step continuation from one adapter to another through the shared branch and
 work log, and expose real stage/project usage in the native wheel without duplicate pacing logic. Effort S–M.
 
+H-17 live acceptance: capture research, plan, build-step and review output from a signed-in Claude CLI through
+`holt-agent-claude`, replay the scrubbed stream-json offline through `parse("claude", …)`, and check each
+stage's JSON contract. Effort S.
+
 Models setup: replace separate connection buttons with one connected-first model directory. Let the owner enable
 or disable a configured model without deleting its adapter/accounts, and show live install, sign-in, account and
 stage information. Disabled models are excluded from scheduling and review routing. Effort S.
