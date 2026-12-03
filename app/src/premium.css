@@ -31,7 +31,7 @@ h2{font-size:19px;letter-spacing:-.01em}h3{font-size:14px}p{line-height:1.6}
 .section-title .mono{font-size:15px;margin-left:10px}
 .empty{font-size:13px;line-height:1.7;color:var(--muted);border:0}
 .quiet{color:var(--quiet)}.muted{color:var(--muted)}.wrap{flex-wrap:wrap}.hint{font-size:12px;line-height:1.7}
-.row{transition:background-color .15s;flex-wrap:wrap}.row:hover{background:var(--raised)}.row .grow{flex-basis:180px}
+.row{transition:background-color .15s;flex-wrap:wrap;padding-inline:12px}.row:hover{background:var(--raised)}.row .grow{flex-basis:180px}
 .badge{font-size:9px;line-height:1.4;padding:3px 6px}.badge.needs_owner,.badge.waiting_review,.badge.failed,.badge.interrupted{color:var(--amber)}
 .gate-icon{width:8px;height:8px;display:inline-block;transform:rotate(45deg);background:var(--amber);flex:none;margin:3px}
 .dot.live{animation:live-ring 2.4s ease-out infinite}.wait{animation:breathe 3s ease-in-out infinite}
@@ -113,7 +113,7 @@ body.popover{background:var(--frame)}
 /* Action controls stay content-sized in flex/grid records, including queued runs. */
 .run-actions{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;flex:0 0 auto;max-width:100%}
 .run-actions:empty{display:none}
-.run-actions>button,.actions>button,.map-branch-actions>button{flex:0 0 auto;width:auto;min-height:28px;padding:4px 9px;font-size:12px;line-height:18px;white-space:nowrap}
+.run-actions>button,.actions>button,.map-branch-actions>button,.sticky-actions>button,.dialog-actions>button,.decision-footer>button,.model-row-actions>button,.account-actions>button{flex:0 0 auto;width:auto;min-height:28px;padding:4px 9px;font-size:12px;line-height:18px;white-space:nowrap}
 .run-cap .run-actions{justify-content:center}
 .instrument{border:0;border-left:1px solid var(--rule);text-align:left;min-width:0}
 .instrument:hover{background:var(--raised);border-color:var(--rule)}
@@ -240,3 +240,14 @@ body.popover{background:var(--frame)}
 .dial-grid:has(+.usage-overview) .dial{padding:16px;gap:10px}.dial-grid:has(+.usage-overview) .dial>svg{max-width:190px}.usage-records{margin:12px 0;border:1px solid var(--rule);border-radius:9px;padding:12px 16px}.usage-records summary{font-size:12px;color:var(--quiet);cursor:default}.usage-records[open] summary{margin-bottom:12px}
 
 @media(max-width:1050px){.routing-node .route-account{display:flex;flex-wrap:wrap;column-gap:6px;line-height:1.15}.routing-node .route-model-name{line-height:1.2}}
+select{-webkit-appearance:none;appearance:none;border-radius:0;padding-right:28px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239F9D96' stroke-width='1.2'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+#question{width:min(480px,90vw)}
+#question .dialog-form:has(.suggestion){display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.suggestion{min-height:28px;padding:4px 9px;font-size:12px}
+#question h2{font-size:17px;font-weight:400;line-height:1.4;margin:0}
+.hold{position:relative;overflow:hidden}
+.hold::before{content:'';position:absolute;inset:0;background:var(--amber);transform:scaleX(0);transform-origin:left}
+.hold.holding::before{transform:scaleX(1);transition:transform .9s linear}
+.hold>span{position:relative}
+.direction-draft{white-space:pre-wrap;max-height:320px;overflow:auto;border:1px solid var(--rule);padding:12px;margin:12px 0}
+.direction-questions{margin:8px 0 12px;padding-left:20px;color:var(--amber)}

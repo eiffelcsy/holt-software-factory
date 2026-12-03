@@ -334,3 +334,38 @@ test('account editor exposes the active configured window and saves it without f
  const saved=responses.machine_config.accounts['deepseek-account'];
  assert.equal(saved.guess['1d'],5000000);assert.equal(saved.guess['5h'],3000000000);assert.deepEqual([...saved.windows],['1d']);
 });
+
+test('wizard direction is a conversation: draft, reply to redraft, approve to continue',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.answer=true;responses.draft_direction={run:3};
+ hooks.state.wizard={step:2,project:'demo',path:'/p',config:'',direction:'',checks:'',share:1};
+ await hooks.act('view',{dataset:{view:'addproject'}});assert.match(node('#content').innerHTML,/wizard-brief/);
+ node('#wizard-brief').value='A tracker for solo developers';await hooks.act('wizard-draft',{});
+ assert.ok(calls.some(([,a])=>a?.method==='draft_direction'&&a.params.brief==='A tracker for solo developers'));
+ hooks.state.needs=[{id:5,kind:'direction',project:'demo',payload:{generated:true,draft:'## Vision\nTrack it',questions:['Who uses it?'],request:{thread:[{owner:'Keep it small'}]}}}];responses.needs_you=hooks.state.needs;
+ await hooks.act('view',{dataset:{view:'addproject'}});const html=node('#content').innerHTML;
+ assert.match(html,/Who uses it\?/);assert.match(html,/You: Keep it small/);assert.match(html,/Approve this direction/);
+ node('#wizard-reply').value='Mostly me';await hooks.act('wizard-redraft',{});
+ assert.ok(calls.some(([,a])=>a?.method==='answer'&&a.params.answer==='redraft'&&a.params.note==='Mostly me'));
+ await hooks.act('wizard-approve',{});assert.ok(calls.some(([,a])=>a?.method==='answer'&&a.params.id===5&&a.params.answer==='approve'));assert.equal(hooks.state.wizard.step,3);
+});
+
+test('idea review shows proposed rejections and sends change notes with approvals',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.answer=true;responses.move_item=true;
+ const idea=(id,title)=>({id,title,kind:'idea',status:'considering',source:'owner',impact:'M',effort:'S',steps:[],done_when:[]});
+ hooks.state.needs=[{id:9,kind:'ideas',project:'demo',payload:{items:['D-2','D-3'],ideas:[idea('D-2','Keep'),idea('D-3','Old')],proposed_reject:{'D-3':'Off the new direction'}}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Off direction: Off the new direction/);assert.match(html,/data-vote="change"/);
+ hooks.state.ideaVotes={9:{'D-2':'change','D-3':'reject'}};hooks.state.ideaChanges={9:{'D-2':'Only the CLI'}};
+ await hooks.act('submit-ideas',{dataset:{id:'9'}});
+ assert.ok(calls.some(([,a])=>a?.method==='move_item'&&a.params.id==='D-3'&&a.params.reason==='Off the new direction'));
+ const answer=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual([...answer.approved],['D-2']);assert.equal(answer.changes['D-2'],'Only the CLI');
+});
+
+test('items can be reserved and approved with changes from the item page',async()=>{
+ const {node,hooks,responses,calls}=await app();
+ const record={id:'D-4',title:'Idea',kind:'idea',status:'idea',source:'owner',impact:'M',effort:'S',done_when:[],steps:[]};
+ responses.item={record,text:'---\nid: D-4\n---\nBody'};responses.ui_item={evidence:[],history:'',report:''};responses.reserve={reserved_by:'me'};
+ hooks.state.itemId='D-4';await hooks.act('view',{dataset:{view:'item'}});const html=node('#content').innerHTML;
+ assert.match(html,/data-action="reserve-item"/);assert.match(html,/Change and plan/);
+ await hooks.act('reserve-item',{dataset:{}});assert.ok(calls.some(([,a])=>a?.method==='reserve'&&a.params.id==='D-4'&&a.params.release===false));
+});
