@@ -6,8 +6,13 @@ paths: [app/**]
 
 The design for `holt ui` (SPEC §13, roadmap H-10). Build from this file; `holt-ui/` is the exact reference.
 
+**Source of truth:** the Claude Design artifact <https://claude.ai/artifact/AbLVKgxJAetpreq6piFLWc> (view it there).
+Edit the design there, then copy its `project/*` files over `holt-ui/` and update this README to match.
+`holt-ui/` is a read-only mirror; last synced 2026-12-01 (byte-identical to artifact version `1796127693-ea0a`).
+
 - `holt-ui/*.dc.html`: one file per screen, exported from a claude.ai design canvas. Plain HTML + a small JS class
-  per file; they need the canvas runtime (`support.js`) to render, so read them as source, don't open them.
+  per file; they need the canvas runtime (`support.js`, not in the repo) to render, so opened locally they show
+  raw `{{ }}` holes and no layout. Read them as source; view the design in the artifact.
   `{{ name }}` is a template hole filled by `renderVals()` in the same file; `<sc-for>` / `<sc-if>` are loop / if;
   `<dc-import name="Nav">` mounts `Nav.dc.html`.
 - `holt-ui/canvas.json`: frame sizes and order only.

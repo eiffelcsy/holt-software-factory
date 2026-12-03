@@ -25,6 +25,8 @@ A holt is an otter's den.
    build (§11).
 9. **Stack-agnostic.** Any project with code in git, from web apps to firmware to trading systems. Holt knows no
    language, build tool or platform; `config.yaml` names the commands, manifests and resources a project needs.
+10. **Brain and muscle.** Subscription accounts never run unattended (vendor terms); they think, only when the owner
+   clicks. Autonomous runs use API-key accounts only (§7.9).
 
 ## 2. Roles
 
@@ -170,6 +172,9 @@ docs are not a forum or a scratchpad.
 | 6 | Verify | checks, then review by risk (§8) | auto | pass, or back to 5 (max N tries), then "needs you" |
 | 7 | Merge | merge queue | auto, unless an irreversible change is unapproved | main |
 | 8 | Release | foreman assembles | **owner approves** | tag + generated changelog |
+
+"auto" above is `autonomy: full`. Under `split` (the default), stages 0–3 start only from an owner action, and
+unattended stages run on API-key accounts only (§7.9).
 
 Approval in stage 3 is batched: the owner approves or rejects proposed ideas in one sitting (the idea
 review). It is the owner's only gate before building: the plan written after it is a reversible choice, so it is
@@ -359,7 +364,35 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
 - **Failed items** (§9) offer: retry with a note (added to the work log), split the step (back to stage 3 for
   that step only), park with a reason, or take it.
 
+### 7.9 Brain and muscle
+
+Subscription plans (Claude, ChatGPT, Gemini) may not be driven unattended, so every account has a `billing`, and
+the foreman enforces in code who may start a run on it:
+
+```yaml
+autonomy: split           # ~/.holt/config.yaml: split (default) | full
+accounts:
+  claude-sub: { billing: subscription, windows: [5h, 7d] }
+  deepseek:   { billing: api, monthly_cap_usd: 50 }
+```
+
+- **`billing`**: `subscription` or `api`. Omitted, an account with `windows` is `subscription`, else `api`.
+- **Subscription runs** start only from an owner action (a button, or the chat box) and run at once: one action,
+  the runs it names, never queued for later, never chained into another run. The foreman, timers and automatic
+  stages never pick a subscription account.
+- **Brain stages**: direction, research, prioritise, plan and review. **Muscle stages**: build, and the automatic
+  per-step review in verify (§8).
+- **`split`**: brain stages run only on owner action, on any account; muscle stages run automatically on `api`
+  accounts only. Research and prioritise lose their automatic trigger and become buttons; approving an idea is
+  the click that runs its plan. An automatic review with no `api` reviewer waits in Needs you as a **Review**
+  button. A step whose route has no `api` account waits with that reason.
+- **`full`**: every stage is automatic, on `api` accounts only. Owner actions may still use subscriptions.
+- A route (§7.4) names models; the stage's trigger filters its accounts. A mid-run limit hit falls through only
+  to accounts the same trigger allows.
+
 ## 8. Verification and review
+
+Automatic review and fall-through follow §7.9: unattended reviews use `api` accounts only.
 
 Code first, costing no tokens:
 - the project's check levels (`quick` on stop, `standard` before merge, `full` when `config.yaml` says so)
@@ -456,6 +489,9 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Item:** spec, steps, done_when with evidence, decisions, report.
 - **Now:** active runs: agent, step, last work-log line, PR and CI.
 - **Needs you:** the queue, answered in place.
+- **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,
+  **Plan**, **Review**, each with a model picker that offers subscriptions; and a chat box per project for
+  brainstorming that may create ideas (`source: owner`). Settings holds the `autonomy` toggle.
 - **Usage:** each account's estimated use against its pace line, reserve, each project's share, what's scheduled
   into which window, and any capacity left unused because nothing was ready.
 - **Health:** §10's metrics.
@@ -661,6 +697,11 @@ Finder metadata (S): macOS `.DS_Store` and `Icon\r` files are filesystem browsin
 GitHub release completion (S): in PR mode, publication pushes the release commit on `main` before creating the remote tag and release. A remote tag alone does not count as shipped when its commit is absent from remote `main`.
 
 Worker capacity and idea automation (S): expose the machine-wide active-run cap from 1 to 32 and explain shared quota effects. Automatic research remains opt-in through project `research.every_seconds` and `research.idea_floor`; generated ideas enter the owner-review gate, and only approved ideas proceed to exact-head planning followed by normal build/review/merge/release routing.
+
+Brain/muscle split (M, H-15): account `billing` and machine `autonomy: split | full` (§7.9). The scheduler and
+fall-through drop subscription accounts for every automatic start; owner-action endpoints start brain runs at
+once; split mode removes automatic research/prioritise and parks unroutable reviews as owner buttons. Accept with
+a test that no timer-started run ever lands on a subscription account, in both modes.
 
 ## 16. Open questions
 
