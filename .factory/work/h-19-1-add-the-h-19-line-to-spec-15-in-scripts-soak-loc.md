@@ -2,7 +2,7 @@
 item: H-19
 step: 1
 agent: deepseek
-updated: 2026-12-03T18:06:00Z
+updated: 2026-12-03T18:08:22.824186Z
 ---
 Done: `--cycles` (positive, required) is the only bound; `--duration-seconds`/`--max-cycles` are gone and
 `--interval-seconds 0` is accepted (no sleep after the last cycle). `--evidence PATH` writes a scrubbed evidence
