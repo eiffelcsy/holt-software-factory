@@ -1279,7 +1279,14 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             )?;
         }
         "irreversible" | "review" => {
-            ensure!(answer == "approve", "only approve resumes this change");
+            ensure!(
+                matches!(answer, "approve" | "park"),
+                "approve this change, or park the item"
+            );
+            ensure!(
+                answer != "park" || p["note"].as_str().is_some_and(|s| !s.trim().is_empty()),
+                "parking needs a reason"
+            );
         }
         "failed" => {
             if answer == "retry" {
@@ -1387,7 +1394,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
         }
         _ => anyhow::bail!("unsupported answer kind {kind}"),
     }
-    if kind == "failed" && matches!(answer, "park" | "take") {
+    if answer == "park" || (kind == "failed" && answer == "take") {
         let id = item.as_deref().context("item required")?;
         if answer == "take" {
             foreman::owner::take(core, &name, id, step, true)?;
@@ -1399,17 +1406,12 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 &path,
                 id,
                 Status::Parked,
-                Some(
-                    p["note"]
-                        .as_str()
-                        .unwrap_or("parked after verification failure")
-                        .into(),
-                ),
+                Some(p["note"].as_str().unwrap_or("parked by owner").into()),
             )?;
             foreman::run::commit(&path, &format!("Park {id}"), &[".factory"])?;
         }
     }
-    let saved = if kind == "irreversible" && payload["findings"].is_array() {
+    let saved = if kind == "irreversible" && answer == "approve" && payload["findings"].is_array() {
         json!({"approved":payload["findings"].as_array().unwrap().iter().filter_map(|f|f["fingerprint"].as_str()).collect::<Vec<_>>()} ).to_string()
     } else {
         answer.to_string()
@@ -1427,7 +1429,9 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             core.store()?
                 .db
                 .query_row("SELECT status FROM run WHERE id=?1", [run_id], |r| r.get(0))?;
-        if status == "waiting_owner" {
+        if status == "waiting_owner" && answer == "park" {
+            core.change(run_id, "cancelled", "owner parked")?;
+        } else if status == "waiting_owner" {
             core.change(run_id, "passed", "owner approved")?;
             let core = core.clone();
             std::thread::spawn(move || {

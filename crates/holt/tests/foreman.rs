@@ -191,7 +191,7 @@ printf '%s\n' '{"t":"usage","input":10,"output":2,"unit":"tokens"}' '{"t":"done"
 }
 #[test]
 fn daemon_builds_a_step_and_preserves_release_gate() {
-    build_trial(false, false);
+    build_trial(false, false, false);
 }
 #[test]
 fn model_switch_persists_without_changing_accounts_or_dispatching_disabled_work() {
@@ -469,13 +469,17 @@ fn a_second_vendor_resumes_the_exact_step_worklog_after_a_limit() {
 }
 #[test]
 fn irreversible_and_guarded_changes_wait_for_separate_owner_approvals() {
-    build_trial(true, false);
+    build_trial(true, false, false);
+}
+#[test]
+fn parking_an_irreversible_change_cancels_its_build() {
+    build_trial(true, false, true);
 }
 #[test]
 fn host_queue_uses_an_external_adapter_and_syncs_remote_main() {
-    build_trial(false, true);
+    build_trial(false, true, false);
 }
-fn build_trial(gated: bool, hosted: bool) {
+fn build_trial(gated: bool, hosted: bool, park: bool) {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
     let project = d.path().join("trial");
@@ -573,6 +577,41 @@ fn build_trial(gated: bool, hosted: bool) {
                 std::fs::read_to_string(project.join("result.txt")).unwrap(),
                 "before\n"
             );
+            if park {
+                assert_eq!(
+                    request(
+                        &home,
+                        "answer",
+                        json!({"id":question["id"],"answer":"park"})
+                    )["ok"],
+                    false,
+                    "parking needs a reason"
+                );
+                api(
+                    &home,
+                    "answer",
+                    json!({"id":question["id"],"answer":"park","note":"not now"}),
+                );
+                let runs = api(&home, "runs", json!({}));
+                assert!(
+                    runs.as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r["stage"] == "build" && r["status"] == "cancelled"),
+                    "{runs}"
+                );
+                let item = std::fs::read_dir(project.join(".factory/items"))
+                    .unwrap()
+                    .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                    .find(|t| t.contains("id: T-1"))
+                    .unwrap();
+                assert!(item.contains("status: parked"), "{item}");
+                assert_eq!(
+                    std::fs::read_to_string(project.join("result.txt")).unwrap(),
+                    "before\n"
+                );
+                return;
+            }
             api(
                 &home,
                 "answer",
