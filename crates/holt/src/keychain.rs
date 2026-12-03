@@ -4,14 +4,20 @@
 //! to a rebuilt Holt binary makes macOS prompt after every build. Items written via
 //! `/usr/bin/security` are instead trusted to Apple's stably signed tool, while Holt
 //! never puts a secret in an argv, config file, log or adapter event.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Result};
+#[cfg(target_os = "macos")]
+use anyhow::{ensure, Context};
+#[cfg(target_os = "macos")]
 use std::{
     io::Write,
     process::{Command, Stdio},
 };
 
+#[cfg(target_os = "macos")]
 const SECURITY: &str = "/usr/bin/security";
+#[cfg(target_os = "macos")]
 const CUSTOM_PREFIX: &str = "dev.holt.custom.";
+#[cfg(target_os = "macos")]
 const STABLE_PREFIX: &str = "dev.holt.custom.v2.";
 
 #[cfg(not(target_os = "macos"))]
@@ -32,7 +38,7 @@ pub fn delete(_: &str, _: &str) -> Result<()> {
 }
 #[cfg(not(target_os = "macos"))]
 pub fn ensure_stable(_: &str, _: &str) -> Result<()> {
-    get("", "")
+    get("", "").map(drop)
 }
 
 #[cfg(target_os = "macos")]
@@ -201,6 +207,7 @@ pub fn safe_field(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     #[test]
     fn keychain_fields_refuse_what_security_would_split() {
         assert!(super::safe_field("v2/deepseek/meta-llama/Llama-3.1-8B"));
