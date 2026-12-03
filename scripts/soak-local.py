@@ -56,6 +56,15 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def source_commit():
+    """The Holt checkout under test, not the soak's throwaway fixture repo."""
+    try:
+        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True,
+                                       stderr=subprocess.DEVNULL).strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def evidence(summary, cycles_requested, roots=None):
     """Portable copy of a summary: counts, status and commit, with local paths scrubbed."""
     def clean(value):
@@ -85,14 +94,15 @@ def write_evidence(target, document):
 
 
 class Soak:
-    def __init__(self, args):
+    def __init__(self, args, home=None):
         self.args = args
         self.output = args.output.resolve()
         self.output.mkdir(parents=True, exist_ok=False, mode=0o700)
         binary = self.output / 'holt'
         shutil.copy2(args.binary, binary)
         self.binary = binary
-        self.home = Path(tempfile.mkdtemp(prefix='holt-soak-', dir='/private/tmp' if os.uname().sysname == 'Darwin' else None))
+        self.home = Path(home or tempfile.mkdtemp(
+            prefix='holt-soak-', dir='/private/tmp' if os.uname().sysname == 'Darwin' else None))
         self.repo = self.output / 'repo'
         self.repo.mkdir()
         self.daemon = None
@@ -115,10 +125,7 @@ class Soak:
     def save_evidence(self):
         if not self.args.evidence:
             return
-        try:
-            self.summary['commit'] = self.git('rev-parse', 'HEAD')
-        except Exception:
-            self.summary['commit'] = None
+        self.summary['commit'] = source_commit()
         write_evidence(self.args.evidence, evidence(self.summary, self.args.cycles,
                                                     {self.home: '<home>', self.output: '<output>'}))
 
@@ -279,29 +286,52 @@ class Soak:
 def self_test():
     """Exercise the evidence writer without a daemon."""
     workspace = Path(tempfile.mkdtemp(prefix='holt-soak-self-test-'))
-    home = workspace / 'home'
-    home.mkdir()
-    output = workspace / 'output'
-    roots = {home: '<home>', output: '<output>'}
-    base = {'cycles': 2, 'restarts': 1, 'failures': [], 'home': str(home),
-            'started': '2026-12-03T00:00:00+00:00', 'ended': '2026-12-03T00:10:00+00:00',
-            'binary_sha256': 'ab' * 32, 'commit': 'cd' * 20}
-    failed = dict(base, status='failed',
-                  failures=[f'RuntimeError: timed out at {home}/holt.sock', f'dirty: {output}/repo'])
-    for summary, expected in [(dict(base, status='passed'), 'passed'), (failed, 'failed')]:
-        target = workspace / 'evidence.json'
-        write_evidence(target, evidence(summary, 20, roots))
-        text = target.read_text()
-        document = json.loads(text)
-        assert set(document) == {'kind', 'status', 'cycles_requested', 'cycles_completed', 'restarts',
-                                 'failures', 'commit', 'binary_sha256', 'started', 'ended'}, document
-        assert document['status'] == expected, document
-        assert document['cycles_requested'] == 20 and document['cycles_completed'] == 2, document
-        for forbidden in ('/Users/', '/home/', str(home), str(output)):
-            assert forbidden not in text, (forbidden, text)
-    assert json.loads(target.read_text())['failures'] == ['RuntimeError: timed out at <home>/holt.sock',
-                                                          'dirty: <output>/repo']
-    shutil.rmtree(workspace)
+    try:
+        source = workspace / 'source'
+        source.mkdir()
+        git = ['git', '-c', 'user.name=Self', '-c', 'user.email=self@local']
+        subprocess.run([*git, 'init', '-q', '-b', 'main'], cwd=source, check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'source'], cwd=source, check=True)
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+        global ROOT
+        saved_root, ROOT = ROOT, source
+        try:
+            assert source_commit() == head, 'evidence commit must come from the Holt checkout'
+            home = workspace / 'home'
+            home.mkdir()
+            binary = workspace / 'holt'
+            binary.write_text('placeholder\n')
+            args = argparse.Namespace(cycles=20, evidence=workspace / 'evidence.json',
+                                      output=workspace / 'output', binary=binary)
+            soak = Soak(args, home)
+            # A fixture repo with its own commit: the evidence must never record this HEAD instead of Holt's.
+            subprocess.run([*git, 'init', '-q', '-b', 'main'], cwd=soak.repo, check=True)
+            subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'fixture'], cwd=soak.repo, check=True)
+            base = {'cycles': 2, 'restarts': 1, 'failures': [], 'home': str(home),
+                    'started': '2026-12-03T00:00:00+00:00', 'ended': '2026-12-03T00:10:00+00:00',
+                    'binary_sha256': 'ab' * 32, 'commit': 'cd' * 20}
+            failed = dict(base, status='failed',
+                          failures=[f'RuntimeError: timed out at {home}/holt.sock', f'dirty: {soak.output}/repo'])
+            for summary, expected in [(dict(base, status='passed'), 'passed'), (failed, 'failed')]:
+                soak.summary = summary
+                soak.save_evidence()
+                text = args.evidence.read_text()
+                document = json.loads(text)
+                assert set(document) == {'kind', 'status', 'cycles_requested', 'cycles_completed', 'restarts',
+                                         'failures', 'commit', 'binary_sha256', 'started', 'ended'}, document
+                assert document['status'] == expected, document
+                assert document['cycles_requested'] == 20 and document['cycles_completed'] == 2, document
+                assert document['commit'] == head, document['commit']
+                for forbidden in ('/Users/', '/home/', str(workspace)):
+                    assert forbidden not in text, (forbidden, text)
+            assert json.loads(text)['failures'] == ['RuntimeError: timed out at <home>/holt.sock',
+                                                    'dirty: <output>/repo']
+            assert not (workspace / 'evidence.tmp').exists()
+            soak.log.close()
+        finally:
+            ROOT = saved_root
+    finally:
+        shutil.rmtree(workspace)
     print('soak self-test passed')
 
 
