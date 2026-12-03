@@ -7,14 +7,18 @@ license.workspace = true
 description = "A lean, agent-agnostic software factory"
 
 # Dependencies are irreversible changes (SPEC §6): each one is added by the milestone that needs it,
-# as listed in docs/implementation.md, never ahead of it.
+# as listed in .factory/items/, never ahead of it.
 [dependencies]
+rusqlite = { version = "0.38", features = ["bundled"] }
+libc = "0.2"
+jiff = "0.2"
 anyhow = "1.0.105"
 clap = { version = "4.5.61", features = ["derive"] }
 globset = "0.4.19"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml_ng = "0.10.0"
+url = "2.5.7"
 
 [dev-dependencies]
 tempfile = "3.27.0"

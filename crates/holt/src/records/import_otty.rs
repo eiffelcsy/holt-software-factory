@@ -122,6 +122,7 @@ pub fn run(path: &Path) -> Result<u8> {
     for w in &plan.warnings {
         eprintln!("warning: {w}");
     }
+    crate::views::run(&repo, false)?;
     println!("Next: review with `git diff`; then `holt sync-agents` (CLAUDE.md, nested AGENTS.md, the stop hook) and `holt check`.");
     Ok(0)
 }

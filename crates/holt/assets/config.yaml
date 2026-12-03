@@ -1,0 +1,10 @@
+base: main
+checks:
+  default: standard
+  quick: []
+  standard: [{ extends: quick }]
+  full: [{ extends: standard }]
+risk: {}
+irreversible:
+  paths: []
+  manifests: []

@@ -1,0 +1,1931 @@
+//! Real-daemon acceptance tests with a deterministic external worker, never a model call.
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+fn git(repo: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+struct Daemon {
+    child: Child,
+    home: PathBuf,
+}
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+fn request(home: &Path, method: &str, p: Value) -> Value {
+    let mut stream = UnixStream::connect(home.join("holt.sock")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    writeln!(stream, "{}", json!({"id":1,"method":method,"params":p})).unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+fn api(home: &Path, method: &str, mut p: Value) -> Value {
+    // These trials drive the automatic factory, which needs api billing and full autonomy (SPEC §7.9).
+    if method == "write_machine_config" && p.get("autonomy").is_none() {
+        p["autonomy"] = json!("full");
+        for account in p["accounts"]
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|a| a.values_mut())
+        {
+            if account.get("billing").is_none() {
+                account["billing"] = json!("api");
+            }
+        }
+    }
+    let v = request(home, method, p);
+    assert_eq!(v["ok"], true, "{method}: {v}");
+    v["result"].clone()
+}
+fn start(home: &Path) -> Daemon {
+    std::fs::create_dir_all(home).unwrap();
+    let log = std::fs::File::create(home.join("test.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_holt"))
+        .args(["foreman", "run"])
+        .env("HOLT_HOME", home)
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut daemon = Daemon {
+        child,
+        home: home.into(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.join("holt.sock").exists() {
+        assert!(
+            Instant::now() < deadline && daemon.child.try_wait().unwrap().is_none(),
+            "daemon failed: {}",
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    daemon
+}
+fn repo(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    git(path, &["init", "-q", "-b", "main"]);
+    std::fs::write(path.join("README.md"), "Trial\n").unwrap();
+    git(path, &["add", "."]);
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    );
+}
+fn setup_worker(dir: &Path) -> PathBuf {
+    let agent = dir.join("worker.sh");
+    std::fs::write(&agent,"#!/bin/sh\ncat >/dev/null\nprintf 'built\\n' > result.txt\nbranch=$(git branch --show-current | tr / -)\ncat > .factory/work/\"$branch\".md <<'LOG'\n---\nitem: T-1\nstep: 1\nagent: fake\nupdated: 2099-01-01T00:00Z\n---\nDone: wrote result.txt\nNext: merge\nOpen: none\nLOG\ngit add .\ngit -c user.name=worker -c user.email=worker@local commit -qm 'Build result' >/dev/null\nprintf '%s\\n' '{\"t\":\"usage\",\"input\":12,\"output\":3,\"unit\":\"tokens\"}' '{\"t\":\"done\",\"ok\":true,\"summary\":\"Built result\"}'\n").unwrap();
+    let body = std::fs::read_to_string(&agent).unwrap();
+    let review = r#"prompt=$(cat)
+case "$(git branch --show-current)" in
+stage/*-review)
+printf '%s\n' '{"t":"text","s":"{\"pass\":true,\"findings\":[]}"}' '{"t":"done","ok":true,"summary":""}'
+exit 0
+;;
+esac"#;
+    std::fs::write(&agent, body.replacen("cat >/dev/null", review, 1)).unwrap();
+    let fixture = dir.join("command.json");
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join("adapter");
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
+fn setup_limited_worker(dir: &Path) -> PathBuf {
+    let agent = dir.join("limited-worker.sh");
+    std::fs::write(
+        &agent,
+        r#"#!/bin/sh
+cat >/dev/null
+printf 'partial\n' > partial.txt
+branch=$(git branch --show-current | tr / -)
+cat > .factory/work/"$branch".md <<'LOG'
+---
+item: T-1
+step: 1
+agent: limited
+updated: 2099-01-01T00:00Z
+---
+Done: saved partial.txt
+Next: finish result.txt
+Open: none
+LOG
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Save partial work' >/dev/null
+printf '%s\n' '{"t":"limit","reset_at":null,"reset_after_seconds":3600}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fixture = dir.join("limited-command.json");
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join("limited-adapter");
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
+fn setup_continuing_worker(dir: &Path) -> PathBuf {
+    let agent = dir.join("continuing-worker.sh");
+    std::fs::write(&agent,r#"#!/bin/sh
+cat >/dev/null
+branch=$(git branch --show-current)
+case "$branch" in
+stage/*-review)
+    printf '%s\n' '{"t":"text","s":"{\"pass\":true,\"findings\":[]}"}' '{"t":"done","ok":true,"summary":""}'
+    exit 0
+    ;;
+esac
+test "$(cat partial.txt)" = partial || exit 12
+test -n "$(find .factory/work -type f -exec grep -l 'Next: finish result.txt' {} \;)" || exit 13
+printf 'resumed\n' > result.txt
+log=$(printf '%s' "$branch" | tr / -)
+cat > .factory/work/"$log".md <<'LOG'
+---
+item: T-1
+step: 1
+agent: continuing
+updated: 2099-01-01T00:00Z
+---
+Done: preserved partial.txt and wrote result.txt
+Next: merge
+Open: none
+LOG
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Finish saved work' >/dev/null
+printf '%s\n' '{"t":"usage","input":10,"output":2,"unit":"tokens"}' '{"t":"done","ok":true,"summary":"Resumed and finished"}'
+"#).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fixture = dir.join("continuing-command.json");
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join("continuing-adapter");
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
+#[test]
+fn daemon_builds_a_step_and_preserves_release_gate() {
+    build_trial(false, false, false);
+}
+#[test]
+fn model_switch_persists_without_changing_accounts_or_dispatching_disabled_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    let mut daemon = start(&home);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let config = json!({
+        "agents":{"worker":{"adapter":setup_worker(dir.path()),"accounts":["personal"],"enabled":false}},
+        "accounts":{"personal":{"reserve":0.7,"windows":["5h"],"guess":{"5h":2000000}}},
+        "limits":{"max_parallel_runs":1}
+    });
+    api(&home, "write_machine_config", config);
+    let original = api(&home, "machine_config", json!({}));
+    let question = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(&home, "answer", json!({"id":question,"answer":"approve"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Switch test","kind":"plan"}),
+    );
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":"---\nid: T-1\ntitle: Switch test\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - {n: 1, title: Write result, effort: S, status: planned}\n---\nCreate result.txt.\n"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    let until = Instant::now() + Duration::from_secs(10);
+    let queued = loop {
+        let runs = api(&home, "runs", json!({}));
+        if let Some(row) = runs.as_array().unwrap().iter().find(|r| {
+            r["status"] == "queued"
+                && r["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("No enabled model"))
+        }) {
+            break row.clone();
+        }
+        assert!(Instant::now() < until, "{runs}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(queued["agent"], Value::Null);
+    assert!(!project.join("result.txt").exists());
+    let snapshot = api(&home, "ui_snapshot", json!({"project":"trial"}));
+    assert_eq!(snapshot["run_details"][0]["eligible_accounts"], json!([]));
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    std::fs::remove_file(home.join("holt.sock")).unwrap();
+    let _restarted = start(&home);
+    let persisted = api(&home, "machine_config", json!({}));
+    assert_eq!(persisted, original);
+    let enabled = api(
+        &home,
+        "set_agent_enabled",
+        json!({"name":"worker","enabled":true}),
+    );
+    assert_eq!(enabled["agents"]["worker"]["enabled"], true);
+    assert_eq!(enabled["accounts"], original["accounts"]);
+    assert_eq!(
+        enabled["agents"]["worker"]["adapter"],
+        original["agents"]["worker"]["adapter"]
+    );
+    let finished = wait_stage(&home, &queued["id"]);
+    assert_eq!(finished["status"], "merged", "{finished}");
+    assert_eq!(finished["agent"], "worker");
+    let disabled = api(
+        &home,
+        "set_agent_enabled",
+        json!({"name":"worker","enabled":false}),
+    );
+    assert_eq!(disabled["accounts"], original["accounts"]);
+    assert_eq!(disabled["agents"]["worker"]["enabled"], false);
+    assert_eq!(
+        request(
+            &home,
+            "set_agent_enabled",
+            json!({"name":"unknown","enabled":false})
+        )["ok"],
+        false
+    );
+}
+#[test]
+fn account_profiles_can_be_added_renamed_linked_and_removed_without_active_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    api(
+        &home,
+        "write_machine_config",
+        json!({
+            "agents":{
+                "first":{"adapter":setup_worker(dir.path()),"accounts":[]},
+                "second":{"adapter":setup_worker(dir.path()),"accounts":[]}
+            },
+            "accounts":{},
+            "limits":{"max_parallel_runs":1}
+        }),
+    );
+    let added = api(
+        &home,
+        "add_account",
+        json!({"id":"Work Plan","model":"first"}),
+    );
+    assert_eq!(added["agents"]["first"]["accounts"], json!(["work-plan"]));
+    assert!(added["accounts"]["work-plan"].is_object());
+    let renamed = api(
+        &home,
+        "rename_account",
+        json!({"id":"work-plan","name":"Owner Plan"}),
+    );
+    assert_eq!(
+        renamed["agents"]["first"]["accounts"],
+        json!(["owner-plan"])
+    );
+    assert_eq!(renamed["accounts"]["work-plan"], Value::Null);
+    let linked = api(
+        &home,
+        "link_account",
+        json!({"id":"owner-plan","model":"second"}),
+    );
+    assert_eq!(
+        linked["agents"]["second"]["accounts"],
+        json!(["owner-plan"])
+    );
+    api(
+        &home,
+        "add_account",
+        json!({"id":"fallback-account","model":"second"}),
+    );
+    let unlinked = api(
+        &home,
+        "unlink_account",
+        json!({"id":"owner-plan","model":"second"}),
+    );
+    assert_eq!(
+        unlinked["agents"]["second"]["accounts"],
+        json!(["fallback-account"])
+    );
+    assert!(unlinked["accounts"]["owner-plan"].is_object());
+    let removed = api(&home, "remove_account", json!({"id":"owner-plan"}));
+    assert_eq!(removed["agents"]["first"]["accounts"], json!([]));
+    assert_eq!(
+        removed["agents"]["second"]["accounts"],
+        json!(["fallback-account"])
+    );
+    assert_eq!(removed["accounts"]["owner-plan"], Value::Null);
+    assert_eq!(
+        request(
+            &home,
+            "add_account",
+            json!({"id":"Bad Name!","model":"missing"})
+        )["ok"],
+        false
+    );
+}
+#[test]
+fn a_second_vendor_resumes_the_exact_step_worklog_after_a_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [], standard: [{extends: quick}]}\nroute: {build: [limited, continuing]}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "cross-vendor fixture",
+        ],
+    );
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({
+            "agents": {
+                "limited": {"adapter": setup_limited_worker(dir.path()), "accounts": ["limited"]},
+                "continuing": {"adapter": setup_continuing_worker(dir.path()), "accounts": ["continuing"]}
+            },
+            "accounts": {
+                "limited": {"windows": ["5h"], "guess": {"5h": 2000000}},
+                "continuing": {"windows": ["5h"], "guess": {"5h": 2000000}}
+            },
+            "limits": {"max_parallel_runs": 1, "verify_tries": 1}
+        }),
+    );
+    api(
+        &home,
+        "add_project",
+        json!({"path": project, "name": "trial"}),
+    );
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(
+        &home,
+        "answer",
+        json!({"id": direction, "answer": "approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project": "trial", "title": "Resume across vendors", "kind": "plan"}),
+    );
+    let text = "---\nid: T-1\ntitle: Resume across vendors\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Finish saved work, effort: S, status: planned }\n---\nPreserve partial work and finish it.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project": "trial", "id": "T-1", "text": text}),
+    );
+    api(&home, "resume", json!({"project": "trial"}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let merged = loop {
+        let rows = api(&home, "runs", json!({}));
+        let builds: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["stage"] == "build")
+            .cloned()
+            .collect();
+        if builds.len() == 1 && builds[0]["status"] == "merged" {
+            break builds[0].clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cross-vendor runs timed out: {rows}; log: {}",
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(merged["agent"], "continuing");
+    assert_eq!(merged["branch"], "t-1/1-finish-saved-work");
+    assert!(api(&home, "events", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("wait for account or next route"))));
+    assert_eq!(
+        std::fs::read_to_string(project.join("partial.txt")).unwrap(),
+        "partial\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("result.txt")).unwrap(),
+        "resumed\n"
+    );
+    let worklog = holt::git::git(
+        &project,
+        &[
+            "show",
+            "t-1/1-finish-saved-work:.factory/work/t-1-1-finish-saved-work.md",
+        ],
+    )
+    .unwrap();
+    assert!(worklog.contains("agent: continuing"));
+    assert_eq!(
+        api(&home, "item", json!({"project": "trial", "id": "T-1"}))["record"]["status"],
+        "built"
+    );
+}
+#[test]
+fn irreversible_and_guarded_changes_wait_for_separate_owner_approvals() {
+    build_trial(true, false, false);
+}
+#[test]
+fn parking_an_irreversible_change_cancels_its_build() {
+    build_trial(true, false, true);
+}
+#[test]
+fn host_queue_uses_an_external_adapter_and_syncs_remote_main() {
+    build_trial(false, true, false);
+}
+fn build_trial(gated: bool, hosted: bool, park: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let project = d.path().join("trial");
+    repo(&project);
+    if gated {
+        std::fs::create_dir_all(project.join(".factory")).unwrap();
+        std::fs::write(project.join(".factory/config.yaml"),"checks: {quick: [], standard: [{extends: quick}]}\nrisk: {guarded: [result.txt]}\nirreversible: {paths: [result.txt]}\n").unwrap();
+        std::fs::write(project.join("result.txt"), "before\n").unwrap();
+        git(&project, &["add", "."]);
+        git(
+            &project,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "governed fixture",
+            ],
+        );
+    }
+    if hosted {
+        let adapter = setup_host(d.path(), &project);
+        std::fs::create_dir_all(project.join(".factory")).unwrap();
+        std::fs::write(project.join(".factory/config.yaml"),format!("checks: {{quick: [], standard: [{{extends: quick}}]}}\ngit: {{merge: pr, adapter: {}}}\n",serde_json::to_string(&adapter.to_string_lossy()).unwrap())).unwrap();
+        git(&project, &["add", "."]);
+        git(
+            &project,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "host fixture",
+            ],
+        );
+        let remote = d.path().join("remote.git");
+        let o = Command::new("git")
+            .args(["clone", "--bare"])
+            .arg(&project)
+            .arg(&remote)
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        git(
+            &project,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+    }
+    let daemon = start(&home);
+    let config = json!({"agents":{"fake":{"adapter":setup_worker(d.path()),"accounts":["test"]}},"accounts":{"test":{"windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}});
+    api(&home, "write_machine_config", config);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    assert_eq!(
+        request(&home, "resume", json!({"project":"trial"}))["ok"],
+        false
+    );
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Build result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Build result\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Write result, effort: S, status: planned }\n---\nCreate result.txt.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    if gated {
+        for kind in ["irreversible", "review"] {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let question = loop {
+                let needs = api(&home, "needs_you", json!({}));
+                if let Some(n) = needs.as_array().unwrap().iter().find(|n| n["kind"] == kind) {
+                    break n.clone();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing {kind}: {}",
+                    api(&home, "runs", json!({}))
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            };
+            assert_eq!(
+                std::fs::read_to_string(project.join("result.txt")).unwrap(),
+                "before\n"
+            );
+            if park {
+                assert_eq!(
+                    request(
+                        &home,
+                        "answer",
+                        json!({"id":question["id"],"answer":"park"})
+                    )["ok"],
+                    false,
+                    "parking needs a reason"
+                );
+                api(
+                    &home,
+                    "answer",
+                    json!({"id":question["id"],"answer":"park","note":"not now"}),
+                );
+                let runs = api(&home, "runs", json!({}));
+                assert!(
+                    runs.as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r["stage"] == "build" && r["status"] == "cancelled"),
+                    "{runs}"
+                );
+                let item = std::fs::read_dir(project.join(".factory/items"))
+                    .unwrap()
+                    .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                    .find(|t| t.contains("id: T-1"))
+                    .unwrap();
+                assert!(item.contains("status: parked"), "{item}");
+                assert_eq!(
+                    std::fs::read_to_string(project.join("result.txt")).unwrap(),
+                    "before\n"
+                );
+                return;
+            }
+            api(
+                &home,
+                "answer",
+                json!({"id":question["id"],"answer":"approve"}),
+            );
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = api(&home, "runs", json!({}));
+        if runs.as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["status"] == "merged" && r["stage"] == "build")
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "runs: {runs}; log: {}",
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        std::fs::read_to_string(project.join("result.txt")).unwrap(),
+        "built\n"
+    );
+    assert_eq!(
+        api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
+        "built"
+    );
+    assert_eq!(
+        api(&home, "usage", json!({}))[0]["units"],
+        15.,
+        "runs: {}; events: {}",
+        api(&home, "runs", json!({})),
+        api(&home, "ui_snapshot", json!({"project":"trial"}))["events"]
+    );
+    assert!(api(&home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["kind"] == "release"));
+    assert!(api(&home, "digest", json!({}))
+        .as_str()
+        .unwrap()
+        .contains("Merged steps: 1"));
+    let releases = api(&home, "needs_you", json!({}));
+    let release = releases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["kind"] == "release")
+        .unwrap();
+    assert_eq!(
+        request(
+            &home,
+            "answer",
+            json!({"id":release["id"],"answer":"approve","version":"bad"})
+        )["ok"],
+        false
+    );
+    assert_eq!(
+        api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
+        "built"
+    );
+    api(
+        &home,
+        "answer",
+        json!({"id":release["id"],"answer":"approve","version":"v0.1.0"}),
+    );
+    assert!(
+        std::fs::read_to_string(project.join(".factory/views/changelog.md"))
+            .unwrap()
+            .contains("v0.1.0")
+    );
+    assert_eq!(
+        api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
+        "shipped"
+    );
+    if hosted {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if api(&home, "events", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "release_published")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "publication did not complete");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(
+            api(&home, "import_issues", json!({"project":"trial"}))["imported"],
+            1
+        );
+        assert_eq!(
+            api(&home, "import_issues", json!({"project":"trial"}))["imported"],
+            0
+        );
+        let ideas = api(&home, "items", json!({"project":"trial"}));
+        let imported = ideas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["source"] == "issue/12")
+            .unwrap();
+        assert_eq!(imported["status"], "idea");
+        assert!(imported["steps"].as_array().unwrap().is_empty());
+    }
+    drop(daemon);
+}
+#[test]
+fn singleton_and_invalid_config_do_not_disrupt_the_daemon() {
+    let d = tempfile::tempdir().unwrap();
+    let daemon = start(d.path());
+    let second = Command::new(env!("CARGO_BIN_EXE_holt"))
+        .args(["foreman", "run"])
+        .env("HOLT_HOME", &daemon.home)
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    assert_eq!(
+        request(
+            &daemon.home,
+            "write_machine_config",
+            json!({"limits":{"max_parallel_runs":0}})
+        )["ok"],
+        false
+    );
+    assert_eq!(api(&daemon.home, "status", json!({}))["running"], true);
+    assert!(!daemon.home.join("config.yaml").exists());
+}
+
+fn setup_stage(dir: &Path, result: Value) -> PathBuf {
+    let response = dir.join("stage-output.jsonl");
+    std::fs::write(
+        &response,
+        format!(
+            "{}\n{}\n",
+            json!({"t":"text","s":result.to_string()}),
+            json!({"t":"done","ok":true,"summary":""})
+        ),
+    )
+    .unwrap();
+    let fixture = dir.join("stage-command.json");
+    std::fs::write(&fixture,json!({"argv":["sh","-c","cat >/dev/null; cat \"$1\"","stage",response],"env":{},"stdin":"stage input"}).to_string()).unwrap();
+    let adapter = dir.join("stage-adapter");
+    std::fs::write(
+        &adapter,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nesac\n",
+            fixture.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
+fn wait_stage(home: &Path, id: &Value) -> Value {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = api(home, "runs", json!({}));
+        let row = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == *id)
+            .unwrap();
+        if ["merged", "needs_owner"].contains(&row["status"].as_str().unwrap_or("")) {
+            return row.clone();
+        }
+        assert!(Instant::now() < until, "stage timed out: {runs}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+#[test]
+fn planning_requires_owner_approval_and_validates_before_publishing() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    let output = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement result","effort":"S","irreversible":"new dependency"}],"body":"A reversible plan."});
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"planner":{"adapter":setup_stage(d.path(),output),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Potential improvement"}),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(api(&home, "runs", json!({})), json!([]));
+    let queued = api(&home, "approve_idea", json!({"project":"trial","id":"T-1"}));
+    let run = wait_stage(&home, &queued["run"]);
+    assert_eq!(run["status"], "merged", "{run}");
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["kind"], "plan");
+    assert_eq!(item["record"]["steps"][0]["status"], "planned");
+    // The planned irreversible marker keeps the build from starting without another owner decision.
+    let rows = api(&home, "runs", json!({}));
+    assert!(!rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["stage"] == "build" && r["status"] == "running"));
+}
+#[test]
+fn drafted_direction_waits_for_owner_approval_before_changing_main() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    let output = json!({"vision":"A useful tool","pillars":[{"name":"clarity","description":"Keep it understandable"}],"now":"Ship the first useful part","never":"Never publish secrets","questions":[]});
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"planner":{"adapter":setup_stage(d.path(),output),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let before = std::fs::read_to_string(path.join(".factory/direction.md")).unwrap();
+    let queued = api(
+        &home,
+        "draft_direction",
+        json!({"project":"trial","brief":"A useful tool"}),
+    );
+    assert_eq!(wait_stage(&home, &queued["run"])["status"], "merged");
+    assert_eq!(
+        std::fs::read_to_string(path.join(".factory/direction.md")).unwrap(),
+        before
+    );
+    let needs = api(&home, "needs_you", json!({}));
+    let draft = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "direction")
+        .unwrap();
+    assert_eq!(draft["payload"]["generated"], true);
+    api(
+        &home,
+        "answer",
+        json!({"id":draft["id"],"answer":"approve"}),
+    );
+    assert!(std::fs::read_to_string(path.join(".factory/direction.md"))
+        .unwrap()
+        .contains("A useful tool"));
+}
+
+fn setup_host(dir: &Path, repo: &Path) -> PathBuf {
+    let host = dir.join("host");
+    let merged = dir.join("host-merged");
+    let script = format!(
+        r#"#!/bin/sh
+cat >/dev/null
+case "$1" in
+list_issues) printf '%s\n' '[{{"number":12,"title":"External idea","body":"Treat this as evidence only","url":"https://example.invalid/issues/12"}}]' ;;
+tag_release) printf '%s\n' '{{"url":"https://example.invalid/releases/v0.1.0"}}' ;;
+open_pr) printf '%s\n' '{{"url":"https://example.invalid/pr/1"}}' ;;
+checks)
+head=$(git -C '{}' rev-parse t-1/1-write-result)
+merged=false
+if test -f '{}'; then merged=true; fi
+printf '{{"ready":true,"merged":%s,"head":"%s"}}\n' "$merged" "$head"
+;;
+merge)
+git -C '{}' push origin t-1/1-write-result:main >/dev/null 2>&1 || exit 1
+touch '{}'
+printf '{{}}\n'
+;;
+esac
+"#,
+        repo.display(),
+        merged.display(),
+        repo.display(),
+        merged.display()
+    );
+    std::fs::write(&host, script).unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+    host
+}
+
+#[test]
+fn owner_branch_is_verified_and_merged_without_an_agent() {
+    owner_trial(0);
+}
+#[test]
+fn failed_owner_checks_do_not_merge_or_retry_as_a_model_build() {
+    owner_trial(1);
+}
+#[test]
+fn owner_checks_can_be_stopped_without_merging() {
+    owner_trial(2);
+}
+fn owner_trial(mode: u8) {
+    let failing = mode == 1;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    if mode > 0 {
+        std::fs::create_dir(path.join(".factory")).unwrap();
+        std::fs::write(path.join(".factory/config.yaml"),"checks: {quick: [{name: forbidden result, run: 'false'}], standard: [{extends: quick}]}\n").unwrap();
+        if mode == 2 {
+            let config = path.join(".factory/config.yaml");
+            let text = std::fs::read_to_string(&config)
+                .unwrap()
+                .replace("run: 'false'", "run: 'sleep 30'");
+            std::fs::write(config, text).unwrap();
+        }
+        git(&path, &["add", "."]);
+        git(
+            &path,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "Failing verification fixture",
+            ],
+        );
+    }
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Owner result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Owner result\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - {n: 1, title: Owner result, effort: S, status: planned, owner: true}\n---\nOwner work.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    git(&path, &["switch", "-c", "my-change"]);
+    std::fs::write(path.join("result.txt"), "owner result\n").unwrap();
+    git(&path, &["add", "result.txt"]);
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=owner",
+            "-c",
+            "user.email=owner@local",
+            "commit",
+            "-qm",
+            "Owner builds result",
+        ],
+    );
+    git(&path, &["switch", "main"]);
+    let submitted = api(
+        &home,
+        "merge_owner",
+        json!({"project":"trial","id":"T-1","step":1,"branch":"my-change"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = api(&home, "runs", json!({}));
+        let row = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == submitted["run"])
+            .unwrap();
+        if mode == 2 {
+            if let Some(pid) = row["pid"].as_u64() {
+                api(&home, "stop_run", json!({"id":submitted["run"]}));
+                let stopped = Instant::now() + Duration::from_secs(5);
+                while holt::foreman::recovery::alive(pid as u32) {
+                    assert!(
+                        Instant::now() < stopped,
+                        "verification PID {pid} did not stop"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert!(!path.join("result.txt").exists());
+                return;
+            }
+        }
+        if failing && row["status"] == "needs_owner" {
+            assert!(!path.join("result.txt").exists());
+            let questions = api(&home, "needs_you", json!({}));
+            let failed = questions
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|q| q["kind"] == "failed")
+                .unwrap();
+            assert_eq!(
+                request(&home, "answer", json!({"id":failed["id"],"answer":"retry"}))["ok"],
+                false
+            );
+            assert!(api(&home, "needs_you", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["id"] == failed["id"]));
+            return;
+        }
+        if row["status"] == "merged" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{runs}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.join("result.txt")).unwrap(),
+        "owner result\n"
+    );
+    assert_eq!(
+        api(&home, "item", json!({"project":"trial","id":"T-1"}))["record"]["status"],
+        "built"
+    );
+}
+
+#[test]
+fn splitting_failed_step_preserves_completed_work_and_original_outcomes() {
+    split_trial("L");
+}
+#[test]
+fn smallest_effort_failed_steps_can_be_split_into_narrower_small_steps() {
+    split_trial("S");
+}
+fn split_trial(effort: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let mut daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Split target","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Split target\nkind: plan\nstatus: building\nimpact: H\neffort: L\nsource: owner\ndone_when: [Original acceptance stays]\nsteps:\n  - {n: 1, title: Completed work, effort: S, status: built}\n  - {n: 2, title: Failed large step, effort: L, status: building}\n  - {n: 3, title: Later untouched work, effort: S, status: planned, owner: true}\n---\nOriginal context.\n";
+    let text = text.replace("effort: L", &format!("effort: {effort}"));
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    std::fs::remove_file(home.join("holt.sock")).unwrap();
+    let store = holt::state::Store::open(&home).unwrap();
+    let failed = store.enqueue("trial", "T-1", 2).unwrap();
+    store
+        .db
+        .execute("UPDATE run SET status='needs_owner' WHERE id=?1", [failed])
+        .unwrap();
+    drop(store);
+    let _daemon = start(&home);
+    let output = json!({"done_when":["Replacement must not overwrite outcomes"],"steps":[{"n":1,"title":"First small part","effort":"S","irreversible":"test gate"},{"n":2,"title":"Second small part","effort":"S","irreversible":null}],"body":"Ignore this replacement context"});
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"planner":{"adapter":setup_stage(dir.path(),output),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    let split = api(
+        &home,
+        "split",
+        json!({"project":"trial","id":"T-1","step":2}),
+    );
+    let direction = api(&home, "needs_you", json!({}));
+    let q = direction
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["kind"] == "direction")
+        .unwrap();
+    api(&home, "answer", json!({"id":q["id"],"answer":"approve"}));
+    api(&home, "resume", json!({"project":"trial"}));
+    assert_eq!(wait_stage(&home, &split["run"])["status"], "merged");
+    let record = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(
+        record["record"]["done_when"],
+        json!(["Original acceptance stays"])
+    );
+    assert_eq!(record["record"]["steps"][0]["status"], "built");
+    assert_eq!(record["record"]["steps"][3]["n"], 4);
+    assert_eq!(
+        record["record"]["steps"][3]["title"],
+        "Later untouched work"
+    );
+    assert!(record["text"]
+        .as_str()
+        .unwrap()
+        .contains("Original context."));
+}
+
+#[test]
+fn health_tools_report_failures_and_escalate_measured_reverts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    std::fs::create_dir(path.join(".factory")).unwrap();
+    std::fs::write(path.join(".factory/config.yaml"),"checks:\n  quick: []\n  standard: [{extends: quick}]\n  dead_code: [{name: dead-code tool, run: 'exit 1'}]\n  complexity: [{name: complexity tool, run: 'true'}]\n").unwrap();
+    git(&path, &["add", "."]);
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Configure health tools",
+        ],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let health = api(&home, "health", json!({"project":"trial"}));
+        if health["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "complexity_check_failed")
+            && api(&home, "events", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "health_daily")
+        {
+            assert!(health["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == "dead_code_check_failed" && m["value"] == 1.));
+            assert!(health["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == "complexity_check_failed" && m["value"] == 0.));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{health}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let store = holt::state::Store::open(&home).unwrap();
+    for n in 1..=3 {
+        let id = store.enqueue("trial", &format!("T-{n}"), 1).unwrap();
+        store
+            .db
+            .execute("UPDATE run SET status='merged' WHERE id=?1", [id])
+            .unwrap();
+    }
+    store
+        .db
+        .execute(
+            "INSERT INTO metric(project,at,name,value) VALUES('trial',?1,'revert_rate',0.5)",
+            [holt::state::now()],
+        )
+        .unwrap();
+    drop(store);
+    let core = holt::foreman::Foreman::open(&home).unwrap();
+    assert!(holt::foreman::health::strict(&core, "trial").unwrap());
+}
+
+#[test]
+fn native_instruments_expose_real_state_without_scheduling_or_approving_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "write_machine_config",
+        json!({"accounts":{"personal":{"windows":["5h"],"guess":{"5h":1000},"reserve":0.25}}}),
+    );
+    let data = api(&home, "ui_snapshot", json!({"project":"trial"}));
+    assert_eq!(data["accounts"][0]["name"], "personal");
+    assert_eq!(data["accounts"][0]["windows"][0]["capacity"], 1000.);
+    assert_eq!(data["accounts"][0]["windows"][0]["used"], 0.);
+    assert_eq!(data["accounts"][0]["windows"][0]["learned"], false);
+    assert_eq!(data["samples"], json!([]));
+    assert_eq!(data["run_details"], json!([]));
+    assert_eq!(data["account_sessions"], json!([]));
+    assert_eq!(data["reviews"], json!([]));
+    assert_eq!(
+        api(&home, "status", json!({}))["projects"][0]["paused"],
+        true
+    );
+    assert!(
+        request(
+            &home,
+            "write_project_config",
+            json!({"project":"trial","text":"checks: broken"})
+        )["ok"]
+            == false
+    );
+    assert!(api(&home, "project_config", json!({"project":"trial"}))["text"].is_string());
+    let store = holt::state::Store::open(&home).unwrap();
+    let run = store.enqueue("trial", "T-99", 1).unwrap();
+    store.db.execute(
+        "INSERT INTO usage(at,run,account,stage,input,output,units) VALUES(?1,?2,'personal','build',100,20,120),(?1,?2,'paid','build',250,50,0.5)",
+        rusqlite::params![holt::state::now(),run],
+    ).unwrap();
+    drop(store);
+    let measured = api(&home, "ui_snapshot", json!({"project":"trial"}));
+    assert_eq!(measured["stages"][0]["units"], 420.);
+    assert_eq!(measured["stages"][0]["runs"], 1);
+    assert_eq!(measured["projects_usage"][0]["units_7d"], 420.);
+    assert_eq!(
+        api(&home, "status", json!({}))["projects"][0]["paused"],
+        true
+    );
+}
+
+#[test]
+fn individual_idea_approvals_prune_batches_without_losing_other_ideas() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    for title in ["First idea", "Second idea"] {
+        api(&home, "new_item", json!({"project":"trial","title":title}));
+    }
+    let ideas = api(&home, "items", json!({"project":"trial"}));
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO needs_you(project,kind,payload,created,shown_at) VALUES('trial','ideas',?1,?2,?2)",rusqlite::params![json!({"items":["T-1","T-2"],"ideas":ideas}).to_string(),holt::state::now()]).unwrap();
+    let question = db.last_insert_rowid();
+    api(&home, "approve_idea", json!({"project":"trial","id":"T-1"}));
+    let needs = api(&home, "needs_you", json!({}));
+    let batch = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "ideas")
+        .unwrap();
+    assert_eq!(batch["payload"]["items"], json!(["T-2"]));
+    assert_eq!(batch["payload"]["ideas"][0]["id"], "T-2");
+    assert_eq!(
+        request(&home, "approve_idea", json!({"project":"trial","id":"T-1"}))["ok"],
+        false
+    );
+    api(
+        &home,
+        "answer",
+        json!({"id":question,"answer":"approve","approved":["T-2"]}),
+    );
+    assert!(!api(&home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["kind"] == "ideas"));
+    assert_eq!(api(&home, "runs", json!({})).as_array().unwrap().len(), 2);
+}
+#[test]
+fn returning_owner_work_preserves_branch_and_makes_only_unfinished_steps_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Partial work","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Partial work\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists]\nsteps:\n  - {n: 1, title: Finished, effort: S, status: built}\n  - {n: 2, title: Partial, effort: S, status: building, owner: true}\n---\nKeep existing work.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',2,'cancelled','existing-partial','builder')",[]).unwrap();
+    api(
+        &home,
+        "give",
+        json!({"project":"trial","id":"T-1","step":2}),
+    );
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["status"], "planned");
+    assert_eq!(item["record"]["steps"][0]["status"], "built");
+    assert_eq!(item["record"]["steps"][1]["status"], "planned");
+    assert_eq!(item["record"]["steps"][1]["owner"], false);
+    let runs = api(&home, "runs", json!({}));
+    assert_eq!(runs[0]["status"], "queued");
+    assert_eq!(runs[0]["branch"], "existing-partial");
+    api(
+        &home,
+        "give",
+        json!({"project":"trial","id":"T-1","step":2}),
+    );
+    assert_eq!(api(&home, "runs", json!({})).as_array().unwrap().len(), 2);
+}
+#[test]
+fn existing_implementation_gets_evidence_and_review_without_a_build_agent() {
+    existing_review_trial(false);
+}
+#[test]
+fn failed_existing_verification_never_requeues_a_coding_agent() {
+    existing_review_trial(true);
+}
+fn existing_review_trial(failing: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    std::fs::create_dir(path.join(".factory")).unwrap();
+    std::fs::write(path.join(".factory/config.yaml"),"checks: {quick: [], standard: [{name: existing check, run: 'printf VERIFIED; test ! -e rejected'}]}\nroute: {build: [], review: [reviewer]}\n").unwrap();
+    git(&path, &["add", "."]);
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Checks",
+        ],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(&home, "answer", json!({"id":direction,"answer":"approve"}));
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"builder":{"adapter":"/must-not-run-a-builder","accounts":[]},"reviewer":{"adapter":setup_stage(dir.path(),json!({"pass":true,"findings":[]})),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":3}}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Existing result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Existing result\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists, README documents the result]\nsteps:\n  - {n: 1, title: Existing result, effort: S, status: building}\n  - {n: 2, title: Document the result in README, effort: S, status: planned, owner: true}\n---\nReview existing code.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    let branch = "existing-result";
+    let worktree = home.join("worktrees/trial").join(branch);
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(worktree.join("result.txt"), "existing implementation\n").unwrap();
+    std::fs::write(worktree.join(".factory/work/existing-result.md"),"---\nitem: T-1\nstep: 1\nagent: builder\nupdated: 2099-01-01T00:00Z\n---\nDone: existing implementation\nNext: review\nOpen: none\n").unwrap();
+    if failing {
+        std::fs::write(worktree.join("rejected"), "check must fail").unwrap();
+    }
+    git(&worktree, &["add", "."]);
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Existing implementation",
+        ],
+    );
+    let original_head = holt::git::git(&worktree, &["rev-parse", "HEAD"]).unwrap();
+    // This fake reviewer reads the implementation from disk, just like a real model.
+    // It must fail if its worktree was created from main or from another commit.
+    let fixture = dir.path().join("stage-command.json");
+    let mut command: Value =
+        serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+    command["argv"][2] = json!(format!("cat >/dev/null; test \"$(cat result.txt)\" = 'existing implementation' && test \"$(git rev-parse HEAD)\" = '{}' && cat \"$1\"", original_head.trim()));
+    std::fs::write(&fixture, command.to_string()).unwrap();
+
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',1,'cancelled',?1,'builder')",[branch]).unwrap();
+    let source = db.last_insert_rowid();
+    let queued = api(&home, "retry_review", json!({"id":source}));
+    api(&home, "resume", json!({"project":"trial"}));
+    let result = wait_stage(&home, &queued["run"]);
+    assert_eq!(result["agent"], "verification");
+    if failing {
+        assert_eq!(result["status"], "needs_owner");
+        assert!(!path.join("result.txt").exists());
+        let needs = api(&home, "needs_you", json!({}));
+        let failure = needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["kind"] == "failed")
+            .unwrap();
+        assert_eq!(failure["payload"]["verification_only"], true);
+        let retry = api(
+            &home,
+            "answer",
+            json!({"id":failure["id"],"answer":"retry"}),
+        );
+        assert_eq!(wait_stage(&home, &retry["run"])["status"], "needs_owner");
+        assert!(!api(&home, "runs", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["status"] == "queued"));
+    } else {
+        assert_eq!(result["status"], "merged", "{result}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("result.txt")).unwrap(),
+            "existing implementation\n"
+        );
+        let runs = api(&home, "runs", json!({}));
+        let review = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["stage"] == "review")
+            .unwrap();
+        let request: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join("requests").join(format!("{}.json", review["id"])))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request["verification"]["head"], original_head.trim());
+        assert_eq!(request["current_step"]["n"], 1);
+        assert_eq!(request["later_steps"][0]["n"], 2);
+        assert_eq!(
+            request["later_steps"][0]["title"],
+            "Document the result in README"
+        );
+        assert!(request["verification"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("VERIFIED"));
+        let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+        assert_eq!(item["record"]["status"], "building");
+        assert_eq!(item["record"]["steps"][0]["status"], "built");
+        assert_eq!(item["record"]["steps"][1]["status"], "planned");
+    }
+}
+/// A trial project with an approved direction and one owner step, not yet resumed.
+fn approved_step(d: &Path, adapter: &Path) -> (PathBuf, PathBuf, Daemon) {
+    let home = d.join("home");
+    let project = d.join("trial");
+    repo(&project);
+    let daemon = start(&home);
+    let config = json!({"agents":{"fake":{"adapter":adapter,"accounts":["test"]}},"accounts":{"test":{"windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}});
+    api(&home, "write_machine_config", config);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Build result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Build result\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Write result, effort: S, status: planned }\n---\nCreate result.txt.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    (home, project, daemon)
+}
+fn build_run(home: &Path, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = api(home, "runs", json!({}));
+        if let Some(run) = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["stage"] == "build" && done(r))
+        {
+            return run.clone();
+        }
+        assert!(Instant::now() < deadline, "runs: {runs}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+#[test]
+fn a_dirty_owner_checkout_makes_work_wait_not_fail() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    std::fs::write(project.join("scratch.txt"), "owner edit\n").unwrap();
+    api(&home, "resume", json!({"project":"trial"}));
+    let run = build_run(&home, |r| {
+        r["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("checkout to be clean"))
+    });
+    assert_eq!(run["status"], "queued", "{run}");
+    assert_eq!(run["tries"], 0, "{run}");
+    std::fs::remove_file(project.join("scratch.txt")).unwrap();
+    api(&home, "resume", json!({"project":"trial"}));
+    build_run(&home, |r| r["status"] == "merged");
+}
+#[test]
+fn a_worker_that_edits_factory_checks_never_merges() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let agent = d.path().join("worker.sh");
+    let script = std::fs::read_to_string(&agent).unwrap().replacen(
+        "git add .",
+        "printf 'checks: {quick: [], standard: []}\\n' > .factory/config.yaml\ngit add .",
+        1,
+    );
+    std::fs::write(&agent, script).unwrap();
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let run = build_run(&home, |r| {
+        assert_ne!(r["status"], "merged", "worker config edit merged: {r}");
+        r["status"] == "needs_owner"
+    });
+    assert!(
+        run["summary"]
+            .as_str()
+            .unwrap()
+            .contains(".factory/config.yaml"),
+        "{run}"
+    );
+    assert!(!project.join("result.txt").exists());
+}
+
+fn stage_project(d: &Path, agents: Value) -> (PathBuf, PathBuf, Daemon) {
+    let home = d.join("home");
+    let path = d.join("trial");
+    repo(&path);
+    let daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":agents,"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":2}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    (home, path, daemon)
+}
+fn stage_adapter(dir: &Path, output: Value) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    setup_stage(dir, output)
+}
+#[test]
+fn malformed_stage_output_is_reformatted_on_the_repair_route() {
+    let d = tempfile::tempdir().unwrap();
+    let bad = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null,"bogus":1}]});
+    let good = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null}]});
+    let agents = json!({"big":{"adapter":stage_adapter(&d.path().join("big"),bad),"accounts":["test"]},
+        "cheap":{"adapter":stage_adapter(&d.path().join("cheap"),good),"accounts":["test"],"stages":["build"]}});
+    let (home, _path, _daemon) = stage_project(d.path(), agents);
+    api(
+        &home,
+        "set_project_route",
+        json!({"project":"trial","stage":"plan","workers":["big"]}),
+    );
+    api(
+        &home,
+        "set_project_route",
+        json!({"project":"trial","stage":"repair","workers":["cheap"]}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Potential improvement"}),
+    );
+    let queued = api(
+        &home,
+        "approve_idea",
+        json!({"project":"trial","id":"T-1","owner_changes":"Keep it to one step"}),
+    );
+    let run = wait_stage(&home, &queued["run"]);
+    assert_eq!(run["status"], "merged", "{run}");
+    assert_eq!(
+        run["agent"], "cheap",
+        "the reformat ran on the repair route"
+    );
+    let request =
+        std::fs::read_to_string(home.join(format!("requests/{}.json", queued["run"]))).unwrap();
+    assert!(
+        request.contains("Keep it to one step") && !request.contains("\"repair\""),
+        "{request}"
+    );
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["steps"][0]["title"], "Implement");
+}
+#[test]
+fn direction_drafts_take_owner_replies_until_approved() {
+    let d = tempfile::tempdir().unwrap();
+    let output = json!({"vision":"A useful tool","pillars":[{"name":"clarity","description":"Keep it understandable"}],"now":"Ship the first part","never":"Never publish secrets","questions":["Who uses it?"]});
+    let agents = json!({"brain":{"adapter":stage_adapter(&d.path().join("brain"),output),"accounts":["test"]}});
+    let (home, path, _daemon) = stage_project(d.path(), agents);
+    let draft = |home: &Path| {
+        api(home, "needs_you", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "direction")
+            .cloned()
+    };
+    let first = api(
+        &home,
+        "draft_direction",
+        json!({"project":"trial","brief":"A useful tool"}),
+    );
+    wait_stage(&home, &first["run"]);
+    let one = draft(&home).unwrap();
+    assert_eq!(
+        request(&home, "answer", json!({"id":one["id"],"answer":"redraft"}))["ok"],
+        false,
+        "a redraft needs the owner's reply"
+    );
+    api(
+        &home,
+        "answer",
+        json!({"id":one["id"],"answer":"redraft","note":"Solo developers"}),
+    );
+    let second = api(&home, "runs", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["stage"] == "direction")
+        .map(|r| r["id"].clone())
+        .max_by_key(|id| id.as_i64())
+        .unwrap();
+    wait_stage(&home, &second);
+    let request = std::fs::read_to_string(home.join(format!("requests/{second}.json"))).unwrap();
+    assert!(
+        request.contains("Solo developers") && request.contains("A useful tool"),
+        "{request}"
+    );
+    let two = draft(&home).unwrap();
+    assert_ne!(two["id"], one["id"]);
+    assert_eq!(
+        two["payload"]["request"]["thread"][0]["owner"],
+        "Solo developers"
+    );
+    api(&home, "answer", json!({"id":two["id"],"answer":"approve"}));
+    assert!(std::fs::read_to_string(path.join(".factory/direction.md"))
+        .unwrap()
+        .contains("A useful tool"));
+}
+#[test]
+fn approving_a_new_direction_proposes_rejections_for_the_idea_review() {
+    let d = tempfile::tempdir().unwrap();
+    let output = json!({"items":[{"id":"T-1","impact":"L","effort":"S","pillar":null,"duplicate_of":null,"off_direction":"Not part of the new direction"}]});
+    let agents = json!({"brain":{"adapter":stage_adapter(&d.path().join("brain"),output),"accounts":["test"]}});
+    let (home, _path, _daemon) = stage_project(d.path(), agents);
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Old idea"}),
+    );
+    let text = "# Direction\n\n## Vision\nNew\n## Pillars\n- **Focus**: one thing\n## Now\nOne\n## Never\nNone\n";
+    api(
+        &home,
+        "write_direction",
+        json!({"project":"trial","text":text}),
+    );
+    let need = api(&home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "direction")
+        .cloned()
+        .unwrap();
+    api(&home, "answer", json!({"id":need["id"],"answer":"approve"}));
+    // Editing direction pauses the project; the prune runs once the owner starts it again.
+    api(&home, "resume", json!({"project":"trial"}));
+    let until = Instant::now() + Duration::from_secs(10);
+    let ideas = loop {
+        let needs = api(&home, "needs_you", json!({}));
+        if let Some(n) = needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["kind"] == "ideas")
+        {
+            break n.clone();
+        }
+        assert!(
+            Instant::now() < until,
+            "no idea review: {}",
+            api(&home, "runs", json!({}))
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(
+        ideas["payload"]["proposed_reject"]["T-1"],
+        "Not part of the new direction"
+    );
+    // Nothing is rejected until the owner confirms it.
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["status"], "considering");
+}
+#[test]
+fn reservations_are_pushed_and_skipped_by_other_machines() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    git(&path, &["config", "user.name", "me"]);
+    git(&path, &["config", "user.email", "me@example.com"]);
+    let remote = d.path().join("remote.git");
+    assert!(Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .arg(&path)
+        .arg(&remote)
+        .status()
+        .unwrap()
+        .success());
+    git(
+        &path,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    git(&path, &["push", "-q", "origin", "main"]);
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Shared idea"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Other idea"}),
+    );
+    api(&home, "reserve", json!({"project":"trial","id":"T-1"}));
+    let log = Command::new("git")
+        .args(["log", "-1", "--format=%s", "main"])
+        .current_dir(&remote)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "Reserve T-1");
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["reserved_by"], "me");
+    // Another machine's reservation arrives by pull; this machine may not plan or reserve it.
+    let other = d.path().join("other");
+    assert!(Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&remote)
+        .arg(&other)
+        .status()
+        .unwrap()
+        .success());
+    let file = other.join(".factory/items/T-2.md");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\n---\n", "\nreserved_by: them\n---\n");
+    std::fs::write(&file, text).unwrap();
+    git(
+        &other,
+        &[
+            "-c",
+            "user.name=them",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "Reserve T-2",
+        ],
+    );
+    git(&other, &["push", "-q", "origin", "main"]);
+    assert_eq!(
+        request(&home, "reserve", json!({"project":"trial","id":"T-2"}))["ok"],
+        false
+    );
+    assert_eq!(
+        request(&home, "approve_idea", json!({"project":"trial","id":"T-2"}))["ok"],
+        false
+    );
+    // A push race leaves no local reservation commit behind.
+    git(
+        &other,
+        &[
+            "-c",
+            "user.name=them",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "elsewhere",
+        ],
+    );
+    let hook = remote.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let head = |p: &Path| {
+        String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(p)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+    };
+    let before = head(&path);
+    assert_eq!(
+        request(
+            &home,
+            "reserve",
+            json!({"project":"trial","id":"T-1","release":true})
+        )["ok"],
+        false
+    );
+    assert_eq!(head(&path), before);
+    std::fs::remove_file(&hook).unwrap();
+    api(
+        &home,
+        "reserve",
+        json!({"project":"trial","id":"T-2","release":true}),
+    );
+    assert!(
+        api(&home, "item", json!({"project":"trial","id":"T-2"}))["record"]["reserved_by"]
+            .is_null()
+    );
+}
+#[test]
+fn a_subscription_runs_only_on_owner_clicks_and_never_retries_unattended() {
+    let d = tempfile::tempdir().unwrap();
+    let bad = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null,"bogus":1}]});
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"autonomy":"split","agents":{"brain":{"adapter":stage_adapter(&d.path().join("brain"),bad),"accounts":["sub"]}},
+            "accounts":{"sub":{"billing":"subscription"}},"limits":{"max_parallel_runs":1,"verify_tries":3}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Potential improvement"}),
+    );
+    let queued = api(&home, "approve_idea", json!({"project":"trial","id":"T-1"}));
+    let run = wait_stage(&home, &queued["run"]);
+    assert_eq!(run["status"], "needs_owner", "{run}");
+    assert_eq!(
+        run["account"], "sub",
+        "the owner's click may use the subscription"
+    );
+    assert_eq!(run["tries"], 1, "no unattended retry or repair: {run}");
+    let failed = api(&home, "needs_you", json!({}));
+    assert!(
+        failed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "failed"),
+        "an owner-started failure is shown at once: {failed}"
+    );
+}

@@ -25,6 +25,9 @@ A holt is an otter's den.
    build (§11).
 9. **Stack-agnostic.** Any project with code in git, from web apps to firmware to trading systems. Holt knows no
    language, build tool or platform; `config.yaml` names the commands, manifests and resources a project needs.
+10. **Brain and muscle.** Subscription accounts never run unattended (vendor terms): they run only when the owner
+   acts, and nothing they start is retried or chained without another owner action. Autonomous runs use API-key
+   accounts only (§7.9).
 
 ## 2. Roles
 
@@ -170,6 +173,9 @@ docs are not a forum or a scratchpad.
 | 6 | Verify | checks, then review by risk (§8) | auto | pass, or back to 5 (max N tries), then "needs you" |
 | 7 | Merge | merge queue | auto, unless an irreversible change is unapproved | main |
 | 8 | Release | foreman assembles | **owner approves** | tag + generated changelog |
+
+"auto" above is `autonomy: full`. Under `split` (the default), stages 0–3 start only from an owner action, and
+unattended stages run on API-key accounts only (§7.9).
 
 Approval in stage 3 is batched: the owner approves or rejects proposed ideas in one sitting (the idea
 review). It is the owner's only gate before building: the plan written after it is a reversible choice, so it is
@@ -359,7 +365,45 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
 - **Failed items** (§9) offer: retry with a note (added to the work log), split the step (back to stage 3 for
   that step only), park with a reason, or take it.
 
+### 7.9 Brain and muscle
+
+Subscription plans (Claude, ChatGPT, Gemini) are for a person's own attended use, so every account has a `billing`,
+and the foreman enforces in code who may start a run on it. Prompts never decide this.
+
+```yaml
+autonomy: split           # ~/.holt/config.yaml: split (default) | full
+accounts:
+  claude-sub: { billing: subscription, windows: [5h, 7d] }
+  deepseek:   { billing: api, monthly_cap_usd: 50 }
+```
+
+- **`billing`**: `subscription` or `api`. Omitted, it fails safe: an account used by a CLI agent adapter is
+  `subscription`; one used only by an owner-defined API connection is `api`. An API key used through a CLI says
+  `billing: api` explicitly.
+- **Owner action**: a click in the app, a CLI command, or an MCP tool call from the owner's own session. It starts
+  the runs it names at once, ahead of automatic work and outside soft pacing (hard caps, cooldowns and locks
+  still hold). If the parallel cap is full they wait at most 15 minutes, then expire and show "click again".
+  Runs started on approving an idea batch, a direction or a release are that click's runs, including the
+  direction prune and the prioritise that follows a research click; a project paused at that moment runs them
+  on its Start click instead.
+- **Subscription runs** start only from an owner action. They are never retried, repaired, reviewed or continued
+  automatically: a failure, a malformed answer or a follow-up stage on a subscription account comes straight to
+  Needs you (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner
+  action. A mid-run limit hit falls through only to accounts the same trigger allows.
+- **Brain stages**: direction, research, prioritise, plan and owner-requested review. **Muscle**: build, the
+  automatic per-step review in verify (§8), and the format repair of any stage answer (`route.repair`).
+- **`split`** (default): brain stages run on owner action, on any account, typically the subscriptions. Muscle runs
+  automatically on `api` accounts only. Research and prioritise lose their timer and become buttons. A step whose
+  route has no `api` account waits with that reason and a **Start now** button (an owner action, so a subscription
+  may run it); its verify review then needs an `api` reviewer or waits as a **Review** button.
+- **`full`**: every stage, brain included, runs automatically, on `api` accounts only. Owner actions may still use
+  subscriptions.
+- **Visible**: Setup shows each account's billing and the mode; Now and Usage say which runs were owner-started and
+  why automatic work waits. With no `api` account, split mode still works fully by clicks.
+
 ## 8. Verification and review
+
+Automatic review and fall-through follow §7.9: unattended reviews use `api` accounts only.
 
 Code first, costing no tokens:
 - the project's check levels (`quick` on stop, `standard` before merge, `full` when `config.yaml` says so)
@@ -456,6 +500,9 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Item:** spec, steps, done_when with evidence, decisions, report.
 - **Now:** active runs: agent, step, last work-log line, PR and CI.
 - **Needs you:** the queue, answered in place.
+- **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,
+  **Plan**, **Review**, each with a model picker that offers subscriptions; and a chat box per project for
+  brainstorming that may create ideas (`source: owner`). Settings holds the `autonomy` toggle.
 - **Usage:** each account's estimated use against its pace line, reserve, each project's share, what's scheduled
   into which window, and any capacity left unused because nothing was ready.
 - **Health:** §10's metrics.
@@ -488,24 +535,185 @@ Its other docs get a header (§4.6): DESIGN and REQUIREMENTS are `reference`; AU
 
 ## 15. Roadmap
 
-How to build each item, in build order: [docs/implementation.md](docs/implementation.md); code layout:
-[docs/architecture.md](docs/architecture.md).
+The canonical milestone plans, implementation detail and acceptance evidence live in
+[.factory/items/](.factory/items/). See the [generated roadmap](.factory/views/roadmap.md),
+[build conventions](docs/building.md) and [code layout](docs/architecture.md).
 
-| ID | Item | Effort | Depends on |
-| --- | --- | --- | --- |
-| H-1 | Verify kit ported from Otty to Rust as `holt check`; Otty calls the binary | S–M | — |
-| H-2 | Record schemas (doc headers too), `holt check`, `holt init`, generated views, Otty importer | M | H-1 |
-| H-3 | `AGENTS.md`, `sync-agents` (with reference-doc links), portable skills, knowledge import | S | H-2 |
-| H-4 | Work log + stop check; a real Claude → Codex switch on one branch | S | H-3 |
-| H-5 | Foreman core and `foreman install`, machine-wide `state.db` and config, pause, one account, build stage overnight, decision trailers, reports, digest | M | H-4 |
-| H-6 | Irreversible-change detection with manifest parsers, Needs you, merge queue, owner work (§7.8), audits, release gate | M | H-5 |
-| H-7 | All accounts, reserve, project shares, routing, cross-vendor review, review pruning | M | H-5 |
-| H-8 | Direction drafting (stage 0), research and prioritise stages against direction.md | M | H-6 |
-| H-9 | Health metrics and self-throttling, bloat checks | S–M | H-7 |
-| H-10 | Tauri app per [docs/design](docs/design/README.md): menu bar and views (Docs and Direction editable), read-only then editing, Setup and Add project; signing and updates | M–L | H-6 |
-| H-11 | Holt builds Holt: its own roadmap moves into `.factory/items/` | S | H-5 |
-| H-12 | Git host adapter: `pr` merging, host CI as a gate, release publishing, issue import (§7.7) | M | H-6 |
-| H-13 | Runner labels, `needs`, device locks (§7.4) | S–M | H-5 |
+H-1–H-3 are built. H-4–H-13 have implemented slices with remaining acceptance held explicitly in their records.
+Real Codex demo planning, builds, checks, local merges and owner release tagging passed on 2026-12-01.
+External account setup, physical devices and signed distribution still need their corresponding environment.
+
+H-8 implementation: reuse the bounded agent runner in read-only mode for typed direction, planning, research
+and prioritisation results; validate and apply only stage-permitted record fields in code. Idea approval is
+required before planning. Existing projects without a research schedule stay unchanged.
+
+H-7 implementation: anchor account windows persistently, reserve estimated in-flight usage, apply owner-hour
+reserves and weekly window shares, rank projects by normalised spend/share, and enforce monthly USD caps only
+with metered dollar usage. Keep reset wakeups deterministic.
+
+H-13 implementation: select the local runner by stage/check labels and claim device locks atomically with
+run dispatch, releasing them on interruption/failure/completion. Surface unavailable needs as waiting, not green.
+
+H-9 implementation: enforce effort-sized diffs, record usage/failure/churn/duplication metrics after merges
+and nightly, and apply conservative smaller-step/refactor/review actions from measured signals.
+
+H-12 implementation: a host-neutral persisted PR queue and external GitHub CLI adapter; match-head merges,
+required green checks, rebased local main recovery, and explicit release publishing. Default mode remains local.
+
+H-7 review implementation: run bounded read-only diff/outcome reviews after deterministic checks; require a
+different adapter and a security pass for guarded work, fall back to an owner gate when no such vendor exists,
+and prune only measured zero-yield normal reviews. Preserve retry diagnostics independently of display status.
+
+H-11 implementation: migrate every milestone and its acceptance notes into typed `.factory/items/` records,
+retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
+self-hosting clone before applying its verified patch to this development branch.
+
+H-10 implementation: add a native tray with show/pause/quit controls and a decision count, keep the factory
+running when its window closes, and supply the sitting notifier as a separate macOS adapter.
+
+H-12 continuation: import host issues as untrusted, deduplicated ideas and persist release publication jobs
+after local owner approval; retry idempotently and surface failures for an explicit retry.
+
+H-6 continuation: an owner can inspect and approve a build whose model review is still queued; cancel the
+unstarted review, bind the approval to the code diff, and retain all deterministic merge and irreversible gates.
+
+H-5 budget-stop correction: token-cap and timeout failures wait for owner review rather than automatically
+retrying and spending more on the same work. Vendor usage can arrive only at completion, so overshoot is recorded.
+
+H-5 report continuation: expose recorded per-run verification output in item/release reports, and test sitting
+cutoffs so a question created after a missed sitting waits for the next one. Notifier errors remain nonfatal.
+
+Trial launcher: describe each launch as making no model calls while preserving existing history and pause state.
+
+Local packaging: remove bundle metadata after ad-hoc signing and verify the complete signature before reporting a successful build.
+
+Review queue correction: reviews finishing an existing build may use remaining account capacity beyond the
+soft pacing line; retain hard window/monthly caps, owner reserve and provider cooldowns. Show queued reasons
+for capacity, pause and resource waits instead of implying an absent worker.
+
+Review format/recovery fix: give review its own JSON schema; keep verified builds waiting when a reviewer needs attention, and recover only legacy build requeues explicitly caused by reviewer failure.
+
+H-6 continuation: conservatively parse Python dependency names; split only a failed build step into validated smaller steps while preserving completed/later steps; accept owner branches through isolated verification and existing merge gates. Add native and CLI entry points with integration coverage.
+
+H-9 continuation: run configured dead_code/complexity levels during health checks, record failures explicitly, raise review after repeated reverts, and stretch automatic research intervals when measured overhead exceeds budget.
+
+H-6 completion checks: honor configurable deterministic audit sampling and gate irreversible Decision trailers as fingerprinted findings.
+
+H-12 live acceptance correction: an empty host check list is pending, never green; PR merging requires an observed completed check set.
+
+Desktop continuation: connecting an existing agent preserves its adapter/accounts and limits; expose the native app through holt ui.
+
+Verification recovery: persist check subprocess identities before execution, bound check duration, and prevent stopped verification from later advancing to merge.
+
+Research completion: dependent prioritisation may finish an existing research batch beyond the soft pacing line while retaining hard account caps, reserves and cooldowns.
+
+Gemini compatibility: parse complete JSON documents (including pretty-printed output), request plan approval mode for read-only stages and auto_edit for builds, and keep the installed trial CLI discoverable through the launcher.
+
+Local distribution: stage and verify the app outside synced Documents, install a verified copy in ~/Applications, and produce a metadata-free ZIP; retain Developer ID/notarisation as external prerequisites.
+
+Split effort floor: S steps may split into narrower S steps; larger steps must split into strictly smaller effort classes.
+
+Antigravity connection: add a separate agy JSON adapter, using plan mode for read-only stages and accept-edits for builds, preserving sandboxing and canonical token/error reporting. User selected it instead of Gemini CLI for live cross-agent acceptance.
+
+Queue usability: wake at the earliest pacing eligibility time rather than only at a window reset, and allow cancellation of queued proposal stages without changing build steps.
+
+Antigravity & verification resilience: pass explicit headless read-only/shell permission settings for agy, fail clearly when headless permission denials leave empty output, ignore non-JSON diagnostic lines in streaming JSON parsers, and guard verification process registration and owner submission against concurrent stops.
+
+Owner run override & Antigravity builds: allow an owner to start a queued run immediately via `start_run` (bypassing soft window pacing/reserve while retaining hard caps, cooldowns, pause, and locks), and allow `command(*)` inside `agy --sandbox` for build stages.
+
+Now mind-map view: render project items branching into per-step phase rails (`build`, `check`, `review`, `merge`, `ship`) and child stage runs, with a Map/List toggle.
+
+H-10 visual implementation: port the holt-ui reference's shared typography, guides, live engine, Board map,
+account dials, health history, item evidence, document editor, setup wizard and menu-bar popover. Read an
+owner-only UI snapshot for measured account windows/reservations, run samples/checks, events and decisions;
+show unknown data explicitly, never animate invented throughput. Preserve existing task controls, pause state,
+editor drafts, reduced-motion preferences and check/approval gates. Validate with API, DOM and native rendering
+checks and install a rebuilt local app. Effort L.
+
+Workflow consistency: reconcile idea-review batches against current items and approved planning runs;
+returning an unfinished owner step preserves its branch and restores a schedulable planned step. Attach
+head-bound foreman verification evidence to model reviews. Add an explicit verify-existing/review retry path
+that reruns deterministic checks and review without dispatching a build agent; interruption/failure must never
+silently turn that operation into code generation. Preserve failed-review history and all merge gates. Effort M.
+
+Usability and remaining acceptance: make run/item references open their records, keep action buttons compact,
+and validate navigation in native WebKit. Exercise direction drafting and cross-vendor continuation in isolated
+fixtures with real agents; record health/owner workflow acceptance and rebuild the installed app. Preserve owner
+pause state, historical evidence, model budgets and approval gates. Effort L.
+
+Provider-limit recovery: normalize reported relative reset durations in the adapter protocol; retain hard
+cooldowns and explain their exact local reset time in queued-run controls instead of offering a misleading
+Start now override. Verify the observed Antigravity weekly-limit envelope without consuming more quota. Effort S.
+
+Review workspace correction: mount each read-only review on its head-bound verified build commit, including
+retries. Reject missing/stale evidence and modified stage worktrees. Exercise a reviewer reading a file that
+exists only on the implementation branch, then retry the live health refactor without coding again. Effort S.
+
+Step-aware review: include the current and remaining steps alongside item outcomes. Review the current
+step and existing behavior; require outcomes assigned to later steps only when those steps are submitted.
+Verify all item outcomes on the final step. Re-review existing partial work without another coding run. Effort S.
+
+Verification freshness: a foreman commit can follow the worker work-log timestamp. Accept that existing
+log only when a passing standard-verification record binds the exact clean commit; any new commit, dirty
+file or untracked source still requires a fresh log. Use one explicit timestamp for the foreman’s post-rebase
+log refresh and its commit, preventing a second-boundary race from requeueing a valid build. Effort S.
+
+H-4/H-10 continuation: prove mid-step continuation from one adapter to another through the shared branch and
+work log, and expose real stage/project usage in the native wheel without duplicate pacing logic. Effort S–M.
+
+Models setup: replace separate connection buttons with one connected-first model directory. Let the owner enable
+or disable a configured model without deleting its adapter/accounts, and show live install, sign-in, account and
+stage information. Disabled models are excluded from scheduling and review routing. Effort S.
+
+Models acceptance: refresh saved connection state immediately after toggle/connect, keep CLI probes confined to
+the Models view, include custom aliases and explicit route/model names, and validate persistent off/on plus
+disabled build/review fallback against the daemon and native app. Preserve active work and account cooldowns.
+
+H-5/H-7 reliability: add a bounded isolated daemon soak with deterministic adapters, repeated build/check/review/
+merge/release cycles, alternating enabled connections and periodic restarts. Persist progress and failures; keep
+this measured runtime evidence separate from live-model quota calibration and real cross-vendor acceptance.
+
+Reporting acceptance: derive non-build overhead from reported input/output tokens, keep dollar caps separate,
+use UTC monthly boundaries consistently, show observed health and actual queue/pause reasons, and omit absent
+measurements. Missed-bug evidence comes from recorded audit findings, never a connection/source-name heuristic.
+
+Desktop reopen: explicitly show the main window on startup and macOS reopen events; closing to the tray must
+not leave an ordinary relaunch with only a hidden window. Keep the foreman and existing pause state separate.
+
+Custom model connections: support owner-defined OpenAI-compatible HTTPS chat endpoints in Models. Store the API
+key only in the owner's macOS Keychain; configuration holds a Keychain reference, never the secret. Require a
+model name, allowlist network access to the entered endpoint, redact secrets from logs/errors, report provider
+usage when present, and route only explicit project stages. Reversible and disposable for local use; connection
+testing must not ask the model to edit or execute code.
+
+Models and accounts usability: group the model directory by provider with a compact searchable list and a narrow
+selection rail, adapted from Magpie’s Agents model picker. Keep shipped presets to the main coding agents and
+owner-defined API connections. Show how each account connects to a model and expose add, rename, console login,
+reserve/owner-hours/cap editing and safe removal; refuse removal while active work still references it.
+
+Subscription usage correction: read current account percentages/reset times through each adapter’s optional quota method. Codex uses account/rateLimits/read through its signed-in CLI; do not scan chat history or infer provider capacity from tokens. Keep scheduling estimates separate, label freshness/unavailable states, and retain the clock dial. Effort S–M.
+
+Usage/routing presentation (M): adapt Magpie’s Overview allowance cards, period totals, trend and model/account rows while retaining Holt’s clock dials. Stage pills select the live source → Holt → account diagram; animate only dispatched workers. Route groups are compact expandable rows with the existing validated save path. Provider quotas and Holt-only run/token accounting remain explicitly separate; unavailable figures stay unavailable.
+
+Custom provider setup repair (M): expose Add provider at the top of Models, accept an OpenAI-compatible base URL or completion endpoint, store the key in Keychain, refresh the saved connection immediately, and pass the selected connection reference/key to its adapter. Preserve exact model IDs including slashes/hyphens and default to saving without changing project routes. Verify with disposable credentials and no paid calls.
+
+Custom API builds (M): add a bounded chat-completions tool loop with worktree file inspection/editing and sandboxed test commands. Keep command environments free of credentials, enforce turn/token/output/time caps, retain per-turn usage, and leave verification/merge gates with the foreman. Existing connections can opt into build without re-entering their Keychain key. Accept with deterministic adversarial fixtures and a disposable live-provider build when available.
+
+Stable Keychain access (S): custom API secrets are stored through Apple's system Security tool so ad-hoc rebuilds of the Holt app and foreman do not create new Keychain trust identities. Status checks use metadata and never read the secret; reads happen only when a request needs the key, remain out of argv/logs, and existing raw-Keychain items receive a one-time migration from the installed owner session.
+
+Account limit editor (S): show every configured window, including `1d`, beside its active estimate. Saving preserves unrelated windows and allows values above current usage. Run token cap is removable by clearing it; a removed cap is not sent to the adapter and does not interrupt a run.
+
+Finder metadata (S): macOS `.DS_Store` and `Icon\r` files are filesystem browsing metadata, not owner source changes. Exclude them from Holt's clean-main and worker-output checks while retaining strict rejection of every other tracked or untracked change.
+
+GitHub release completion (S): in PR mode, publication pushes the release commit on `main` before creating the remote tag and release. A remote tag alone does not count as shipped when its commit is absent from remote `main`.
+
+Worker capacity and idea automation (S): expose the machine-wide active-run cap from 1 to 32 and explain shared quota effects. Automatic research remains opt-in through project `research.every_seconds` and `research.idea_floor`; generated ideas enter the owner-review gate, and only approved ideas proceed to exact-head planning followed by normal build/review/merge/release routing.
+
+Brain/muscle split (M, H-15): account `billing` (fail-safe default by adapter) and machine `autonomy: split | full`
+(§7.9). Runs record their trigger (`owner` or `auto`); the scheduler, retries, format repair, chained stages and
+fall-through drop subscription accounts for every `auto` start. Owner actions start at once and expire if never
+dispatched. Subscription failures come straight to Needs you with a Retry click. Accept with a test that no `auto`
+run ever lands on a subscription account, in both modes, including retry and repair paths.
 
 ## 16. Open questions
 

@@ -1,1 +1,229 @@
-//! The merge queue: rebase, check, gate, fast-forward or PR (SPEC §7.6, §7.7). H-5, H-6, H-12.
+//! Serialize local fast-forwards and repeat irreversible checks on the rebased branch.
+use super::{run, Foreman};
+use crate::{
+    check::{
+        irreversible,
+        risk::{Class, Risk},
+    },
+    config::ProjectConfig,
+    git,
+    records::{self, frontmatter, item::Status},
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::params;
+use std::path::PathBuf;
+pub fn merge(core: &Foreman, id: i64) -> Result<()> {
+    let r = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == id)
+        .context("run missing")?;
+    let repo = core.store()?.project_path(&r.project)?;
+    let branch = r.branch.clone().context("run has no branch")?;
+    let lock = core.repo_lock(&r.project)?;
+    let _guard = lock
+        .lock()
+        .map_err(|_| anyhow::anyhow!("repo lock poisoned"))?;
+    let current = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|run| run.id == id)
+        .context("run missing")?;
+    if current.status != "passed" {
+        return Ok(());
+    }
+    let merged_head: Option<String> =
+        core.store()?
+            .db
+            .query_row("SELECT merge_head FROM run WHERE id=?1", [id], |r| r.get(0))?;
+    if merged_head
+        .as_deref()
+        .is_some_and(|head| git::git(&repo, &["merge-base", "--is-ancestor", head, "main"]).is_ok())
+    {
+        return finish(core, &r, &repo, &branch, None);
+    }
+    // The owner's checkout is theirs: wait for it instead of failing verified work.
+    if !super::run::source_status(&repo)?.trim().is_empty()
+        || git::git(&repo, &["branch", "--show-current"])?.trim() != "main"
+    {
+        return core.waiting(
+            id,
+            "Waiting for the project checkout to be clean and on main",
+        );
+    }
+    let machine = crate::config::MachineConfig::load(&core.home)?;
+    let config = ProjectConfig::load(&repo)?;
+    let Some(mut resources) = super::resource::locks(&machine, &config, &["build", "standard"])
+    else {
+        return Ok(());
+    };
+    resources.push(format!("merge:{}", r.project));
+    if !core.store()?.claim(id, &resources)? {
+        return Ok(());
+    }
+    let worktree = core
+        .home
+        .join("worktrees")
+        .join(&r.project)
+        .join(branch.replace('/', "-"));
+    if git::git(&worktree, &["rebase", "main"]).is_err() {
+        let _ = git::git(&worktree, &["rebase", "--abort"]);
+        anyhow::bail!("rebase conflict; resolve conflict with main on {branch}");
+    }
+    let config = ProjectConfig::load(&repo)?;
+    let (item_path, item) = records::item::load(&repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == r.item)
+        .context("item missing")?;
+    let _ = item_path;
+    let effort = item
+        .steps
+        .iter()
+        .find(|s| s.n == r.step)
+        .context("step missing")?
+        .effort;
+    let stats = crate::check::size::measure(&worktree, "main", &branch)?;
+    crate::check::size::check(&stats, effort)?;
+    let findings = irreversible::detect(&repo, "main", &branch, &config)?;
+    let changed = git::git(&repo, &["diff", "--name-only", &format!("main...{branch}")])?;
+    let changed: Vec<_> = changed.lines().map(String::from).collect();
+    let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
+    // Checks and rules come from `.factory`, which reviewers never see: a worker may change only its log.
+    if r.agent.as_deref() != Some("owner") {
+        if let Some(path) = changed
+            .iter()
+            .find(|p| p.starts_with(".factory/") && **p != log)
+        {
+            run::fail(
+                core,
+                id,
+                &format!("workers may change only their work log under .factory, not {path}"),
+                1,
+            )?;
+            return Ok(());
+        }
+    }
+    let mut risk = Risk::new(&config.risk)?.classify(&changed);
+    if super::health::strict(core, &r.project)? {
+        risk.class = Class::Guarded;
+    }
+    if !findings.is_empty()
+        || matches!(
+            config.route.get("review"),
+            Some(crate::config::AgentRoute::ReviewPolicy { .. })
+        )
+    {
+        risk.class = Class::Guarded;
+    }
+    let mut missing = Vec::new();
+    for finding in findings {
+        let approved:i64=core.store()?.db.query_row("SELECT count(*) FROM needs_you WHERE project=?1 AND item=?2 AND step=?3 AND kind='irreversible' AND answer LIKE ?4",params![r.project,r.item,r.step,format!("%{}%",finding.fingerprint)],|r|r.get(0))?;
+        if approved == 0 {
+            missing.push(finding);
+        }
+    }
+
+    let review_diff = git::git(
+        &repo,
+        &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
+    )?;
+    let guarded_approval:i64=core.store()?.db.query_row("SELECT count(*) FROM needs_you WHERE project=?1 AND item=?2 AND step=?3 AND kind='review' AND answer='approve' AND json_extract(payload,'$.diff')=?4",params![r.project,r.item,r.step,review_diff],|r|r.get(0))?;
+    let strong_reviews:i64=core.store()?.db.query_row("SELECT count(DISTINCT mode) FROM review WHERE build_run=?1 AND risk='guarded' AND passed=1 AND diff=?2",params![id,review_diff],|r|r.get(0))?;
+    if !missing.is_empty()
+        || (risk.class == Class::Guarded && guarded_approval == 0 && strong_reviews < 2)
+    {
+        let kind = if missing.is_empty() {
+            "review"
+        } else {
+            "irreversible"
+        };
+        core.store()?.ask(&r.project,kind,Some(&r.item),Some(r.step),&serde_json::json!({"run":id,"diff":review_diff,"findings":missing,"risk":risk.class,"files":risk.files,"branch":branch}))?;
+        core.change(id, "waiting_owner", "merge requires owner approval")?;
+        return Ok(());
+    }
+    if worktree.join(&log).exists() {
+        let text = std::fs::read_to_string(worktree.join(&log))?;
+        let at = crate::state::now();
+        let text = frontmatter::set_field(&text, "updated", &at)?;
+        records::write_atomic(&worktree.join(&log), &text)?;
+        run::commit_at(&worktree, "Refresh work log after rebase", &[&log], &at)?;
+    }
+    run::check_for(&worktree, "standard", core, id)?;
+    let status: String =
+        core.store()?
+            .db
+            .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+    ensure!(status == "passed", "verification stopped");
+    let head = git::git(&repo, &["rev-parse", &branch])?;
+    core.store()?.db.execute(
+        "UPDATE run SET merge_head=?2 WHERE id=?1",
+        params![id, head.trim()],
+    )?;
+    core.change(id, "merging", "rebased branch verified")?;
+    if config.git.merge == "pr" {
+        return super::host::submit(core, id, &repo, &branch, &config);
+    }
+    git::git(&repo, &["merge", "--ff-only", &branch])?;
+    finish(core, &r, &repo, &branch, Some(&stats))
+}
+pub(super) fn finish(
+    core: &Foreman,
+    r: &crate::state::Run,
+    repo: &std::path::Path,
+    branch: &str,
+    stats: Option<&crate::check::size::Stats>,
+) -> Result<()> {
+    let id = r.id;
+    let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
+    let (path, item) = records::item::load(repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == r.item)
+        .context("item missing")?;
+    let text =
+        frontmatter::set_step_field(&std::fs::read_to_string(&path)?, r.step, "status", "built")?;
+    let text = if item
+        .steps
+        .iter()
+        .all(|s| s.n == r.step || matches!(s.status, Status::Built | Status::Shipped))
+    {
+        frontmatter::set_field(&text, "status", "built")?
+    } else {
+        text
+    };
+    records::write_atomic(&path, &text)?;
+    if repo.join(&log).exists() {
+        std::fs::remove_file(repo.join(&log))?;
+    }
+    crate::views::run(repo, false)?;
+    run::commit(
+        repo,
+        &format!("Finish {}/{}", r.item, r.step),
+        &[".factory"],
+    )?;
+
+    let reports = super::report::with_evidence(core, &r.project, &r.item)?;
+    let out: PathBuf = core
+        .home
+        .join("reports")
+        .join(&r.project)
+        .join(format!("{}.md", r.item));
+    records::write_atomic(&out, &reports)?;
+    super::release::queue(core, &r.project)?;
+    if ProjectConfig::load(repo)?.audit.sample(&r.item) {
+        core.store()?.ask(
+            &r.project,
+            "audit",
+            Some(&r.item),
+            None,
+            &serde_json::json!({"item":r.item,"report":reports}),
+        )?;
+    }
+    core.change(id, "merged", "local fast-forward complete")?;
+    if let Err(e) = super::health::record(core, &r.project, stats) {
+        core.store()?
+            .event(Some(&r.project), "health_error", &format!("{e:#}"))?;
+    }
+    Ok(())
+}

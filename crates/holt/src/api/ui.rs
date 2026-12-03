@@ -1,0 +1,318 @@
+//! Read-only measurements for the native instruments; no simulated samples or scheduler mutation.
+use super::*;
+use crate::config::ProjectConfig;
+
+// Adapters own provider-specific protocols. Cache briefly so ordinary UI refreshes are inexpensive.
+fn provider_usage(adapter: &str) -> Value {
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    type Cache = BTreeMap<String, (Instant, Value)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(cache) = cache.lock() {
+        if let Some((at, report)) = cache.get(adapter) {
+            if at.elapsed() < Duration::from_secs(30) {
+                return report.clone();
+            }
+        }
+    }
+    let report = crate::adapter::call::<_, Value>(adapter, "quota", &json!({}))
+        .ok().filter(|value| value.is_object())
+        .unwrap_or_else(|| json!({"available":false,"reason":"Subscription limits unavailable from this adapter"}));
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(adapter.into(), (Instant::now(), report.clone()));
+    }
+    report
+}
+
+pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
+    let path = core.store()?.project_path(project)?;
+    let config = ProjectConfig::load(&path)?;
+    let machine = MachineConfig::load(&core.home)?;
+    let now = jiff::Timestamp::now();
+    let store = core.store()?;
+    let provider_usage = machine
+        .agents
+        .iter()
+        .map(|(name, agent)| (name.clone(), provider_usage(&agent.adapter)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut accounts = Vec::new();
+    for (name, account) in &machine.accounts {
+        let mut value = foreman::pace::telemetry(&store, name, account, now)?;
+        let reports = machine
+            .agents
+            .iter()
+            .filter(|(_, agent)| agent.accounts.contains(name))
+            .filter_map(|(agent, _)| provider_usage.get(agent))
+            .collect::<Vec<_>>();
+        value["provider_usage"] = reports
+            .iter()
+            .find(|report| report["available"] == true)
+            .copied()
+            .or_else(|| reports.first().copied())
+            .cloned()
+            .unwrap_or_else(
+                || json!({"available":false,"reason":"No connection reports subscription limits"}),
+            );
+        let (samples, input, output, cache_read): (i64, i64, i64, i64) = store.db.query_row(
+            "SELECT count(*),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0) FROM usage WHERE account=?1 AND julianday(at)>=julianday('now','-30 days')",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        value["samples_30d"] = json!(samples);
+        value["input_30d"] = json!(input);
+        value["output_30d"] = json!(output);
+        value["cache_read_30d"] = json!(cache_read);
+        value["agents"] = json!(machine
+            .agents
+            .iter()
+            .filter(|(_, a)| a.accounts.contains(name))
+            .map(|(n, _)| n)
+            .collect::<Vec<_>>());
+        accounts.push(value);
+    }
+    let mut query = store.db.prepare("SELECT id,at,run,account,stage,coalesce(input,0),coalesce(output,0),units FROM usage WHERE julianday(at)>=julianday('now','-30 days') ORDER BY id DESC LIMIT 10000")?;
+    let samples=query.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"account":r.get::<_,String>(3)?,"stage":r.get::<_,Option<String>>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"units":r.get::<_,f64>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(query);
+    let mut q=store.db.prepare("SELECT id,at,run,kind,detail,to_status FROM event WHERE project=?1 ORDER BY id DESC LIMIT 200")?;
+    let events=q.query_map([project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"kind":r.get::<_,String>(3)?,"detail":r.get::<_,Option<String>>(4)?,"to_status":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT id,step,item,stage,status,account,model,started,ended,estimated_units,host_state FROM run WHERE project=?1 ORDER BY id DESC")?;
+    let mut details=q.query_map([project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"step":r.get::<_,u32>(1)?,"item":r.get::<_,String>(2)?,"stage":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"account":r.get::<_,Option<String>>(5)?,"model":r.get::<_,Option<String>>(6)?,"started":r.get::<_,Option<String>>(7)?,"ended":r.get::<_,Option<String>>(8)?,"estimated_units":r.get::<_,f64>(9)?,"host_state":r.get::<_,Option<String>>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT build_run,review_run,risk,mode,passed,caught FROM review WHERE project=?1 ORDER BY id DESC")?;
+    let reviews=q.query_map([project],|r|Ok(json!({"build_run":r.get::<_,i64>(0)?,"review_run":r.get::<_,i64>(1)?,"risk":r.get::<_,String>(2)?,"mode":r.get::<_,String>(3)?,"passed":r.get::<_,bool>(4)?,"caught":r.get::<_,bool>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND julianday(coalesce(ended,?1))>=julianday('now','-1 day') ORDER BY id DESC LIMIT 1000")?;
+    let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT coalesce(u.stage,'build'),coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1 AND julianday(u.at)>=julianday('now','-30 days') GROUP BY coalesce(u.stage,'build') ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let stages=q.query_map([project],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT r.project,coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE julianday(u.at)>=julianday('now','-7 days') GROUP BY r.project ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let projects_usage=q.query_map([],|r|Ok(json!({"project":r.get::<_,String>(0)?,"units_7d":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut route_log: Vec<Value> = Vec::new();
+    {
+        let mut query = store.db.prepare(
+            "SELECT id,project,item,stage,status,agent,account,model,summary,started,ended FROM run WHERE project=?1 ORDER BY id DESC LIMIT 200",
+        )?;
+        let rows=query.query_map([project],|r|Ok(json!({
+            "id":r.get::<_,i64>(0)?,"project":r.get::<_,String>(1)?,"item":r.get::<_,String>(2)?,
+            "stage":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"agent":r.get::<_,Option<String>>(5)?,
+            "account":r.get::<_,Option<String>>(6)?,"model":r.get::<_,Option<String>>(7)?,
+            "summary":r.get::<_,Option<String>>(8)?,"started":r.get::<_,Option<String>>(9)?,
+            "ended":r.get::<_,Option<String>>(10)?
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for run in rows {
+            let id = run["id"].as_i64().unwrap_or_default();
+            let item = run["item"].as_str().unwrap_or("");
+            let stage = run["stage"].as_str().unwrap_or("");
+            let status = run["status"].as_str().unwrap_or("");
+            let summary = run["summary"].clone();
+            let route: Vec<String> = config
+                .route
+                .get(stage)
+                .and_then(|route| match route {
+                    crate::config::AgentRoute::Agents(names) => Some(names.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| machine.agents.keys().cloned().collect());
+            let selected = !run["agent"].is_null();
+            route_log.push(json!({
+                "id":id,"started":run["started"],"ended":run["ended"],"project":project,"item":item,"stage":stage,"status":status,
+                "requested":if run["agent"].is_null() {json!("foreman")} else {run["agent"].clone()},
+                "selected":selected,"agent":run["agent"],"account":run["account"],"model":run["model"],
+                "route":route,"reason":summary
+            }));
+        }
+    }
+    for run in &mut details {
+        let request = if run["stage"] == "review" {
+            bounded(
+                &core
+                    .home
+                    .join("requests")
+                    .join(format!("{}.json", run["id"])),
+            )
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        if run["stage"] == "review" {
+            run["build_run"] = request["build_run"].clone();
+            run["review_mode"] = request["mode"].clone();
+        }
+        let workers = match config.route.get(run["stage"].as_str().unwrap_or("")) {
+            Some(config::AgentRoute::Agents(names)) => names.clone(),
+            _ => machine.agents.keys().cloned().collect(),
+        };
+        let accounts = workers
+            .iter()
+            .filter_map(|name| machine.agents.get(name.split(':').next().unwrap_or(name)))
+            .filter(|agent| agent.enabled)
+            .filter(|a| {
+                request["different"] != true
+                    || request["builder_adapter"].as_str() != Some(a.adapter.as_str())
+            })
+            .flat_map(|a| a.accounts.iter())
+            .filter(|name| machine.accounts.contains_key(*name))
+            .collect::<std::collections::BTreeSet<_>>();
+        run["eligible_accounts"] = json!(accounts);
+    }
+    drop(store);
+    Ok(
+        json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"stages":stages,"projects_usage":projects_usage,"events":events,"run_details":details,"account_sessions":sessions,"routing_log":route_log,
+        "reviews":reviews,"health":foreman::health::view(core,project)?,"ready":records::ready::list(&path)?,
+        "direction":std::fs::read_to_string(path.join(".factory/direction.md"))?,
+        "decisions":foreman::report::decisions(&path)?,"budget_overhead":config.budget.overhead,
+        "audit_rate":config.audit.rate,"limits":machine.limits,"sittings":machine.owner,
+        "sample_limit":10000,"sample_truncated":samples.len()==10000}),
+    )
+}
+fn bounded(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(256 * 1024)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+pub fn item(core: &Foreman, project: &str, id: &str) -> Result<Value> {
+    let path = core.store()?.project_path(project)?;
+    let record = records::item::load(&path)?
+        .into_iter()
+        .find(|(_, i)| i.id == id)
+        .context("unknown item")?;
+    let runs = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .filter(|r| r.project == project && r.item == id)
+        .collect::<Vec<_>>();
+    let mut evidence = Vec::new();
+    for run in &runs {
+        let Some(branch) = &run.branch else { continue };
+        let worktree = core
+            .home
+            .join("worktrees")
+            .join(project)
+            .join(branch.replace('/', "-"));
+        let log_path = format!(".factory/work/{}.md", branch.replace('/', "-"));
+        let work_log =
+            bounded(&worktree.join(&log_path)).or_else(|| bounded(&path.join(&log_path)));
+        let checks = git::git(&worktree, &["rev-parse", "--absolute-git-dir"])
+            .ok()
+            .and_then(|d| bounded(&Path::new(d.trim()).join("holt-checks.txt")));
+        let diff = git::git(
+            &path,
+            &[
+                "diff",
+                "--stat",
+                &format!("main...{branch}"),
+                "--",
+                ".",
+                ":!.factory",
+            ],
+        )
+        .ok();
+        evidence.push(
+            json!({"run":run.id,"step":run.step,"work_log":work_log,"checks":checks,"diff":diff}),
+        );
+    }
+    let history = git::git(
+        &path,
+        &[
+            "log",
+            "-12",
+            "--format=%h %ad %s",
+            "--date=short",
+            "--",
+            record
+                .0
+                .strip_prefix(&path)?
+                .to_str()
+                .context("item path")?,
+        ],
+    )?;
+    Ok(
+        json!({"evidence":evidence,"history":history,"report":foreman::report::with_evidence(core,project,id)?}),
+    )
+}
+pub fn project_config(core: &Foreman, method: &str, p: &Value) -> Result<Value> {
+    let (name, path) = project(core, p)?;
+    if method == "project_config" {
+        return Ok(json!({"text":std::fs::read_to_string(path.join(config::PATH))?}));
+    }
+    let lock = core.repo_lock(&name)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    foreman::owner::clean_main(&path)?;
+    if method == "check_project" {
+        crate::sync_agents::run(&path, false)?;
+        foreman::run::commit(
+            &path,
+            "Refresh agent files for project checks",
+            &[
+                ".factory",
+                ".agents",
+                ".claude",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "GEMINI.md",
+            ],
+        )?;
+        return Ok(json!({"output":foreman::run::check(&path,"standard")?}));
+    }
+    let text = required(p, "text")?;
+    ProjectConfig::parse(text)?;
+    records::write_atomic(&path.join(config::PATH), text)?;
+    foreman::run::commit(
+        &path,
+        "Owner: update project configuration",
+        &[config::PATH],
+    )?;
+    core.notify();
+    Ok(json!(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn account_windows_use_scheduler_anchors_and_never_invent_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state::Store::open(dir.path()).unwrap();
+        let now: jiff::Timestamp = "2026-12-01T10:00Z".parse().unwrap();
+        let account = config::Account::default();
+        foreman::pace::initialise(&store, "a", &account, now).unwrap();
+        store.db.execute("INSERT INTO usage(at,account,units,input,output) VALUES('2026-12-01T10:01Z','a',120,100,20)",[]).unwrap();
+        let at: jiff::Timestamp = "2026-12-01T10:02Z".parse().unwrap();
+        let data = foreman::pace::telemetry(&store, "a", &account, at).unwrap();
+        assert_eq!(data["windows"][0]["used"], 120.);
+        assert_eq!(data["windows"][0]["reset"], "2026-12-01T15:00:00Z");
+        assert_eq!(data["windows"][0]["learned"], false);
+        assert_eq!(data["reserved"], 0.);
+    }
+    #[test]
+    fn monthly_telemetry_uses_the_same_utc_month_boundary_as_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state::Store::open(dir.path()).unwrap();
+        let account = config::Account {
+            windows: vec![],
+            monthly_cap_usd: Some(10.),
+            ..config::Account::default()
+        };
+        store.db.execute("INSERT INTO usage(at,account,units) VALUES('2026-11-30T23:59:00Z','paid',2),('2026-12-01T00:01:00Z','paid',0.5),('2026-12-02T00:00:00Z','paid',3)",[]).unwrap();
+        let now = "2026-12-01T00:02:00Z".parse().unwrap();
+        let measured = foreman::pace::telemetry(&store, "paid", &account, now).unwrap();
+        assert_eq!(measured["month_used"], 0.5);
+        assert!(foreman::pace::can_finish(&store, "paid", &account, 1., now).unwrap());
+    }
+}

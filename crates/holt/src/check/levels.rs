@@ -17,6 +17,14 @@ pub fn run(
     level: Option<&str>,
     routes_only: bool,
 ) -> Result<u8> {
+    if !routes_only {
+        super::stale::run(repo, config)?;
+        crate::foreman::resource::check(repo, config, level.unwrap_or(config.default_level()))?;
+        if let Err(e) = crate::records::worklog::check(repo) {
+            eprintln!("{e:#}");
+            return Ok(2);
+        }
+    }
     let mut results = Vec::new();
     if !routes_only {
         let steps = match config.level(level.unwrap_or(config.default_level())) {
@@ -88,16 +96,27 @@ pub fn route_notes<'a>(config: &'a ProjectConfig, changed: &[String]) -> Result<
 /// can't fix never traps it, and a state already checked green is not run again.
 pub fn stop(repo: &Path) -> Result<u8> {
     let status = git::git(repo, &["status", "--porcelain"])?;
-    if status.trim().is_empty() {
+    let step_branch =
+        crate::records::worklog::step_branch(git::git(repo, &["branch", "--show-current"])?.trim())
+            .is_some();
+    if status.trim().is_empty() && !step_branch {
         return Ok(0);
     }
-    // shortcut: an edit to an untracked file's contents doesn't change the hash; hash those files if it matters.
+    // Include untracked bytes and HEAD: both can change while porcelain stays identical.
     let mut h = DefaultHasher::new();
     (
         status,
         git::git(repo, &["diff", "HEAD"]).unwrap_or_default(),
     )
         .hash(&mut h);
+    git::git(repo, &["rev-parse", "HEAD"])
+        .unwrap_or_default()
+        .hash(&mut h);
+    for file in git::git(repo, &["ls-files", "--others", "--exclude-standard"])?.lines() {
+        std::fs::read(repo.join(file))
+            .unwrap_or_default()
+            .hash(&mut h);
+    }
     let hash = format!("{:016x}", h.finish());
     let mark = repo
         .join(git::git(repo, &["rev-parse", "--git-dir"])?.trim())

@@ -1,0 +1,238 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use serde_json::Value;
+use std::{path::PathBuf, process::Command};
+use tauri::{Emitter, Manager};
+#[tauri::command]
+fn show_main_now(app: tauri::AppHandle) {
+    show_main(&app);
+}
+#[tauri::command]
+async fn api(method: String, params: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        holt::api::call(&method, params).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+fn binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let resource = app
+        .path()
+        .resource_dir()
+        .map_err(|e| e.to_string())?
+        .join("bin/holt");
+    if resource.exists() {
+        return Ok(resource);
+    }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/holt");
+    if dev.exists() {
+        return Ok(dev);
+    }
+    Err("Bundled foreman is missing".into())
+}
+#[tauri::command]
+async fn start_foreman(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move||{
+        let binary=binary(&app)?;
+        let bin=binary.parent().ok_or("binary folder missing")?;
+        let path=std::env::var("PATH").unwrap_or_default();
+        let home=std::env::var("HOME").map_err(|e|e.to_string())?;
+        let app_codex="/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
+        let path=format!("{}:{home}/.cargo/bin:{home}/.local/bin:/usr/local/bin:/opt/homebrew/bin:{app_codex}:{path}",bin.display());
+        let out=Command::new(&binary).args(["foreman","install"]).env("PATH",path).output().map_err(|e|e.to_string())?;
+        if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).into_owned());}
+        for _ in 0..50 {if holt::api::call("status",serde_json::json!({})).is_ok(){return Ok(());}std::thread::sleep(std::time::Duration::from_millis(100));}
+        Err("Foreman did not start; check ~/.holt/foreman.log".into())
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn subscribe(app: tauri::AppHandle) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        let mut cursor = 0i64;
+        loop {
+            if let Ok(home) = holt::config::home() {
+                if let Ok(mut stream) =
+                    std::os::unix::net::UnixStream::connect(home.join("holt.sock"))
+                {
+                    let request =
+                        serde_json::json!({"id":1,"method":"subscribe","params":{"after":cursor}});
+                    if writeln!(stream, "{request}").is_ok() {
+                        for line in BufReader::new(stream).lines() {
+                            let Ok(line) = line else {
+                                break;
+                            };
+                            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                                if let Some(event) = v.get("event") {
+                                    cursor = event["id"].as_i64().unwrap_or(cursor);
+                                    let _ = app.emit("holt://event", event);
+                                    if let Ok(needs) =
+                                        holt::api::call("needs_you", serde_json::json!({}))
+                                    {
+                                        if let Some(tray) = app.tray_by_id("factory") {
+                                            let count = needs.as_array().map_or(0, Vec::len);
+                                            let title = if count > 0 {
+                                                format!("Holt · {count}")
+                                            } else {
+                                                "Holt".into()
+                                            };
+                                            let _ = tray.set_title(Some(&title));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+}
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+#[tauri::command]
+fn open_main(app: tauri::AppHandle, project: Option<String>, item: Option<String>) {
+    show_main(&app);
+    if let Some(popover) = app.get_webview_window("popover") {
+        let _ = popover.hide();
+    }
+    let _ = app.emit_to(
+        "main",
+        "holt://navigate",
+        serde_json::json!({"project":project,"item":item}),
+    );
+}
+fn tray_image() -> tauri::image::Image<'static> {
+    let mut rgba = vec![0; 22 * 22 * 4];
+    for y in 0..22 {
+        for x in 0..22 {
+            let dx = x as f64 - 10.5;
+            let dy = y as f64 - 10.;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ink = y >= 19
+                || (y >= 10 && (x == 1 || x == 2 || x == 7 || x == 14 || x == 19 || x == 20))
+                || (y < 10 && ((8.5..10.).contains(&r) || (3.5..5.).contains(&r)));
+            if ink {
+                rgba[(y * 22 + x) * 4 + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, 22, 22)
+}
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            use tauri::{
+                menu::{Menu, MenuItem},
+                tray::TrayIconBuilder,
+            };
+            let show =
+                MenuItem::with_id(app, "show", "Show Holt", true, Some("CmdOrCtrl+Shift+H"))?;
+            let pause = MenuItem::with_id(app, "pause", "Pause all projects", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Holt", true, Some("CmdOrCtrl+Q"))?;
+            let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "popover",
+                tauri::WebviewUrl::App("index.html?popover=1".into()),
+            )
+            .title("Holt quick view")
+            .inner_size(420., 560.)
+            .resizable(false)
+            .decorations(false)
+            .visible(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .build()?;
+            TrayIconBuilder::with_id("factory")
+                .icon_templated(tray_image())
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        position,
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(pop) = app.get_webview_window("popover") {
+                            if pop.is_visible().unwrap_or(false) {
+                                let _ = pop.hide();
+                            } else {
+                                let scale = pop.scale_factor().unwrap_or(1.);
+                                let mut x = (position.x - 210. * scale).max(0.);
+                                if let Ok(Some(m)) = pop.current_monitor() {
+                                    x = x.min(
+                                        (m.position().x as f64 + m.size().width as f64
+                                            - 420. * scale)
+                                            .max(0.),
+                                    );
+                                }
+                                let _ = pop.set_position(tauri::PhysicalPosition::new(
+                                    x,
+                                    position.y + 12. * scale,
+                                ));
+                                let _ = pop.show();
+                                let _ = pop.set_focus();
+                                let _ = app.emit_to("popover", "holt://refresh", ());
+                            }
+                        }
+                    }
+                })
+                .title("Holt")
+                .tooltip("Holt software factory")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main(app),
+                    "pause" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            if let Err(error) = holt::api::call("pause", serde_json::json!({})) {
+                                let _ = app.emit("holt://error", error.to_string());
+                            }
+                        });
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            show_main(app.handle());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "popover" && matches!(event, tauri::WindowEvent::Focused(false)) {
+                let _ = window.hide();
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            api,
+            start_foreman,
+            subscribe,
+            open_main,
+            show_main_now
+        ])
+        .build(tauri::generate_context!())
+        .expect("Holt could not start")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
+}

@@ -1,3 +1,7 @@
+---
+kind: reference
+paths: [app/**, crates/holt/src/api/**]
+---
 # Holt — user flows
 
 How the owner uses Holt day to day, through the app (§13), the CLI and notifications. The spec is the source of
@@ -39,10 +43,10 @@ In **Add project**, or `holt init` in the repo:
    and check commands it finds.
 2. **Review the detected config:** check levels, dependency manifests, irreversible paths, risk levels, `needs`
    (§6, §7.4, §8). Fix anything it guessed wrong.
-3. **Brief the direction.** Write the main idea in a few lines, and any vision, pillars, priorities or no-gos you
-   already have. A worker reads it and the repo and drafts every section of direction.md, marking what it inferred
-   and asking at most three questions. Approve it, edit and approve, or ask for a redraft with a note. This is the
-   document that steers everything, so nothing runs until you approve it.
+3. **Talk through the direction.** Write the main idea in a few lines. The brain reads it and the repo, drafts every
+   section of direction.md and asks at most three questions. Reply as many times as you like; each reply redrafts.
+   Approve when it is right, or write it yourself instead. This is the document that steers everything, so
+   nothing runs until you approve it. Changing it later proposes rejections for ideas that no longer fit.
 4. **Check.** The app runs `sync-agents` and `check` and shows what fails; fix it until it's green.
 5. **Set the share** against your other projects.
 6. **Start.** A new project waits, paused, until you press Start (`holt resume <project>`); it needs an approved
@@ -100,7 +104,7 @@ When: the review comes up in Needs you, batched, so you do this in one sitting r
 When: a build reaches something irreversible: a migration, a new dependency, a public API or wire shape (§6).
 
 1. The question arrives in the next batch; the notification opens it: the choice, two or three options, a recommendation.
-2. Pick an option, or write your own answer. Only that item waits; everything else kept going.
+2. Pick an option, write your own answer, or park the item with a reason. Only that item waits; everything else kept going.
 3. The answer is recorded and the step resumes. The merge queue refuses an unapproved irreversible change, so nothing slips past.
 
 ## 7. Unstick a failed item
@@ -156,3 +160,13 @@ record `ok`, or `missed` with a note. `missed` tightens review for that risk lev
 
 Pushes tell you something waits, with enough to judge whether it's urgent. Answering happens at the machine: the
 app and CLI reach the foreman only through its local socket, so Holt has nothing exposed to the network.
+
+
+### Review recovery
+
+A completed review job has a separate verdict: **approved** or **changes requested**. Changes requested keeps
+an approved item in its implementation lifecycle; it does not reject the idea. Failed reviews offer **Retry
+review · keep code**, which rechecks the existing branch and requests a new model review without a coding
+agent. Deterministic check output is attached to the reviewed commit. Returning an owner step to workers
+preserves its branch and restores its planned/queued state. Individual idea approvals remove the corresponding
+entry from any pending batch while leaving other ideas available.

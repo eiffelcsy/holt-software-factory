@@ -1,0 +1,9 @@
+# Vendor-specific generated files live in data, not the core.
+imports: [CLAUDE.md, GEMINI.md]
+settings: .claude/settings.json
+skills_link: .claude/skills
+hooks:
+  Stop:
+    - hooks: [{ type: command, command: 'holt check --stop', timeout: 120 }]
+  SubagentStop:
+    - hooks: [{ type: command, command: 'holt check --stop', timeout: 120 }]

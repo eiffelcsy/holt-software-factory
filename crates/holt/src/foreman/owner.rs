@@ -1,0 +1,656 @@
+//! Owner actions use the same serialized project writes and merge checks as workers.
+use super::{run, Foreman};
+use crate::{
+    git,
+    records::{self, frontmatter},
+    state::now,
+};
+use anyhow::{ensure, Context, Result};
+use std::path::Path;
+pub fn clean_main(repo: &Path) -> Result<()> {
+    ensure!(
+        git::git(repo, &["branch", "--show-current"])?.trim() == "main",
+        "project must be on main"
+    );
+    ensure!(
+        super::run::source_status(repo)?.trim().is_empty(),
+        "commit or stash owner changes first"
+    );
+    Ok(())
+}
+pub fn take(core: &Foreman, project: &str, id: &str, step: Option<u32>, owner: bool) -> Result<()> {
+    let lock = core.repo_lock(project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let repo = core.store()?.project_path(project)?;
+    clean_main(&repo)?;
+    let (path, item) = records::item::load(&repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == id)
+        .context("unknown item")?;
+    let mut text = std::fs::read_to_string(&path)?;
+    let mut found = false;
+    for s in &item.steps {
+        if step.map_or(true, |n| s.n == n)
+            && matches!(
+                s.status,
+                records::item::Status::Planned | records::item::Status::Building
+            )
+        {
+            found = true;
+            text = frontmatter::set_step_field(
+                &text,
+                s.n,
+                "owner",
+                if owner { "true" } else { "false" },
+            )?;
+        }
+    }
+    ensure!(found, "no matching step");
+    let runs: Vec<_> = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .filter(|r| {
+            !matches!(r.status.as_str(), "merged" | "cancelled")
+                && r.project == project
+                && r.item == id
+                && step.map_or(true, |n| r.step == n || (owner && r.stage == "review"))
+        })
+        .collect();
+    for r in &runs {
+        ensure!(
+            !matches!(
+                r.status.as_str(),
+                "starting" | "running" | "checking" | "merging"
+            ),
+            "stop run {} before taking its step",
+            r.id
+        );
+    }
+    for r in &runs {
+        if let Some(pid) = r.pid {
+            let token: Option<String> = core.store()?.db.query_row(
+                "SELECT process_token FROM run WHERE id=?1",
+                [r.id],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                super::recovery::stop(pid, token.as_deref()),
+                "inspect the previous worker before taking ownership"
+            );
+        }
+    }
+    // A cancelled owner-take run is historical; make the returned step ready again and
+    // carry its worktree forward so scheduling cannot discard partial implementation.
+    let mut returned = Vec::new();
+    if !owner {
+        let history = core.store()?.runs(false)?;
+        for s in item.steps.iter().filter(|s| {
+            step.map_or(true, |n| s.n == n)
+                && matches!(
+                    s.status,
+                    records::item::Status::Planned | records::item::Status::Building
+                )
+        }) {
+            if history.iter().any(|r| {
+                r.project == project
+                    && r.item == id
+                    && r.step == s.n
+                    && r.stage == "build"
+                    && !matches!(r.status.as_str(), "cancelled" | "merged")
+            }) {
+                continue;
+            }
+            text = frontmatter::set_step_field(&text, s.n, "status", "planned")?;
+            let previous = history.iter().find(|r| {
+                r.project == project
+                    && r.item == id
+                    && r.step == s.n
+                    && r.stage == "build"
+                    && r.status == "cancelled"
+                    && r.branch.is_some()
+            });
+            returned.push((s.n, previous.and_then(|r| r.branch.clone())));
+        }
+        if !returned.is_empty()
+            && item
+                .steps
+                .iter()
+                .filter(|s| !returned.iter().any(|(n, _)| *n == s.n))
+                .all(|s| s.status != records::item::Status::Building)
+        {
+            text = frontmatter::set_field(&text, "status", "planned")?;
+        }
+    }
+    records::write_atomic(&path, &text)?;
+    crate::views::run(&repo, false)?;
+    run::commit(
+        &repo,
+        &format!(
+            "{} {id}",
+            if owner {
+                "Owner takes"
+            } else {
+                "Owner returns"
+            }
+        ),
+        &[".factory"],
+    )?;
+    for r in runs {
+        if owner {
+            core.change(r.id, "cancelled", "owner took step")?;
+        }
+    }
+    for (step, branch) in returned {
+        let run = core.store()?.enqueue(project, id, step)?;
+        if let Some(branch) = branch {
+            core.store()?.db.execute(
+                "UPDATE run SET branch=?2 WHERE id=?1",
+                rusqlite::params![run, branch],
+            )?;
+        }
+    }
+    core.store()?
+        .event(Some(project), if owner { "take" } else { "give" }, id)?;
+    core.notify();
+    Ok(())
+}
+pub fn note(core: &Foreman, project: &str, branch: &str, note: &str) -> Result<()> {
+    let path = core
+        .home
+        .join("worktrees")
+        .join(project)
+        .join(branch.replace('/', "-"))
+        .join(format!(".factory/work/{}.md", branch.replace('/', "-")));
+    if path.exists() {
+        let text = std::fs::read_to_string(&path)?;
+        let text = frontmatter::set_field(&text, "updated", &now())?;
+        records::write_atomic(&path, &format!("{text}\nOwner: {note}\n"))?;
+    }
+    Ok(())
+}
+
+/// Owner review is available while a model review has not started; it never skips checks.
+pub fn approve_review(core: &Foreman, id: i64, note: &str, expected_diff: &str) -> Result<()> {
+    ensure!(!note.trim().is_empty(), "review note required");
+    let parent = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == id)
+        .context("run missing")?;
+    let lock = core.repo_lock(&parent.project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let repo = core.store()?.project_path(&parent.project)?;
+    let diff = git::git(
+        &repo,
+        &[
+            "diff",
+            &format!(
+                "main...{}",
+                parent.branch.as_deref().context("branch missing")?
+            ),
+            "--",
+            ".",
+            ":!.factory",
+        ],
+    )?;
+    ensure!(
+        diff == expected_diff,
+        "code diff changed since you opened the review"
+    );
+    let mut store = core.store()?;
+    let runs = store.runs(false)?;
+    ensure!(
+        runs.iter()
+            .any(|r| r.id == id && r.status == "waiting_review"),
+        "build is not waiting for review"
+    );
+    let review = runs
+        .iter()
+        .find(|r| r.project == parent.project && r.item == parent.item && r.stage == "review")
+        .context("review missing")?;
+    ensure!(
+        review.status == "queued",
+        "model review already started; wait for it to finish"
+    );
+    store.change(review.id, "cancelled", "owner performed review")?;
+    let question = store.ask(
+        &parent.project,
+        "review",
+        Some(&parent.item),
+        Some(parent.step),
+        &serde_json::json!({"run":id,"diff":diff,"report":note,"owner":true}),
+    )?;
+    store.db.execute("UPDATE needs_you SET answer='approve',answered_at=?2,shown_at=coalesce(shown_at,?2) WHERE id=?1",rusqlite::params![question,now()])?;
+    store.event(Some(&parent.project), "owner_review", note)?;
+    store.change(id, "passed", "owner reviewed queued diff")?;
+    drop(store);
+    core.notify();
+    Ok(())
+}
+
+/// Replan only the failed step; completed work and the item's outcomes remain authoritative.
+pub fn split(core: &Foreman, project: &str, id: &str, step: u32) -> Result<i64> {
+    let lock = core.repo_lock(project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let repo = core.store()?.project_path(project)?;
+    clean_main(&repo)?;
+    let runs = core.store()?.runs(false)?;
+    let failed = runs
+        .iter()
+        .find(|r| {
+            r.project == project
+                && r.item == id
+                && r.step == step
+                && r.stage == "build"
+                && r.status == "needs_owner"
+        })
+        .context("only a failed build step can be split")?;
+    ensure!(
+        !runs.iter().any(|r| r.project == project
+            && r.item == id
+            && (r.step > step
+                || matches!(
+                    r.status.as_str(),
+                    "running" | "starting" | "checking" | "merging"
+                ))),
+        "later steps or workers already have history; resolve them first"
+    );
+    let (path, item) = records::item::load(&repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == id)
+        .context("item missing")?;
+    ensure!(item.steps.iter().any(|s| s.n == step), "step missing");
+    let text =
+        frontmatter::set_step_field(&std::fs::read_to_string(&path)?, step, "owner", "true")?;
+    records::write_atomic(&path, &text)?;
+    run::commit(
+        &repo,
+        &format!("Request smaller steps for {id}/{step}"),
+        &[".factory"],
+    )?;
+    core.change(
+        failed.id,
+        "cancelled",
+        "replaced by an owner-requested split",
+    )?;
+    let stage = super::stage::enqueue_owner(
+        core,
+        project,
+        id,
+        "plan",
+        &serde_json::json!({"split_step":step,"failed_run":failed.id,"instruction":"Replace ONLY this failed step with two to ten strictly smaller steps. Preserve the original item's outcomes, completed steps, and later steps. Return the normal plan JSON; n values are local to the replacement."}),
+    )?;
+    core.store()?
+        .event(Some(project), "split_requested", &format!("{id}/{step}"))?;
+    core.store()?.db.execute("UPDATE needs_you SET answer='split',answered_at=?4 WHERE project=?1 AND item=?2 AND step=?3 AND kind='failed' AND answered_at IS NULL",rusqlite::params![project,id,step,now()])?;
+    core.notify();
+    Ok(stage)
+}
+
+/// Import a committed owner branch into an isolated worktree and the normal checked merge queue.
+pub fn submit(
+    core: &std::sync::Arc<Foreman>,
+    project: &str,
+    item_id: &str,
+    step: u32,
+    source: &str,
+) -> Result<i64> {
+    let lock = core.repo_lock(project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let repo = core.store()?.project_path(project)?;
+    clean_main(&repo)?;
+    ensure!(source != "main", "choose the owner branch");
+    git::git(&repo, &["check-ref-format", "--branch", source])?;
+    let source_head = git::git(
+        &repo,
+        &["rev-parse", "--verify", &format!("refs/heads/{source}")],
+    )?;
+    ensure!(
+        git::git(
+            &repo,
+            &["merge-base", "--is-ancestor", source_head.trim(), "main"]
+        )
+        .is_err(),
+        "branch has no unmerged work"
+    );
+    let (path, item) = records::item::load(&repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == item_id)
+        .context("item missing")?;
+    let target = item
+        .steps
+        .iter()
+        .find(|s| s.n == step)
+        .context("step missing")?;
+    ensure!(
+        target.owner
+            && matches!(
+                target.status,
+                records::item::Status::Planned | records::item::Status::Building
+            ),
+        "take ownership of an unfinished step first"
+    );
+    ensure!(
+        item.steps.iter().filter(|s| s.n < step).all(|s| matches!(
+            s.status,
+            records::item::Status::Built | records::item::Status::Shipped
+        )),
+        "finish earlier steps first"
+    );
+    let runs = core.store()?.runs(false)?;
+    ensure!(
+        !runs.iter().any(|r| r.project == project
+            && r.item == item_id
+            && r.step == step
+            && !matches!(r.status.as_str(), "cancelled" | "needs_owner" | "merged")),
+        "stop or resolve the existing step run first"
+    );
+    for r in runs.iter().filter(|r| {
+        r.project == project && r.item == item_id && r.step == step && r.status == "needs_owner"
+    }) {
+        core.change(r.id, "cancelled", "replaced by owner submission")?;
+    }
+    let text = frontmatter::set_field(&std::fs::read_to_string(&path)?, "status", "building")?;
+    records::write_atomic(
+        &path,
+        &frontmatter::set_step_field(&text, step, "status", "building")?,
+    )?;
+    crate::views::run(&repo, false)?;
+    run::commit(
+        &repo,
+        &format!("Verify owner work {item_id}/{step}"),
+        &[".factory"],
+    )?;
+    let id = core.store()?.enqueue(project, item_id, step)?;
+    let branch = format!("owner/{item_id}-{step}-{id}");
+    let worktree = core
+        .home
+        .join("worktrees")
+        .join(project)
+        .join(branch.replace('/', "-"));
+    std::fs::create_dir_all(worktree.parent().context("worktree parent")?)?;
+    core.store()?.db.execute(
+        "UPDATE run SET status='checking',branch=?2,agent='owner' WHERE id=?1",
+        rusqlite::params![id, branch],
+    )?;
+    let background = core.clone();
+    let project_owned = project.to_string();
+    let item_owned = item_id.to_string();
+    let source_owned = source.to_string();
+    let branch_owned = branch.clone();
+    let head_owned = source_head.trim().to_string();
+    std::thread::spawn(move || {
+        let _ = verify_submission(
+            &background,
+            id,
+            &project_owned,
+            &item_owned,
+            step,
+            &source_owned,
+            &head_owned,
+            &repo,
+            &branch_owned,
+            &worktree,
+        );
+    });
+    core.notify();
+    Ok(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_submission(
+    core: &std::sync::Arc<Foreman>,
+    id: i64,
+    project: &str,
+    item_id: &str,
+    step: u32,
+    source: &str,
+    source_head: &str,
+    repo: &Path,
+    branch: &str,
+    worktree: &Path,
+) -> Result<i64> {
+    let lock = core.repo_lock(project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let ensure_checking = || -> Result<()> {
+        let status: String =
+            core.store()?
+                .db
+                .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+        ensure!(status == "checking", "owner verification stopped");
+        Ok(())
+    };
+    let outcome = (|| -> Result<()> {
+        ensure_checking()?;
+        git::git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                worktree.to_str().context("worktree path")?,
+                source_head,
+            ],
+        )?;
+        ensure_checking()?;
+        if git::git(
+            worktree,
+            &[
+                "-c",
+                "user.name=Holt",
+                "-c",
+                "user.email=holt@localhost",
+                "rebase",
+                "main",
+            ],
+        )
+        .is_err()
+        {
+            let _ = git::git(worktree, &["rebase", "--abort"]);
+            anyhow::bail!("resolve owner branch conflicts before resubmitting");
+        }
+        let machine = crate::config::MachineConfig::load(&core.home)?;
+        let config = crate::config::ProjectConfig::load(repo)?;
+        let resources = super::resource::locks(&machine, &config, &["build", "quick", "standard"])
+            .context("required runner or device unavailable")?;
+        ensure!(
+            core.store()?.claim(id, &resources)?,
+            "a required device is in use; resubmit later"
+        );
+        run::check_for(worktree, "quick", core, id)?;
+        let checks = run::check_for(worktree, "standard", core, id)?;
+        let dir = git::git(worktree, &["rev-parse", "--absolute-git-dir"])?;
+        records::write_atomic(&Path::new(dir.trim()).join("holt-checks.txt"), &checks)?;
+        let diff = git::git(
+            repo,
+            &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
+        )?;
+        let config = crate::config::ProjectConfig::load(repo)?;
+        let findings = crate::check::irreversible::detect(repo, "main", branch, &config)?;
+        let mut store = core.store()?;
+        let status: String =
+            store
+                .db
+                .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+        ensure!(status == "checking", "owner verification stopped");
+        for kind in ["review", "irreversible"] {
+            let q=store.ask(project,kind,Some(item_id),Some(step),&serde_json::json!({"run":id,"diff":diff,"findings":findings,"owner":true,"report":format!("Owner submits {source} at {source_head}")}))?;
+            let answer = if kind == "review" {
+                "approve".to_string()
+            } else {
+                serde_json::json!({"approved":findings.iter().map(|f|&f.fingerprint).collect::<Vec<_>>()} ).to_string()
+            };
+            store.db.execute(
+                "UPDATE needs_you SET answer=?2,answered_at=?3 WHERE id=?1",
+                rusqlite::params![q, answer, now()],
+            )?;
+        }
+        store.event(
+            Some(project),
+            "owner_submission",
+            &format!("{source}: {source_head}"),
+        )?;
+        store.change(id, "passed", "owner branch verified")?;
+        Ok(())
+    })();
+    if let Err(error) = outcome {
+        run::fail(core, id, &format!("{error:#}"), 1)?;
+        return Err(error);
+    }
+    core.notify();
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn owner_approval_is_bound_to_the_opened_diff_and_cancels_only_a_queued_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git::git(&repo, &["init", "-b", "main"]).unwrap();
+        std::fs::write(repo.join("code"), "before").unwrap();
+        run::commit(&repo, "initial", &["."]).unwrap();
+        git::git(&repo, &["switch", "-c", "change"]).unwrap();
+        std::fs::write(repo.join("code"), "after").unwrap();
+        run::commit(&repo, "code", &["."]).unwrap();
+        git::git(&repo, &["switch", "main"]).unwrap();
+        let core = Foreman::open(&dir.path().join("home")).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path) VALUES('test',?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let parent = core.store().unwrap().enqueue("test", "T-1", 1).unwrap();
+        let review = core
+            .store()
+            .unwrap()
+            .enqueue_stage("test", "T-1", "review")
+            .unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='waiting_review',branch='change' WHERE id=?1",
+                [parent],
+            )
+            .unwrap();
+        let diff = git::git(&repo, &["diff", "main...change", "--", ".", ":!.factory"]).unwrap();
+        assert!(approve_review(&core, parent, "reviewed", "stale diff").is_err());
+        approve_review(&core, parent, "reviewed checks and implementation", &diff).unwrap();
+        let runs = core.store().unwrap().runs(false).unwrap();
+        assert_eq!(
+            runs.iter().find(|r| r.id == parent).unwrap().status,
+            "passed"
+        );
+        assert_eq!(
+            runs.iter().find(|r| r.id == review).unwrap().status,
+            "cancelled"
+        );
+        assert!(approve_review(&core, parent, "again", &diff).is_err());
+    }
+    #[test]
+    fn owner_submit_respects_stop_before_background_verification_advances() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git::git(&repo, &["init", "-b", "main"]).unwrap();
+        std::fs::write(repo.join("code"), "before").unwrap();
+        run::commit(&repo, "initial", &["."]).unwrap();
+        git::git(&repo, &["switch", "-c", "owner-work"]).unwrap();
+        std::fs::write(repo.join("code"), "after").unwrap();
+        run::commit(&repo, "owner", &["."]).unwrap();
+        let head = git::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        git::git(&repo, &["switch", "main"]).unwrap();
+        let core = Foreman::open(&dir.path().join("home")).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path) VALUES('test',?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let id = core.store().unwrap().enqueue("test", "T-1", 1).unwrap();
+        let branch = format!("owner/T-1-1-{id}");
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='interrupted',branch=?2,agent='owner' WHERE id=?1",
+                rusqlite::params![id, branch],
+            )
+            .unwrap();
+        let worktree = dir.path().join("home/worktrees/test/owner-T-1-1");
+        std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+        let err = verify_submission(
+            &core,
+            id,
+            "test",
+            "T-1",
+            1,
+            "owner-work",
+            head.trim(),
+            &repo,
+            &branch,
+            &worktree,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("owner verification stopped"));
+        assert!(!worktree.exists());
+        assert_eq!(
+            core.store()
+                .unwrap()
+                .runs(false)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .status,
+            "interrupted"
+        );
+    }
+}
+
+#[cfg(test)]
+mod clean_main_tests {
+    #[test]
+    fn finder_metadata_does_not_block_owner_or_review_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(dir.path().join(".DS_Store"), "finder").unwrap();
+        super::clean_main(dir.path()).unwrap();
+        std::fs::write(dir.path().join("owner.txt"), "owner").unwrap();
+        assert!(super::clean_main(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("commit or stash"));
+    }
+}
