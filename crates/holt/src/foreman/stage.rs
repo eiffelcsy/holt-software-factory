@@ -63,6 +63,9 @@ struct Priority {
     effort: Effort,
     pillar: Option<String>,
     duplicate_of: Option<String>,
+    /// A proposed rejection reason; the owner confirms it in the idea review.
+    #[serde(default)]
+    off_direction: Option<String>,
 }
 pub fn enqueue(
     core: &Foreman,
@@ -128,7 +131,7 @@ fn schema(stage: &str) -> &'static str {
             r#"{"ideas":[{"title":"...","body":"...","impact":"M","effort":"S","pillar":null,"source_urls":[]}],"notes":"source-grounded background; label anything inferred"}"#
         }
         _ => {
-            r#"{"items":[{"id":"H-1","impact":"H","effort":"S","pillar":null,"duplicate_of":null}]}"#
+            r#"{"items":[{"id":"H-1","impact":"H","effort":"S","pillar":null,"duplicate_of":null,"off_direction":null}]}"#
         }
     }
 }
@@ -292,6 +295,17 @@ pub fn execute(
         "direction changed; stage must retry"
     );
     crate::check::stale::run(&repo, &ProjectConfig::load(&repo)?)?;
+    let proposed: serde_json::Map<String, Value> = output["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Some((
+                i["id"].as_str()?.to_string(),
+                json!(i["off_direction"].as_str()?),
+            ))
+        })
+        .collect();
     apply(core, &repo, &r, &initial, &direction, &request, output)?;
     crate::views::run(&repo, false)?;
     crate::check::stale::run(&repo, &ProjectConfig::load(&repo)?)?;
@@ -324,7 +338,7 @@ pub fn execute(
                 "ideas",
                 None,
                 None,
-                &json!({"items":items.iter().map(|i|&i.id).collect::<Vec<_>>(),"ideas":items}),
+                &json!({"items":items.iter().map(|i|&i.id).collect::<Vec<_>>(),"ideas":items,"proposed_reject":proposed}),
             )?;
         }
     }
@@ -458,7 +472,7 @@ fn apply(
                 value["questions"].as_array().is_some_and(|q| q.len() <= 3),
                 "at most three questions"
             );
-            core.store()?.ask(&r.project,"direction",None,None,&json!({"draft":draft,"base":direction,"generated":true,"questions":value["questions"]}))?;
+            core.store()?.ask(&r.project,"direction",None,None,&json!({"draft":draft,"base":direction,"generated":true,"questions":value["questions"],"request":request}))?;
         }
         "research" => {
             crate::check::stale::no_time_estimate(&serde_json::to_string(&value)?)?;
@@ -517,6 +531,10 @@ fn apply(
                 );
                 if let Some(p) = &p.pillar {
                     ensure!(pillars.contains(p), "unknown pillar");
+                }
+                if let Some(reason) = &p.off_direction {
+                    ensure!(!reason.trim().is_empty(), "empty off_direction reason");
+                    crate::check::stale::no_time_estimate(reason)?;
                 }
                 let mut text = frontmatter::set_field(
                     old,

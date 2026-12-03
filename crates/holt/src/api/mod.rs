@@ -1311,10 +1311,35 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
     let payload: Value = serde_json::from_str(&payload)?;
     let path = core.store()?.project_path(&name)?;
     match kind.as_str() {
+        "direction" if answer == "redraft" => {
+            ensure!(
+                payload["generated"] == true,
+                "only a drafted direction can be redrafted"
+            );
+            let note = p["note"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .context("tell the brain what to change")?;
+            let mut thread = payload["request"]["thread"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            thread.push(
+                json!({"draft":payload["draft"],"questions":payload["questions"],"owner":note}),
+            );
+            foreman::stage::enqueue(
+                core,
+                &name,
+                "@direction",
+                "direction",
+                &json!({"brief":payload["request"]["brief"],"thread":thread,
+                    "revise":"Revise the last draft in thread to answer the owner's latest reply. Keep what they did not ask to change."}),
+            )?;
+        }
         "direction" => {
             ensure!(
                 answer == "approve",
-                "edit direction and approve, or leave it pending"
+                "edit direction and approve, redraft with a note, or leave it pending"
             );
             let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
             if payload["generated"] == true {
@@ -1340,6 +1365,20 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 "UPDATE project SET approved_direction=?2 WHERE name=?1",
                 params![name, text],
             )?;
+            // A new direction can strand old ideas: propose rejections for the owner's idea review.
+            let open = records::item::load(&path)?
+                .iter()
+                .any(|(_, i)| matches!(i.status, Status::Idea | Status::Considering));
+            if open {
+                let _ = foreman::stage::enqueue(
+                    core,
+                    &name,
+                    "@prioritise",
+                    "prioritise",
+                    &json!({"reason":"direction changed",
+                        "prune":"For every open idea, set off_direction to a one-line reason when it no longer fits the new direction, else null."}),
+                );
+            }
         }
         "irreversible" | "review" => {
             ensure!(

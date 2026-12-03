@@ -1636,6 +1636,115 @@ fn malformed_stage_output_is_reformatted_on_the_repair_route() {
     assert_eq!(item["record"]["steps"][0]["title"], "Implement");
 }
 #[test]
+fn direction_drafts_take_owner_replies_until_approved() {
+    let d = tempfile::tempdir().unwrap();
+    let output = json!({"vision":"A useful tool","pillars":[{"name":"clarity","description":"Keep it understandable"}],"now":"Ship the first part","never":"Never publish secrets","questions":["Who uses it?"]});
+    let agents = json!({"brain":{"adapter":stage_adapter(&d.path().join("brain"),output),"accounts":["test"]}});
+    let (home, path, _daemon) = stage_project(d.path(), agents);
+    let draft = |home: &Path| {
+        api(home, "needs_you", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "direction")
+            .cloned()
+    };
+    let first = api(
+        &home,
+        "draft_direction",
+        json!({"project":"trial","brief":"A useful tool"}),
+    );
+    wait_stage(&home, &first["run"]);
+    let one = draft(&home).unwrap();
+    assert_eq!(
+        request(&home, "answer", json!({"id":one["id"],"answer":"redraft"}))["ok"],
+        false,
+        "a redraft needs the owner's reply"
+    );
+    api(
+        &home,
+        "answer",
+        json!({"id":one["id"],"answer":"redraft","note":"Solo developers"}),
+    );
+    let second = api(&home, "runs", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["stage"] == "direction")
+        .map(|r| r["id"].clone())
+        .max_by_key(|id| id.as_i64())
+        .unwrap();
+    wait_stage(&home, &second);
+    let request = std::fs::read_to_string(home.join(format!("requests/{second}.json"))).unwrap();
+    assert!(
+        request.contains("Solo developers") && request.contains("A useful tool"),
+        "{request}"
+    );
+    let two = draft(&home).unwrap();
+    assert_ne!(two["id"], one["id"]);
+    assert_eq!(
+        two["payload"]["request"]["thread"][0]["owner"],
+        "Solo developers"
+    );
+    api(&home, "answer", json!({"id":two["id"],"answer":"approve"}));
+    assert!(std::fs::read_to_string(path.join(".factory/direction.md"))
+        .unwrap()
+        .contains("A useful tool"));
+}
+#[test]
+fn approving_a_new_direction_proposes_rejections_for_the_idea_review() {
+    let d = tempfile::tempdir().unwrap();
+    let output = json!({"items":[{"id":"T-1","impact":"L","effort":"S","pillar":null,"duplicate_of":null,"off_direction":"Not part of the new direction"}]});
+    let agents = json!({"brain":{"adapter":stage_adapter(&d.path().join("brain"),output),"accounts":["test"]}});
+    let (home, _path, _daemon) = stage_project(d.path(), agents);
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Old idea"}),
+    );
+    let text = "# Direction\n\n## Vision\nNew\n## Pillars\n- **Focus**: one thing\n## Now\nOne\n## Never\nNone\n";
+    api(
+        &home,
+        "write_direction",
+        json!({"project":"trial","text":text}),
+    );
+    let need = api(&home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "direction")
+        .cloned()
+        .unwrap();
+    api(&home, "answer", json!({"id":need["id"],"answer":"approve"}));
+    // Editing direction pauses the project; the prune runs once the owner starts it again.
+    api(&home, "resume", json!({"project":"trial"}));
+    let until = Instant::now() + Duration::from_secs(10);
+    let ideas = loop {
+        let needs = api(&home, "needs_you", json!({}));
+        if let Some(n) = needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["kind"] == "ideas")
+        {
+            break n.clone();
+        }
+        assert!(
+            Instant::now() < until,
+            "no idea review: {}",
+            api(&home, "runs", json!({}))
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(
+        ideas["payload"]["proposed_reject"]["T-1"],
+        "Not part of the new direction"
+    );
+    // Nothing is rejected until the owner confirms it.
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["status"], "considering");
+}
+#[test]
 fn reservations_are_pushed_and_skipped_by_other_machines() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
