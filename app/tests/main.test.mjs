@@ -308,8 +308,14 @@ test('Usage refresh rereads telemetry through the native API',async()=>{
 test('Setup edits the global worker cap with explicit shared-usage guidance',async()=>{
  const {node,hooks,responses}=await app();responses.machine_config={agents:{},accounts:{},runners:{},devices:{},limits:{max_parallel_runs:3,run_max_tokens:1000,run_timeout_seconds:60}};hooks.state.config=structuredClone(responses.machine_config);
  await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/Maximum active workers/);assert.match(node('#content').innerHTML,/consume more tokens sooner/);
- node('#max-parallel-runs').value='10';node('#run-max-tokens').value='2000';node('#run-timeout-seconds').value='120';await hooks.act('save-limits-settings',{});
- assert.equal(responses.machine_config.limits.max_parallel_runs,10);assert.equal(responses.machine_config.limits.run_max_tokens,2000);assert.equal(responses.machine_config.limits.run_timeout_seconds,120);
+ node('#max-parallel-runs').value='10';node('#run-max-tokens').value='2000';node('#run-timeout-seconds').value='120';node('#autonomy').value='full';await hooks.act('save-limits-settings',{});
+ assert.equal(responses.machine_config.autonomy,'full');assert.equal(responses.machine_config.limits.max_parallel_runs,10);assert.equal(responses.machine_config.limits.run_max_tokens,2000);assert.equal(responses.machine_config.limits.run_timeout_seconds,120);
+});
+
+test('Setup shows fail-safe billing per account and the autonomy mode',async()=>{
+ const {node,hooks,responses}=await app();responses.machine_config={agents:{claude:{adapter:'claude',accounts:['personal']},custom:{adapter:'openai-compatible',accounts:['key'],secret_ref:'holt-custom:x'}},accounts:{personal:{windows:['5h']},key:{windows:['5h']}},runners:{},devices:{}};hooks.state.config=structuredClone(responses.machine_config);
+ await hooks.act('view',{dataset:{view:'setup'}});const html=node('#content').innerHTML;
+ assert.match(html,/Auto · subscription/);assert.match(html,/Auto · api/);assert.match(html,/Split · plan on your clicks/);
 });
 
 test('existing custom API connections can enable builds without replacing their Keychain reference',async()=>{
