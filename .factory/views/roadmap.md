@@ -3,6 +3,7 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
+| H-17 | Live acceptance of holt-agent-claude for every stage | H | S | 3.00 | planned |
 | H-4 | Work log, stop check, adapters, a real agent switch | H | S | 3.00 | planned |
 | H-13 | Runners, needs, device locks | H | S–M | 2.00 | planned |
 | H-5 | Foreman core | H | M | 1.50 | planned |

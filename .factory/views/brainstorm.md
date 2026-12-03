@@ -3,6 +3,5 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-17 | Live acceptance of holt-agent-claude for every stage | H | S | 3.00 | considering |
 | H-19 | Bounded isolated daemon soak as recorded H-5/H-7 evidence | M | S | 2.00 | considering |
 | H-18 | Prove mid-step agent switch through the shared branch and work log (H-4) | M | S–M | 1.33 | considering |
