@@ -24,6 +24,18 @@ plan; the foreman validates and applies its typed output before scheduling the b
 available. Direction can be drafted from a brief and still requires approval. Board also offers research and
 prioritisation; only approved ideas become work. Health displays measured history.
 
+Automatic research is opt-in per project by adding `research: {every_seconds: N, idea_floor: N}` to
+`.factory/config.yaml`. When fewer than `idea_floor` ideas are waiting and the interval has elapsed,
+the research route proposes up to ten ideas; issue import also adds ideas. Every generated idea goes to
+**Needs you** with **Approve and plan** / reject controls. Approval alone starts read-only planning;
+the validated plan then enters the normal build, review, merge and optional release queue.
+
+Set **Setup → Worker capacity → Maximum active workers** from 1 to 32. This is a global cap across
+build and proposal stages, not extra provider quota: pacing, reserves, cooldowns, devices and GitHub
+checks can still make fewer active. Raising it increases concurrency and total token consumption; it
+does not reset or multiply any subscription allowance. The same route may reuse one account only as
+pacing permits, while multiple enabled accounts/connections can be pooled.
+
 Direction and Docs save through the daemon and make Git commits. Editing direction pauses the project until its
 new draft is approved. Failed runs offer Retry; inspect their worktrees and `.git`-directory check/error logs.
 

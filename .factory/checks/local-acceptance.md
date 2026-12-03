@@ -286,3 +286,14 @@ reported present via metadata-only status/test calls. Unit acceptance covers ref
 interactive migration and prompting remain local Keychain checks rather than hosted CI inputs. Full
 suite: 123 Rust tests and 39 frontend tests pass; Rustfmt and Clippy pass. Installed app rebuilt,
 signed and reopened.
+
+## Worker capacity and idea automation — 2026-12-03
+
+Setup now exposes and saves the global `limits.max_parallel_runs` from 1 to 32, with run-token and
+timeout fields. The cap covers build and proposal workers and remains subordinate to account pacing,
+reserves, cooldowns, runner/device locks and hosted checks. Automatic research remains opt-in through
+project `research.every_seconds` and `research.idea_floor`; it creates at most ten ideas per research
+batch, which are presented for owner approval before exact-head planning and building.
+
+Acceptance: 123 Rust tests and 40 frontend tests pass; Rustfmt and Clippy pass. The capacity UI test
+saves 10 workers and verifies the shared-usage warning.

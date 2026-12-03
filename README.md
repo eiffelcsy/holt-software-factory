@@ -44,6 +44,9 @@ node --experimental-vm-modules --test app/tests/main.test.mjs
    unavailable accounts and cooling-down subscriptions. It chooses among the remaining eligible route members,
    preserving the task branch and work log when it changes models after a recognisable quota/rate-limit signal.
    Hard limits are never bypassed by **Start now**.
+   Set **Setup → Worker capacity** to allow 1–32 simultaneous runs. More workers can use more tokens
+   sooner; provider pacing, cooldowns and account allowances remain binding. Add project research
+   settings to let Holt discover ideas automatically; generated ideas still wait for your approval.
 4. Add an idea on **Board**. Approve its plan, then **Start project** on Bridge. Holt schedules the implementation,
    checks the exact commit, requests model review when needed, merges locally or through a PR, and asks you to
    approve a release version. Approved PR-mode releases push `main` and the tag, then create the GitHub release.

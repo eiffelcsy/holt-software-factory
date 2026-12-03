@@ -305,6 +305,13 @@ test('Usage refresh rereads telemetry through the native API',async()=>{
  const {hooks,calls}=await app();await hooks.act('view',{dataset:{view:'usage'}});const before=calls.filter(([,a])=>a?.method==='ui_snapshot').length;await hooks.act('refresh',{});assert.equal(calls.filter(([,a])=>a?.method==='ui_snapshot').length,before+1);
 });
 
+test('Setup edits the global worker cap with explicit shared-usage guidance',async()=>{
+ const {node,hooks,responses}=await app();responses.machine_config={agents:{},accounts:{},runners:{},devices:{},limits:{max_parallel_runs:3,run_max_tokens:1000,run_timeout_seconds:60}};hooks.state.config=structuredClone(responses.machine_config);
+ await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/Maximum active workers/);assert.match(node('#content').innerHTML,/consume more tokens sooner/);
+ node('#max-parallel-runs').value='10';node('#run-max-tokens').value='2000';node('#run-timeout-seconds').value='120';await hooks.act('save-limits-settings',{});
+ assert.equal(responses.machine_config.limits.max_parallel_runs,10);assert.equal(responses.machine_config.limits.run_max_tokens,2000);assert.equal(responses.machine_config.limits.run_timeout_seconds,120);
+});
+
 test('existing custom API connections can enable builds without replacing their Keychain reference',async()=>{
  const {node,hooks,responses}=await app();
  responses.machine_config={agents:{custom:{adapter:'holt-agent-custom',secret_ref:'keychain-reference',stages:['plan','review'],accounts:['api'],enabled:true}},accounts:{api:{reserve:0}},runners:{},devices:{}};
