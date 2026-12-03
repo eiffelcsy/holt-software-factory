@@ -224,7 +224,9 @@ fn custom_provider_base_url_stores_only_a_keychain_reference() {
     let config = std::fs::read_to_string(home.join("config.yaml")).unwrap();
     assert!(!config.contains("disposable-test-key"));
     assert!(!result.to_string().contains("disposable-test-key"));
-    let encoded = service.strip_prefix("dev.holt.custom.").unwrap();
+    let encoded = service
+        .strip_prefix("dev.holt.custom.v2.")
+        .unwrap_or_else(|| service.strip_prefix("dev.holt.custom.").unwrap());
     let decoded = (0..encoded.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())

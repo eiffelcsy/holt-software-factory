@@ -18,6 +18,7 @@ fn endpoint(reference: &str) -> Result<String> {
     let encoded = service
         .strip_prefix("dev.holt.custom.")
         .context("invalid custom connection")?;
+    let encoded = encoded.strip_prefix("v2.").unwrap_or(encoded);
     ensure!(encoded.len() % 2 == 0, "invalid custom endpoint encoding");
     let bytes = (0..encoded.len())
         .step_by(2)

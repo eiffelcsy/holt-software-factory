@@ -272,3 +272,17 @@ tag exists.
 Evidence: <https://github.com/shiangking/holt-demo-autonomous-20261202/pull/1> and
 <https://github.com/shiangking/holt-demo-autonomous-20261202/releases/tag/v0.6.0>. Repository is
 private. No credentials are stored in project configuration or worker environments.
+
+## Stable custom-API Keychain access — 2026-12-03
+
+Replaced direct Security framework reads and writes, whose ACL was bound to an unstable ad-hoc Holt
+binary, with `/usr/bin/security` plus an Apple-signed Keychain item owner. Secrets are sent to the
+tool on stdin as hexadecimal by `-X`; no secret appears in argv or logs. Status and Test methods
+inspect metadata only. New connections use `dev.holt.custom.v2.*`; `get` migrates a legacy item once,
+and reads/writes accept both old and stable references.
+
+The currently configured DeepSeek and GLM custom connections were migrated through the new backend and
+reported present via metadata-only status/test calls. Unit acceptance covers reference compatibility;
+interactive migration and prompting remain local Keychain checks rather than hosted CI inputs. Full
+suite: 123 Rust tests and 39 frontend tests pass; Rustfmt and Clippy pass. Installed app rebuilt,
+signed and reopened.

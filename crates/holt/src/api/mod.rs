@@ -478,13 +478,20 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let mut out = serde_json::Map::new();
             for (name, agent) in config.agents {
                 let reference = agent.secret_ref.as_deref().unwrap_or_default();
+                let reference = reference.replace("dev.holt.custom.", "dev.holt.custom.v2.");
+                let present = reference
+                    .split_once('/')
+                    .is_some_and(|(service, account)| crate::keychain::has(service, account));
                 out.insert(
                     name,
                     crate::adapter::call_with_env::<_, Value>(
                         &agent.adapter,
                         "status",
                         &json!({}),
-                        &[("HOLT_SECRET_REF", reference)],
+                        &[
+                            ("HOLT_SECRET_REF", &reference),
+                            ("HOLT_SECRET_PRESENT", if present { "1" } else { "0" }),
+                        ],
                     )
                     .unwrap_or_else(|e| json!({"installed":false,"error":e.to_string()})),
                 );
@@ -493,6 +500,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "adapter_status" => {
             let reference = p["secret_ref"].as_str();
+            let stable_reference = reference
+                .map(|reference| reference.replace("dev.holt.custom.", "dev.holt.custom.v2."));
             let present = reference
                 .and_then(|reference| reference.split_once('/'))
                 .is_some_and(|(service, account)| crate::keychain::has(service, account));
@@ -501,7 +510,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "status",
                 &json!({}),
                 &[
-                    ("HOLT_SECRET_REF", reference.unwrap_or_default()),
+                    (
+                        "HOLT_SECRET_REF",
+                        stable_reference.as_deref().unwrap_or_default(),
+                    ),
                     ("HOLT_SECRET_PRESENT", if present { "1" } else { "0" }),
                 ],
             )
@@ -540,7 +552,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let id = id_preview(name);
             ensure!(!id.is_empty(), "connection name needs letters or numbers");
             let service = format!(
-                "dev.holt.custom.{}",
+                "dev.holt.custom.v2.{}",
                 endpoint
                     .as_bytes()
                     .iter()
@@ -672,20 +684,33 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 agent.secret_ref.is_some(),
                 "only custom connections can be tested"
             );
-            let present = agent
-                .secret_ref
-                .as_deref()
-                .and_then(|reference| reference.split_once('/'))
-                .is_some_and(|(service, account)| crate::keychain::has(service, account));
             let reference = agent
                 .secret_ref
                 .as_deref()
                 .context("custom Keychain reference")?;
+            let (configured_service, account) = reference
+                .split_once('/')
+                .context("custom Keychain reference")?;
+            let service = if configured_service.starts_with("dev.holt.custom.v2.") {
+                configured_service.to_string()
+            } else {
+                configured_service.replace("dev.holt.custom.", "dev.holt.custom.v2.")
+            };
+            let reference = if reference.starts_with("dev.holt.custom.v2.") {
+                reference.to_string()
+            } else {
+                reference.replace("dev.holt.custom.", "dev.holt.custom.v2.")
+            };
+            let present = crate::keychain::has(&service, account);
             let endpoint = agent
                 .secret_ref
                 .as_deref()
                 .and_then(|r| r.split_once('/'))
-                .and_then(|(service, _)| service.strip_prefix("dev.holt.custom."))
+                .and_then(|(service, _)| {
+                    service
+                        .strip_prefix("dev.holt.custom.v2.")
+                        .or_else(|| service.strip_prefix("dev.holt.custom."))
+                })
                 .and_then(|encoded| {
                     (0..encoded.len())
                         .step_by(2)
@@ -699,7 +724,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "status",
                 &json!({}),
                 &[
-                    ("HOLT_SECRET_REF", reference),
+                    ("HOLT_SECRET_REF", &reference),
                     ("HOLT_SECRET_PRESENT", if present { "1" } else { "0" }),
                 ],
             )

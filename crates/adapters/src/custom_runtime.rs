@@ -326,7 +326,9 @@ impl Tools {
                     .env("RUSTUP_AUTO_INSTALL", "0")
                     .env("RUSTUP_NO_UPDATE_CHECK", "1");
                 let cargo_home = temp.join("cargo");
-                fs::create_dir(&cargo_home)?;
+                if !cargo_home.exists() {
+                    fs::create_dir(&cargo_home)?;
+                }
                 for cache in ["registry", "git"] {
                     let source = home.join(".cargo").join(cache);
                     if source.exists() {

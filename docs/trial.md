@@ -197,3 +197,11 @@ and Holt opens a pull request only after local verification. The remote CI check
 successfully at the recorded head before Holt merges the PR. Merge updates local `main`; the release
 approval then pushes the release commit and tag, creates the GitHub release and closes linked issues.
 The GitHub CLI login stays in its own credential store and is not exposed to worker commands.
+
+### Stable Keychain access
+
+Custom API keys are stored through Apple's system Security tool, so rebuilding Holt's ad-hoc-signed
+app or foreman no longer changes the Keychain trust identity. macOS may prompt once when an existing
+legacy item is migrated; new and migrated items can then be read by normal Holt requests without a
+password prompt. Status and **Test** inspect Keychain metadata and never read the key. Credentials
+remain out of configuration, command arguments, logs and worker environments.

@@ -49,9 +49,10 @@ node --experimental-vm-modules --test app/tests/main.test.mjs
    approve a release version. Approved PR-mode releases push `main` and the tag, then create the GitHub release.
 
 See [the trial guide](docs/trial.md) for controls, troubleshooting, provider behavior and exact acceptance limits.
-The demo is practical but not a signed consumer release: rebuilding the ad-hoc-signed app can trigger another
-macOS Keychain permission prompt. The default trial database is disposable and ignored by Git; switch to your
-normal `~/.holt` state only after reviewing the trial guide.
+The demo is practical but not a signed consumer release. Custom API keys are stored through Apple's
+stable system Security tool, so rebuilding the ad-hoc-signed app does not change their Keychain access
+identity. The default trial database is disposable and ignored by Git; switch to your normal `~/.holt`
+state only after reviewing the trial guide.
 
 Real Codex planning, builds, checks, local merges, direction, research, prioritisation, review recovery, owner
 work and releases have passed acceptance. The demo has seven passing Node tests. GitHub issue import, PR/check

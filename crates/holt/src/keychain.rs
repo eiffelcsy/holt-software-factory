@@ -1,196 +1,239 @@
-//! macOS Keychain storage for owner-defined model credentials.
+//! Owner-defined model credentials stored through Apple's stable Security tool.
+//!
+//! Holt itself is ad-hoc signed during development. Binding Keychain ACLs directly
+//! to a rebuilt Holt binary makes macOS prompt after every build. Items written via
+//! `/usr/bin/security` are instead trusted to Apple's stably signed tool, while Holt
+//! never puts a secret in an argv, config file, log or adapter event.
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+const SECURITY: &str = "/usr/bin/security";
+const CUSTOM_PREFIX: &str = "dev.holt.custom.";
+const STABLE_PREFIX: &str = "dev.holt.custom.v2.";
+
 #[cfg(not(target_os = "macos"))]
-pub fn get(_: &str, _: &str) -> anyhow::Result<String> {
-    anyhow::bail!("custom model Keychain storage requires macOS")
+pub fn get(_: &str, _: &str) -> Result<String> {
+    bail!("custom model Keychain storage requires macOS")
 }
 #[cfg(not(target_os = "macos"))]
-pub fn set(_: &str, _: &str, _: &str) -> anyhow::Result<()> {
-    anyhow::bail!("custom model Keychain storage requires macOS")
+pub fn set(_: &str, _: &str, _: &str) -> Result<()> {
+    bail!("custom model Keychain storage requires macOS")
 }
 #[cfg(not(target_os = "macos"))]
 pub fn has(_: &str, _: &str) -> bool {
     false
 }
 #[cfg(not(target_os = "macos"))]
-pub fn delete(_: &str, _: &str) -> anyhow::Result<()> {
+pub fn delete(_: &str, _: &str) -> Result<()> {
+    Ok(())
+}
+#[cfg(not(target_os = "macos"))]
+pub fn ensure_stable(_: &str, _: &str) -> Result<()> {
+    get("", "")
+}
+
+#[cfg(target_os = "macos")]
+fn stable_service(service: &str) -> Result<String> {
+    if service.starts_with(STABLE_PREFIX) {
+        return Ok(service.into());
+    }
+    let encoded = service
+        .strip_prefix(CUSTOM_PREFIX)
+        .context("invalid custom connection")?;
+    ensure!(
+        encoded.len() >= 2
+            && encoded.len() % 2 == 0
+            && encoded.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid custom endpoint encoding"
+    );
+    Ok(format!("{STABLE_PREFIX}{encoded}"))
+}
+
+#[cfg(target_os = "macos")]
+fn legacy_service(service: &str) -> String {
+    service.replace(STABLE_PREFIX, CUSTOM_PREFIX)
+}
+
+#[cfg(target_os = "macos")]
+fn metadata_exists(service: &str, account: &str) -> bool {
+    Command::new(SECURITY)
+        .args(["find-generic-password", "-s", service, "-a", account])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "macos")]
+fn read_through_security(service: &str, account: &str) -> Result<Option<String>> {
+    let output = Command::new(SECURITY)
+        .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+        .stdin(Stdio::null())
+        .output()
+        .context("run system Keychain lookup")?;
+    if output.status.success() {
+        let secret = String::from_utf8(output.stdout)
+            .context("Keychain returned invalid UTF-8")?
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        ensure!(!secret.is_empty(), "Keychain returned an empty API key");
+        return Ok(Some(secret));
+    }
+    let error = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if error.contains("could not be found") || error.contains("item not found") {
+        Ok(None)
+    } else {
+        bail!("Keychain access failed; unlock Keychain or allow the one-time migration")
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_through_security(service: &str, account: &str, secret: &str) -> Result<()> {
+    ensure!(
+        !service.contains(['\r', '\n']) && !account.contains(['\r', '\n']) && !secret.is_empty(),
+        "invalid Keychain fields"
+    );
+    let encoded = secret
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let command = format!("add-generic-password -U -s {service} -a {account} -X {encoded}\n");
+    let mut child = Command::new(SECURITY)
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("start system Keychain writer")?;
+    {
+        let mut input = child.stdin.take().context("Keychain writer stdin")?;
+        input
+            .write_all(command.as_bytes())
+            .context("write Keychain command")?;
+    }
+    let output = child.wait_with_output()?;
+    ensure!(
+        output.status.success() || metadata_exists(service, account),
+        "Keychain save failed; approve the one-time system Keychain request"
+    );
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-mod imp {
-    use anyhow::{ensure, Result};
-    use std::{ffi::c_void, ptr};
-    type Status = i32;
-    type Item = *mut c_void;
-    const SUCCESS: Status = 0;
-    const NOT_FOUND: Status = -25300;
-
-    #[link(name = "Security", kind = "framework")]
-    extern "C" {
-        fn SecKeychainAddGenericPassword(
-            keychain: *mut c_void,
-            service_len: u32,
-            service: *const u8,
-            account_len: u32,
-            account: *const u8,
-            password_len: u32,
-            password: *const c_void,
-            item: *mut Item,
-        ) -> Status;
-        fn SecKeychainFindGenericPassword(
-            keychain: *mut c_void,
-            service_len: u32,
-            service: *const u8,
-            account_len: u32,
-            account: *const u8,
-            password_len: *mut u32,
-            password: *mut *mut c_void,
-            item: *mut Item,
-        ) -> Status;
-        fn SecKeychainItemModifyAttributesAndData(
-            item: Item,
-            attributes: *const c_void,
-            length: u32,
-            data: *const c_void,
-        ) -> Status;
-        fn SecKeychainItemDelete(item: Item) -> Status;
-        fn SecKeychainItemFreeContent(attributes: *const c_void, data: *mut c_void) -> Status;
+fn delete_exact(service: &str, account: &str) -> Result<()> {
+    let output = Command::new(SECURITY)
+        .args(["delete-generic-password", "-s", service, "-a", account])
+        .stdin(Stdio::null())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
     }
-
-    fn find(service: &str, account: &str) -> Result<Option<Item>> {
-        let mut item = ptr::null_mut();
-        let status = unsafe {
-            SecKeychainFindGenericPassword(
-                ptr::null_mut(),
-                service.len() as u32,
-                service.as_ptr(),
-                account.len() as u32,
-                account.as_ptr(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &mut item,
-            )
-        };
-        if status == NOT_FOUND {
-            return Ok(None);
-        }
-        ensure!(status == SUCCESS, "Keychain lookup failed ({status})");
-        Ok(Some(item))
-    }
-
-    pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
-        if let Some(item) = find(service, account)? {
-            let status = unsafe {
-                SecKeychainItemModifyAttributesAndData(
-                    item,
-                    ptr::null(),
-                    secret.len() as u32,
-                    secret.as_ptr().cast(),
-                )
-            };
-            if status == SUCCESS {
-                return Ok(());
-            }
-            unsafe {
-                SecKeychainItemDelete(item);
-            }
-        }
-        let mut item = ptr::null_mut();
-        let status = unsafe {
-            SecKeychainAddGenericPassword(
-                ptr::null_mut(),
-                service.len() as u32,
-                service.as_ptr(),
-                account.len() as u32,
-                account.as_ptr(),
-                secret.len() as u32,
-                secret.as_ptr().cast(),
-                &mut item,
-            )
-        };
-        ensure!(status == SUCCESS, "Keychain save failed ({status})");
-        Ok(())
-    }
-
-    pub fn has(service: &str, account: &str) -> bool {
-        get(service, account).is_ok_and(|secret| !secret.is_empty())
-    }
-
-    pub fn get(service: &str, account: &str) -> Result<String> {
-        let mut length = 0;
-        let mut data = ptr::null_mut();
-        let status = unsafe {
-            SecKeychainFindGenericPassword(
-                ptr::null_mut(),
-                service.len() as u32,
-                service.as_ptr(),
-                account.len() as u32,
-                account.as_ptr(),
-                &mut length,
-                &mut data,
-                ptr::null_mut(),
-            )
-        };
-        if status == SUCCESS {
-            let secret = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length as usize) };
-            let secret = String::from_utf8(secret.to_vec())?;
-            unsafe {
-                SecKeychainItemFreeContent(ptr::null(), data);
-            }
-            Ok(secret)
-        } else {
-            anyhow::bail!("Keychain lookup failed ({status})")
-        }
-    }
-
-    pub fn delete(service: &str, account: &str) -> Result<()> {
-        if let Some(item) = find(service, account)? {
-            let status = unsafe { SecKeychainItemDelete(item) };
-            ensure!(status == SUCCESS, "Keychain delete failed ({status})");
-        }
-        Ok(())
-    }
+    let error = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    ensure!(
+        error.contains("could not be found") || error.contains("item not found"),
+        "Keychain delete failed"
+    );
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{delete, get, has, set};
+pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
+    write_through_security(service, account, secret)
+}
+
+#[cfg(target_os = "macos")]
+pub fn get(service: &str, account: &str) -> Result<String> {
+    let secure = stable_service(service)?;
+    if let Some(secret) = read_through_security(&secure, account)? {
+        return Ok(secret);
+    }
+    let source = if service.starts_with(STABLE_PREFIX) {
+        legacy_service(service)
+    } else {
+        service.to_string()
+    };
+    let Some(secret) = read_through_security(&source, account)? else {
+        bail!("API key is missing from macOS Keychain")
+    };
+    write_through_security(&secure, account, &secret)
+        .context("migrate API key to stable Keychain access")?;
+    Ok(secret)
+}
+
+#[cfg(target_os = "macos")]
+pub fn has(service: &str, account: &str) -> bool {
+    metadata_exists(service, account) || metadata_exists(&legacy_service(service), account)
+}
+
+#[cfg(target_os = "macos")]
+pub fn ensure_stable(service: &str, account: &str) -> Result<()> {
+    let secure = stable_service(service)?;
+    if metadata_exists(&secure, account) {
+        return Ok(());
+    }
+    get(service, account).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+pub fn delete(service: &str, account: &str) -> Result<()> {
+    let secure = stable_service(service)?;
+    delete_exact(&secure, account)?;
+    if secure != service {
+        delete_exact(service, account)?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
-    #[test]
     #[cfg(target_os = "macos")]
-    #[ignore = "requires interactive Keychain approval; validated locally once"]
-    fn dummy_keychain_secret_is_stored_read_and_deleted() {
-        let service = "dev.holt.custom.keychain-test";
-        let account = "owner-test";
-        let _ = std::process::Command::new("security")
-            .args(["delete-generic-password", "-s", service, "-a", account])
-            .output();
-        super::set(service, account, "dummy-keychain-secret-123").unwrap();
-        assert!(super::has(service, account));
-        let output = std::process::Command::new("security")
-            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+    #[test]
+    fn stable_service_keeps_the_existing_reference_compatible() {
+        assert_eq!(
+            super::stable_service("dev.holt.custom.68747470733a2f2f6578616d706c65").unwrap(),
+            "dev.holt.custom.v2.68747470733a2f2f6578616d706c65"
+        );
+        assert!(super::stable_service("dev.holt.other.1234").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "interactive owner Keychain migration check"]
+    fn legacy_secret_migrates_once_and_then_reads_without_holt_acl() {
+        let legacy = "dev.holt.custom.68747470733a2f2f6d6967726174652e6578616d706c65";
+        let stable = super::stable_service(legacy).unwrap();
+        let account = "migration-test";
+        let _ = super::delete(legacy, account);
+        let output = std::process::Command::new(super::SECURITY)
+            .args([
+                "add-generic-password",
+                "-U",
+                "-s",
+                legacy,
+                "-a",
+                account,
+                "-w",
+                "legacy-secret",
+            ])
             .output()
             .unwrap();
         assert!(output.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            "dummy-keychain-secret-123"
-        );
-        super::set(service, account, "updated-keychain-secret-456").unwrap();
-        let updated = std::process::Command::new("security")
-            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+        assert_eq!(super::get(legacy, account).unwrap(), "legacy-secret");
+        let first = std::process::Command::new(super::SECURITY)
+            .args(["find-generic-password", "-s", &stable, "-a", account, "-w"])
             .output()
             .unwrap();
         assert_eq!(
-            String::from_utf8_lossy(&updated.stdout).trim(),
-            "updated-keychain-secret-456"
+            String::from_utf8_lossy(&first.stdout).trim(),
+            "legacy-secret"
         );
-        let cleanup = std::process::Command::new("security")
-            .args(["delete-generic-password", "-s", service, "-a", account])
-            .output()
-            .unwrap();
-        assert!(cleanup.status.success());
-        assert!(!super::has(service, account));
+        assert_eq!(super::get(legacy, account).unwrap(), "legacy-secret");
+        super::delete(legacy, account).unwrap();
+        assert!(!super::metadata_exists(&stable, account));
     }
 }
