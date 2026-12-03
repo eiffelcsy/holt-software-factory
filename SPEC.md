@@ -25,8 +25,9 @@ A holt is an otter's den.
    build (§11).
 9. **Stack-agnostic.** Any project with code in git, from web apps to firmware to trading systems. Holt knows no
    language, build tool or platform; `config.yaml` names the commands, manifests and resources a project needs.
-10. **Brain and muscle.** Subscription accounts never run unattended (vendor terms); they think, only when the owner
-   clicks. Autonomous runs use API-key accounts only (§7.9).
+10. **Brain and muscle.** Subscription accounts never run unattended (vendor terms): they run only when the owner
+   acts, and nothing they start is retried or chained without another owner action. Autonomous runs use API-key
+   accounts only (§7.9).
 
 ## 2. Roles
 
@@ -366,8 +367,8 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
 
 ### 7.9 Brain and muscle
 
-Subscription plans (Claude, ChatGPT, Gemini) may not be driven unattended, so every account has a `billing`, and
-the foreman enforces in code who may start a run on it:
+Subscription plans (Claude, ChatGPT, Gemini) are for a person's own attended use, so every account has a `billing`,
+and the foreman enforces in code who may start a run on it. Prompts never decide this.
 
 ```yaml
 autonomy: split           # ~/.holt/config.yaml: split (default) | full
@@ -376,19 +377,28 @@ accounts:
   deepseek:   { billing: api, monthly_cap_usd: 50 }
 ```
 
-- **`billing`**: `subscription` or `api`. Omitted, an account with `windows` is `subscription`, else `api`.
-- **Subscription runs** start only from an owner action (a button, or the chat box) and run at once: one action,
-  the runs it names, never queued for later, never chained into another run. The foreman, timers and automatic
-  stages never pick a subscription account.
-- **Brain stages**: direction, research, prioritise, plan and review. **Muscle stages**: build, and the automatic
-  per-step review in verify (§8).
-- **`split`**: brain stages run only on owner action, on any account; muscle stages run automatically on `api`
-  accounts only. Research and prioritise lose their automatic trigger and become buttons; approving an idea is
-  the click that runs its plan. An automatic review with no `api` reviewer waits in Needs you as a **Review**
-  button. A step whose route has no `api` account waits with that reason.
-- **`full`**: every stage is automatic, on `api` accounts only. Owner actions may still use subscriptions.
-- A route (§7.4) names models; the stage's trigger filters its accounts. A mid-run limit hit falls through only
-  to accounts the same trigger allows.
+- **`billing`**: `subscription` or `api`. Omitted, it fails safe: an account used by a CLI agent adapter is
+  `subscription`; one used only by an owner-defined API connection is `api`. An API key used through a CLI says
+  `billing: api` explicitly.
+- **Owner action**: a click in the app, a CLI command, or an MCP tool call from the owner's own session. It starts
+  the runs it names at once, ahead of automatic work and outside soft pacing (hard caps, cooldowns and locks
+  still hold). If the parallel cap is full they wait at most 15 minutes, then expire and show "click again".
+  Runs started on approving an idea batch, a direction or a release are that click's runs, including the
+  direction prune; a project paused at that moment runs them on its Start click instead.
+- **Subscription runs** start only from an owner action. They are never retried, repaired, reviewed or continued
+  automatically: a failure, a malformed answer or a follow-up stage on a subscription account comes straight to
+  Needs you (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner
+  action. A mid-run limit hit falls through only to accounts the same trigger allows.
+- **Brain stages**: direction, research, prioritise, plan and owner-requested review. **Muscle**: build, the
+  automatic per-step review in verify (§8), and the format repair of any stage answer (`route.repair`).
+- **`split`** (default): brain stages run on owner action, on any account, typically the subscriptions. Muscle runs
+  automatically on `api` accounts only. Research and prioritise lose their timer and become buttons. A step whose
+  route has no `api` account waits with that reason and a **Start now** button (an owner action, so a subscription
+  may run it); its verify review then needs an `api` reviewer or waits as a **Review** button.
+- **`full`**: every stage, brain included, runs automatically, on `api` accounts only. Owner actions may still use
+  subscriptions.
+- **Visible**: Setup shows each account's billing and the mode; Now and Usage say which runs were owner-started and
+  why automatic work waits. With no `api` account, split mode still works fully by clicks.
 
 ## 8. Verification and review
 
@@ -698,25 +708,11 @@ GitHub release completion (S): in PR mode, publication pushes the release commit
 
 Worker capacity and idea automation (S): expose the machine-wide active-run cap from 1 to 32 and explain shared quota effects. Automatic research remains opt-in through project `research.every_seconds` and `research.idea_floor`; generated ideas enter the owner-review gate, and only approved ideas proceed to exact-head planning followed by normal build/review/merge/release routing.
 
-Brain/muscle split (M, H-15): account `billing` and machine `autonomy: split | full` (§7.9). The scheduler and
-fall-through drop subscription accounts for every automatic start; owner-action endpoints start brain runs at
-once; split mode removes automatic research/prioritise and parks unroutable reviews as owner buttons. Accept with
-a test that no timer-started run ever lands on a subscription account, in both modes.
-
-Owner feedback fixes (S): irreversible and review gates can be parked with a reason, which cancels the waiting
-build and leaves `main` untouched. Idea rejection and parking offer suggested reasons. Button rows share one size,
-selects are square, list rows pad their hover, account removal is a compact confirm also reachable from Models, the
-project share is labelled a unitless weight, and the Dock icon sits on the macOS icon grid. Stage outputs ignore
-step keys copied from item records (`owner`, `status`); a retried stage is told why its last output was rejected.
-
-Owner feedback, second batch (M): a malformed stage answer is kept and the retry only reformats it (two turns, no
-repo reading) on the optional `route.repair`, so a cheap model can do it. Ideas can be approved with a change note
-that goes to the planner. Destructive confirms are press-and-hold. Reservations: `holt reserve <id>` (or Reserve on
-an item) commits `reserved_by` and pushes; a rejected push drops the commit, so git is the lock, and items reserved
-by others are skipped by ready steps and planning once pulled. Direction is a conversation: a brief, a drafted
-direction with up to three questions, then replies and redrafts until approval, in Bridge and in Add project.
-Approving a direction with open ideas runs prioritise in prune mode, whose `off_direction` reasons arrive as
-proposed rejections in the idea review; nothing is rejected without the owner.
+Brain/muscle split (M, H-15): account `billing` (fail-safe default by adapter) and machine `autonomy: split | full`
+(§7.9). Runs record their trigger (`owner` or `auto`); the scheduler, retries, format repair, chained stages and
+fall-through drop subscription accounts for every `auto` start. Owner actions start at once and expire if never
+dispatched. Subscription failures come straight to Needs you with a Retry click. Accept with a test that no `auto`
+run ever lands on a subscription account, in both modes, including retry and repair paths.
 
 ## 16. Open questions
 
