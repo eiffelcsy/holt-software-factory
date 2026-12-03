@@ -703,6 +703,21 @@ fall-through drop subscription accounts for every automatic start; owner-action 
 once; split mode removes automatic research/prioritise and parks unroutable reviews as owner buttons. Accept with
 a test that no timer-started run ever lands on a subscription account, in both modes.
 
+Owner feedback fixes (S): irreversible and review gates can be parked with a reason, which cancels the waiting
+build and leaves `main` untouched. Idea rejection and parking offer suggested reasons. Button rows share one size,
+selects are square, list rows pad their hover, account removal is a compact confirm also reachable from Models, the
+project share is labelled a unitless weight, and the Dock icon sits on the macOS icon grid. Stage outputs ignore
+step keys copied from item records (`owner`, `status`); a retried stage is told why its last output was rejected.
+
+Owner feedback, second batch (M): a malformed stage answer is kept and the retry only reformats it (two turns, no
+repo reading) on the optional `route.repair`, so a cheap model can do it. Ideas can be approved with a change note
+that goes to the planner. Destructive confirms are press-and-hold. Reservations: `holt reserve <id>` (or Reserve on
+an item) commits `reserved_by` and pushes; a rejected push drops the commit, so git is the lock, and items reserved
+by others are skipped by ready steps and planning once pulled. Direction is a conversation: a brief, a drafted
+direction with up to three questions, then replies and redrafts until approval, in Bridge and in Add project.
+Approving a direction with open ideas runs prioritise in prune mode, whose `off_direction` reasons arrive as
+proposed rejections in the idea review; nothing is rejected without the owner.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
