@@ -3,9 +3,9 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-26 | Steer a running worker: stop it and continue with your note | H | S | 3.00 | idea |
-| H-25 | Review the diff as files with line comments that go back to the worker | H | S–M | 2.00 | idea |
-| H-27 | Open a step's worktree in your editor or terminal from Now and Item | M | S | 2.00 | idea |
-| H-29 | Keyboard-first Needs you triage | M | S | 2.00 | idea |
-| H-30 | ntfy phone push for sittings and the daily digest | M | S | 2.00 | idea |
-| H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | idea |
+| H-26 | Steer a running worker: stop it and continue with your note | H | S | 3.00 | considering |
+| H-25 | Review the diff as files with line comments that go back to the worker | H | S–M | 2.00 | considering |
+| H-27 | Open a step's worktree in your editor or terminal from Now and Item | M | S | 2.00 | considering |
+| H-29 | Keyboard-first Needs you triage | M | S | 2.00 | considering |
+| H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | considering |
+| H-30 | ntfy phone push for sittings and the daily digest | L | S | 1.00 | considering |
