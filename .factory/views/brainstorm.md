@@ -3,4 +3,3 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-34 | Stopping a run holds only that step, not the project | M | M | 1.00 | considering |
