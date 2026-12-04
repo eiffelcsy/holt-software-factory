@@ -1043,13 +1043,22 @@ fn owner_trial(mode: u8) {
         }
         if failing && row["status"] == "needs_owner" {
             assert!(!path.join("result.txt").exists());
-            let questions = api(&home, "needs_you", json!({}));
-            let failed = questions
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|q| q["kind"] == "failed")
-                .unwrap();
+            let failed = loop {
+                let questions = api(&home, "needs_you", json!({}));
+                if let Some(failed) = questions
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|q| q["kind"] == "failed")
+                {
+                    break failed.clone();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "failed question did not appear: {questions}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            };
             assert_eq!(
                 request(&home, "answer", json!({"id":failed["id"],"answer":"retry"}))["ok"],
                 false
