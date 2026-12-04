@@ -145,7 +145,7 @@ test('Usage renders only configured real account dials, resets and explicit esti
  const {node,hooks}=await app();hooks.state.telemetry.accounts=[{name:'personal <unsafe>',agents:['worker'],reserve:.3,reserved:100,windows:[{name:'5h',seconds:18000,capacity:1000,used:250,reset:'2026-12-02T01:00Z',learned:false}]}];
  hooks.state.telemetry.stages=[{stage:'build',units:60,runs:2},{stage:'review',units:40,runs:1}];hooks.state.telemetry.projects_usage=[{project:'demo <unsafe>',units_7d:75,runs:2},{project:'other',units_7d:25,runs:1}];
  await hooks.act('view',{dataset:{view:'usage'}});const html=node('#content').innerHTML;
- assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Subscription limits unavailable/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
+ assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Subscription limits unavailable/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|\$18\.40/);
 });
 test('Usage and Now expose the routing queue and reported request ledger',async()=>{
  const {node,hooks}=await app();
