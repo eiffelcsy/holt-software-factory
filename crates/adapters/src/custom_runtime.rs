@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{atomic::AtomicU64, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -125,6 +125,15 @@ fn request(endpoint: &str, body: &Value, key: &str) -> Result<Value> {
     );
     ensure!(result["exit_code"] == 0, "provider transport failed");
     serde_json::from_str(result["stdout"].as_str().unwrap_or("")).context("invalid provider JSON")
+}
+
+fn tool_temp_dir() -> Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    Ok(std::env::temp_dir().join(format!("holt-tool-{}-{nanos}-{n}", std::process::id())))
 }
 
 struct Tools {
@@ -254,10 +263,7 @@ impl Tools {
             .as_str()
             .context("command is required")?;
         ensure!(command_text.len() <= 16_384, "command is too long");
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let temp = std::env::temp_dir().join(format!("holt-tool-{}-{nonce}", std::process::id()));
+        let temp = tool_temp_dir()?;
         fs::create_dir(&temp)?;
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o700))?;
         let outcome = (|| {
@@ -698,6 +704,17 @@ mod tests {
             .unwrap();
         assert_eq!(result["exit_code"], 0, "{result}");
         assert!(directory.path().join("check.rmeta").exists());
+    }
+
+    #[test]
+    fn tool_temp_dir_names_are_unique_in_sequence_and_across_threads() {
+        let mut names = vec![tool_temp_dir().unwrap(), tool_temp_dir().unwrap()];
+        let handles = (0..8)
+            .map(|_| std::thread::spawn(|| tool_temp_dir().unwrap()))
+            .collect::<Vec<_>>();
+        names.extend(handles.into_iter().map(|handle| handle.join().unwrap()));
+        let unique = names.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), names.len());
     }
 
     #[test]
