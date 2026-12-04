@@ -39,6 +39,7 @@ const SKILLS: &[(&str, &str)] = &[
         "prioritise",
         include_str!("../assets/skills/prioritise/SKILL.md"),
     ),
+    ("status", include_str!("../assets/skills/status/SKILL.md")),
 ];
 fn scope(patterns: &[String]) -> Result<PathBuf> {
     let mut common: Option<Vec<String>> = None;

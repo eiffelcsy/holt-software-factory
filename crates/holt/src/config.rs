@@ -292,6 +292,21 @@ pub struct Agent {
     /// Stages this connection can safely execute; `None` means all stages.
     #[serde(default)]
     pub stages: Option<Vec<String>>,
+    /// Owner-entered USD per million tokens; when set it decides the run's dollar cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Price>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+}
+impl Price {
+    // shortcut: cached input is billed at the full input price, upgrade when a provider's cache discount matters.
+    pub fn cost(&self, input: u64, output: u64) -> f64 {
+        (input as f64 * self.input + output as f64 * self.output) / 1_000_000.
+    }
 }
 fn enabled() -> bool {
     true
@@ -391,7 +406,13 @@ impl MachineConfig {
         if !p.exists() {
             return Ok(Self::default());
         }
-        let c: Self = serde_yaml_ng::from_str(&std::fs::read_to_string(p)?)?;
+        let mut c: Self = serde_yaml_ng::from_str(&std::fs::read_to_string(p)?)?;
+        // Custom connections now run through opencode; the stored connection is unchanged.
+        for agent in c.agents.values_mut() {
+            if agent.adapter == "holt-agent-custom" {
+                agent.adapter = "holt-agent-opencode".into();
+            }
+        }
         c.validate()?;
         Ok(c)
     }
@@ -402,6 +423,12 @@ impl MachineConfig {
             "limits must be positive"
         );
         for (name, a) in &c.agents {
+            anyhow::ensure!(
+                a.price.map_or(true, |p| [p.input, p.output]
+                    .iter()
+                    .all(|v| v.is_finite() && *v >= 0.)),
+                "agent {name}: prices must be zero or more"
+            );
             for account in &a.accounts {
                 anyhow::ensure!(
                     c.accounts.contains_key(account),

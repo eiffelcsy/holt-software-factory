@@ -77,7 +77,7 @@ pub fn enqueue(
     ensure!(
         matches!(
             stage,
-            "plan" | "direction" | "research" | "prioritise" | "review"
+            "plan" | "direction" | "research" | "prioritise" | "review" | "status"
         ),
         "unknown stage"
     );
@@ -126,6 +126,9 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
         "prioritise" => drop(serde_json::from_value::<Vec<Priority>>(
             value["items"].clone(),
         )?),
+        "status" => drop(serde_json::from_value::<super::status::Answer>(
+            value.clone(),
+        )?),
         _ => {}
     }
     Ok(value)
@@ -138,6 +141,9 @@ fn schema(stage: &str) -> &'static str {
         }
         "direction" => {
             r#"{"vision":"...","pillars":[{"name":"clarity","description":"..."}],"now":"...","never":"...","questions":[]}"#
+        }
+        "status" => {
+            r#"{"done":[{"id":"H-1","step":1,"evidence":"the file, test or commit on main that proves it"}]}"#
         }
         "research" => {
             r#"{"ideas":[{"title":"...","body":"...","impact":"M","effort":"S","pillar":null,"source_urls":[]}],"notes":"source-grounded background; label anything inferred"}"#
@@ -250,7 +256,12 @@ pub fn execute(
         allow: Allow {
             read: vec![worktree.clone()],
             write: vec![],
-            shell: vec![],
+            // The status stage needs history to tell work done outside Holt.
+            shell: if r.stage == "status" {
+                vec!["git log *".into(), "git show *".into()]
+            } else {
+                vec![]
+            },
         },
         caps: Caps {
             max_turns: if repair.is_some() { 2 } else { 15 },
@@ -376,6 +387,10 @@ fn apply(
     match r.stage.as_str() {
         "review" => {
             super::review::apply(core, r, request, &value)?;
+        }
+        "status" => {
+            let answer: super::status::Answer = serde_json::from_value(value)?;
+            super::status::propose(core, &r.project, repo, &answer.done)?;
         }
         "plan" => {
             let plan: Plan = serde_json::from_value(value)?;
@@ -647,7 +662,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             && !r.owner_started
             && matches!(
                 r.stage.as_str(),
-                "direction" | "research" | "prioritise" | "plan"
+                "direction" | "research" | "prioritise" | "plan" | "status"
             )
             && !request["repair"].is_object()
         {

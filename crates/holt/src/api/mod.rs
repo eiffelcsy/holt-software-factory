@@ -159,6 +159,28 @@ pub fn call_at(home: &Path, method: &str, params: Value) -> Result<Value> {
     );
     Ok(response["result"].clone())
 }
+/// Both prices given → a price; both blank → none. Values are USD per million tokens.
+fn price(p: &Value) -> Result<Option<crate::config::Price>> {
+    let read = |key: &str| -> Result<Option<f64>> {
+        match &p[key] {
+            Value::Null => Ok(None),
+            Value::String(s) if s.trim().is_empty() => Ok(None),
+            Value::String(s) => Ok(Some(s.trim().parse().context("price must be a number")?)),
+            v => Ok(Some(v.as_f64().context("price must be a number")?)),
+        }
+    };
+    match (read("price_input")?, read("price_output")?) {
+        (None, None) => Ok(None),
+        (Some(input), Some(output)) => {
+            ensure!(
+                [input, output].iter().all(|v| v.is_finite() && *v >= 0.),
+                "prices must be zero or more"
+            );
+            Ok(Some(crate::config::Price { input, output }))
+        }
+        _ => anyhow::bail!("enter both the input and the output price"),
+    }
+}
 fn required<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().with_context(|| format!("{key} required"))
 }
@@ -314,6 +336,23 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "agent_enabled",
                 &json!({"name":name,"enabled":enabled}).to_string(),
             )?;
+            core.notify();
+            Ok(serde_json::to_value(config)?)
+        }
+        "set_agent_price" => {
+            let name = required(p, "name")?;
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut config = MachineConfig::load(&core.home)?;
+            config
+                .agents
+                .get_mut(name)
+                .context("unknown agent connection")?
+                .price = price(p)?;
+            config.validate()?;
+            config.save(&core.home)?;
             core.notify();
             Ok(serde_json::to_value(config)?)
         }
@@ -578,6 +617,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "research".into(),
                 "prioritise".into(),
                 "review".into(),
+                "status".into(),
             ];
             let lock = core.repo_lock("@machine")?;
             let _guard = lock
@@ -593,11 +633,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             config.agents.insert(
                 id.clone(),
                 crate::config::Agent {
-                    adapter: "holt-agent-custom".into(),
+                    adapter: "holt-agent-opencode".into(),
                     accounts: vec![account_name.clone()],
                     enabled: true,
                     secret_ref: Some(reference),
                     stages: Some(stages.clone()),
+                    price: price(p)?,
                 },
             );
             config.accounts.insert(
@@ -1202,12 +1243,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(json!({"reserved_by": if release { Value::Null } else { json!(me) }}))
         }
-        "draft_direction" | "research" | "prioritise" | "approve_idea" => {
+        "draft_direction" | "research" | "prioritise" | "check_status" | "approve_idea" => {
             let (name, path) = project(core, p)?;
             let (item, stage) = match method {
                 "draft_direction" => ("@direction", "direction"),
                 "approve_idea" => (required(p, "id")?, "plan"),
                 "research" => ("@research", "research"),
+                "check_status" => ("@status", "status"),
                 _ => ("@prioritise", "prioritise"),
             };
             if stage == "plan" {
@@ -1484,6 +1526,27 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 foreman::stage::enqueue_owner(core, &name, id, "plan", &request)?;
             }
         }
+        "status" => {
+            ensure!(
+                matches!(answer, "approve" | "dismiss"),
+                "approve the checked proposals or dismiss them"
+            );
+            if answer == "approve" {
+                let all: Vec<foreman::status::Done> =
+                    serde_json::from_value(payload["done"].clone())?;
+                let chosen = p["approved"]
+                    .as_array()
+                    .context("choose proposals")?
+                    .iter()
+                    .map(|n| {
+                        n.as_u64()
+                            .and_then(|n| all.get(n as usize).cloned())
+                            .context("proposal is not in this batch")
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                foreman::status::approve(core, &name, &path, &chosen)?;
+            }
+        }
         "publication" => {
             ensure!(
                 answer == "retry",
@@ -1671,5 +1734,34 @@ mod custom_endpoint_tests {
         ] {
             assert!(custom_endpoint(base).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::*;
+    #[test]
+    fn prices_need_both_numbers_and_blank_clears() {
+        let p = price(&json!({"price_input":"0.27","price_output":1.1}))
+            .unwrap()
+            .unwrap();
+        assert!((p.cost(1_000_000, 500_000) - 0.82).abs() < 1e-9);
+        assert!(price(&json!({"price_input":"","price_output":""}))
+            .unwrap()
+            .is_none());
+        assert!(price(&json!({"price_input":"1"})).is_err());
+        assert!(price(&json!({"price_input":"-1","price_output":"1"})).is_err());
+        assert!(price(&json!({"price_input":"x","price_output":"1"})).is_err());
+    }
+    #[test]
+    fn old_custom_connections_load_as_opencode() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.yaml"),
+            "agents:\n  ds: {adapter: holt-agent-custom, accounts: [k], secret_ref: r}\naccounts:\n  k: {windows: [1d]}\n",
+        )
+        .unwrap();
+        let config = MachineConfig::load(home.path()).unwrap();
+        assert_eq!(config.agents["ds"].adapter, "holt-agent-opencode");
     }
 }
