@@ -215,7 +215,7 @@ A local daemon (launchd on macOS, systemd elsewhere), one per machine, serving e
   first and refuses illegal moves.
 - One timer set for the next due thing; no polling. Catches up once on wake or launch.
 - **Pause** everything or one project, saved, with an optional end time. Pause starts nothing new; running runs
-  finish their step. Stopping a run from **Now** counts as an interruption (§7.5).
+  finish their step. Stopping a run from **Runs** counts as an interruption (§7.5).
 - A new project starts paused. **Start** is the first resume, allowed once direction.md is approved and
   `holt check` is green.
 - Sole writer of item ids and of `main`.
@@ -390,7 +390,7 @@ accounts:
   automatically: a failure, a malformed answer or a follow-up stage on a subscription account comes straight to
   Needs you (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner
   action. A mid-run limit hit falls through only to accounts the same trigger allows.
-- **Brain stages**: direction, research, prioritise, plan and owner-requested review. **Muscle**: build, the
+- **Brain stages**: direction, research, prioritise, plan, status and owner-requested review. **Muscle**: build, the
   automatic per-step review in verify (§8), and the format repair of any stage answer (`route.repair`).
 - **`split`** (default): brain stages run on owner action, on any account, typically the subscriptions. Muscle runs
   automatically on `api` accounts only. Research and prioritise lose their timer and become buttons. A step whose
@@ -398,7 +398,7 @@ accounts:
   may run it); its verify review then needs an `api` reviewer or waits as a **Review** button.
 - **`full`**: every stage, brain included, runs automatically, on `api` accounts only. Owner actions may still use
   subscriptions.
-- **Visible**: Setup shows each account's billing and the mode; Now and Usage say which runs were owner-started and
+- **Visible**: Models shows each account's billing and Settings the mode; Runs and Usage say which runs were owner-started and
   why automatic work waits. With no `api` account, split mode still works fully by clicks.
 
 ## 8. Verification and review
@@ -481,7 +481,7 @@ Budgets and thresholds are config, tuned from measured runs; the starting number
   decisions · report <id> · sync-agents · ui · mcp · foreman [install]`. The CLI can do everything the app can.
 - `holt init` registers the repo in `~/.holt/config.yaml` and writes `.factory/` with a `config.yaml` filled from the
   manifests and check commands it finds. `holt direction "<brief>"` runs stage 0 and puts the draft in Needs you.
-- Skills (SKILL.md): `direction`, `plan`, `build-step`, `review`, `research`, `prioritise`. Each is short and points at records.
+- Skills (SKILL.md): `direction`, `plan`, `build-step`, `review`, `research`, `prioritise`, `status`. Each is short and points at records.
 
 ## 13. UI
 
@@ -491,14 +491,23 @@ A native app built with Tauri: a menu-bar icon showing what waits on you and acc
 views. `holt ui` opens it. It bundles the `holt` binary; its one action outside the socket is running
 `holt foreman install` on first launch, since the socket needs a foreman. Otherwise it is a client of the
 foreman's socket (§12) and reads and writes nothing itself:
-- **Setup** (first launch, and later from settings): start the foreman; each agent CLI's install and sign-in
-  state, with a button that opens its own login (Holt never handles credentials); accounts, runners and devices,
-  with serial ports offered as devices. Writes `~/.holt/config.yaml`.
+- **Nav**, in the order of use: Bridge, Board, Runs, Debug, Direction, Docs, Health for the selected project, then
+  Usage, Models, Settings for the machine. Labels name the control; explanations live in the `?` guide.
+- **Welcome** (first launch, while there is no project): start the foreman, connect a model, add a project.
+- **Settings:** foreman, workers and `autonomy`, runners and devices, projects. Writes `~/.holt/config.yaml`.
+- **Models:** connections (each CLI's sign-in opens its own login; API keys stay in Keychain), accounts with
+  billing, owner hours, reserve and cap, limit estimates, live routing and route groups.
 - **Add project:** pick a folder, `holt init`, review the detected config, write a brief and approve the drafted
   direction.md, run `sync-agents` and `check` until green, set the share, then **Start**.
-- **Board:** items by status, sorted by value per effort, an "unblocked" filter, and **New idea** (`source: owner`).
+- **Board:** items by status, sorted by value per effort, an "unblocked" filter, a **Shipped** switch, **New idea**
+  (`source: owner`), and **Find ideas**, **Prioritise** and **Check status**.
 - **Item:** spec, steps, done_when with evidence, decisions, report.
-- **Now:** active runs: agent, step, last work-log line, PR and CI.
+- **Debug:** one thread per bug, newest first. Sending a description creates an idea with `bug: true`
+  (`source: owner`) and starts its plan stage as an owner action; the thread then shows its runs, plan and
+  done_when, outcome, and its Needs you cards, answered in place.
+- **Bridge:** the live engine and instruments, then Needs you, recorded decisions and recent work (queued runs show
+  **Start now**).
+- **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
 - **Needs you:** the queue, answered in place.
 - **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,
   **Plan**, **Review**, each with a model picker that offers subscriptions; and a chat box per project for
@@ -732,13 +741,46 @@ H-32: diagnose a failed build inside Holt with a read-only typed stage; code val
 
 H-33: add a process-wide atomic counter to the sandbox tool temp folder name so parallel sandbox tests in one process never collide; keep `fs::create_dir` and add no dependency. Effort S.
 
+Bundled adapters (S): a bare adapter name resolves next to the `holt` binary before PATH, so a foreman installed
+from a terminal still finds the app's adapters. Paths and names with no sibling keep PATH lookup.
+
+Opencode, dollar cost and the owner loop (M): owner-defined API connections run through the `opencode` CLI
+(`holt-agent-opencode`), replacing Holt's own chat-completions tool loop. The stored connection and Keychain key are
+unchanged; opencode gets the key from the worker's environment and a per-run config whose permissions allow edits
+only on write stages and shell only for the step's allowlist. A connection may carry `price: {input, output}` (USD
+per million tokens); the owner's price wins over a reported cost, and every usage row keeps `cost_usd`. API accounts
+show "Pay-as-you-go · $X this month" instead of an allowance. Claude limits are read with `claude -p /usage`, a
+local command with no model call. The app nav follows the owner loop (§13); Setup becomes Welcome and Settings.
+
+Status check (M): work finished outside Holt (by hand, another tool, or an owner verification step with no
+branch) has no path to `built`. **Check status** runs a read-only `status` stage that may read the repo and run
+`git log`/`git show`, and answers `{"done":[{"id","step","evidence"}]}` for unfinished steps (or step-less items)
+that main already proves. Code rejects shipped, built, rejected, unknown, running or evidence-less proposals; the
+rest go to Needs you at once. Only the owner's approval, re-checked against current records, marks those steps
+built (the item too once every step is), in one commit that lists each evidence line. The **Shipped** switch on
+the Board hides shipped items by default.
+
+Connection settings and owner steps (S): **Edit** on a Models row opens the connection's stages (ticks) and, for API
+connections, its price, saved together by `update_connection`; ticking every stage stores no restriction. A new API
+connection may run only the stages it is routed to. The plan stage may set `owner: true` on a step a worker cannot do
+(the owner's sign-in, subscription, device or judgment, or a `.factory/` record change), so such steps never reach a
+worker. Stage answers are read up to the end of the first JSON object, so a note after it no longer fails the run.
+Research proposes at least half new capabilities toward the Vision, looked up against comparable tools, and at most
+one test, evidence or review-hygiene idea per batch.
+Asking for a brain stage again replaces a run the owner stopped (`interrupted`); a queued or working one still
+refuses the second request.
+
+Debug tab (S): the owner describes a bug like chatting with an agent. A bug is an idea marked `bug: true`, not a new
+`kind` (kind changes to `plan` when planned; the mark stays). `new_item` takes `bug` and returns the new id; the app
+then calls `approve_idea`, so describing the bug is the approval and plan → build → verify → merge run unchanged.
+The thread is read from the item, its runs and its Needs you rows; no new state.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
 - Store items in Backlog.md's format to reuse its board, or keep this schema? (It lacks rules, evidence and risk.)
 - Cloud runners (Claude Code cloud, Codex cloud) for stages with no local `needs`: in H-13 or later?
 - Do host CI minutes count as an account (§7.3) when they are metered?
-- Bugs: a `kind: bug` item, or ideas from issue import (§7.7) only?
 
 ## Research it builds on
 

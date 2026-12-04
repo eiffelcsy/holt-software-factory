@@ -72,6 +72,19 @@ pub enum Event {
         summary: String,
     },
 }
+/// A bare adapter name resolves next to this binary first, so the bundled adapters work whatever the
+/// service's PATH; a path, or a name with no sibling, is used as given.
+pub fn executable(adapter: &str) -> PathBuf {
+    let dir = std::env::current_exe().ok();
+    resolve(dir.as_deref().and_then(std::path::Path::parent), adapter)
+}
+fn resolve(dir: Option<&std::path::Path>, adapter: &str) -> PathBuf {
+    let sibling = dir
+        .filter(|_| !adapter.contains('/'))
+        .map(|d| d.join(adapter))
+        .filter(|p| p.is_file());
+    sibling.unwrap_or_else(|| PathBuf::from(adapter))
+}
 pub fn call<T: Serialize, R: serde::de::DeserializeOwned>(
     adapter: &str,
     method: &str,
@@ -102,7 +115,7 @@ fn call_bounded_env<T: Serialize, R: serde::de::DeserializeOwned>(
     timeout: Duration,
     env: &[(&str, &str)],
 ) -> Result<R> {
-    let mut command = Command::new(adapter);
+    let mut command = Command::new(executable(adapter));
     command
         .arg(method)
         .process_group(0)
@@ -182,6 +195,20 @@ fn call_bounded_env<T: Serialize, R: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn bare_adapter_names_prefer_the_bundled_sibling() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("holt-agent-x"), "").unwrap();
+        assert_eq!(
+            resolve(Some(d.path()), "holt-agent-x"),
+            d.path().join("holt-agent-x")
+        );
+        assert_eq!(
+            resolve(Some(d.path()), "holt-agent-y"),
+            PathBuf::from("holt-agent-y")
+        );
+        assert_eq!(resolve(Some(d.path()), "/opt/a"), PathBuf::from("/opt/a"));
+    }
     #[test]
     fn a_hung_adapter_is_terminated() {
         let d = tempfile::tempdir().unwrap();

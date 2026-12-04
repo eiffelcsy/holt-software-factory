@@ -18,6 +18,7 @@ pub mod schedule;
 pub mod service;
 pub mod sitting;
 pub mod stage;
+pub mod status;
 pub mod verification;
 
 use crate::state::Store;

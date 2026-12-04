@@ -104,6 +104,9 @@ pub struct Item {
     pub depends_on: Vec<String>,
     pub source: String,
     pub reason: Option<String>,
+    /// A bug fix reported from the Debug tab; it stays an idea → plan like any other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bug: bool,
     #[serde(default)]
     pub done_when: Vec<String>,
     #[serde(default)]
@@ -227,6 +230,7 @@ pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<Str
         depends_on: vec![],
         source,
         reason: None,
+        bug: false,
         done_when: vec![],
         steps: vec![],
         reserved_by: None,

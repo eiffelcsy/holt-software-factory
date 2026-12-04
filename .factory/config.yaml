@@ -36,3 +36,6 @@ irreversible:
 route:
   build:
   - deepseek
+git:
+  merge: pr
+  adapter: holt-host-github

@@ -115,7 +115,7 @@ pub fn execute(
             input.write_all(prompt.as_bytes())?;
         }
     }
-    let mut parser_command = Command::new(adapter_name);
+    let mut parser_command = Command::new(adapter::executable(adapter_name));
     parser_command
         .arg("parse")
         .stdin(Stdio::piped())
@@ -190,15 +190,24 @@ pub fn execute(
                                 .accounts
                                 .get(run.account.as_deref().unwrap_or(""))
                                 .is_some_and(|a| a.monthly_cap_usd.is_some());
+                            // The owner's own price wins over what the agent reports.
+                            let cost = run
+                                .agent
+                                .as_deref()
+                                .and_then(|name| machine.agents.get(name))
+                                .and_then(|agent| agent.price)
+                                .map(|price| price.cost(input, output))
+                                .or(cost_usd)
+                                .or_else(|| (unit == "usd").then_some(reported).flatten());
                             let units = if dollars {
-                                cost_usd
-                                    .or_else(|| (unit == "usd").then_some(reported).flatten())
-                                    .context("USD account requires dollar usage reporting")?
+                                cost.context(
+                                    "USD account requires a price or dollar usage reporting",
+                                )?
                             } else {
                                 reported.unwrap_or(token_units as f64)
                             };
                             ensure!(units.is_finite() && units >= 0., "invalid metered usage");
-                            core.store()?.db.execute("INSERT INTO usage(at,run,account,stage,effort,input,output,cache_read,cache_write,units) VALUES(?1,?2,?3,?10,?4,?5,?6,?7,?8,?9)",params![now(),id,run.account,effort,input as i64,output as i64,cache_read as i64,cache_write as i64,units,run.stage])?;
+                            core.store()?.db.execute("INSERT INTO usage(at,run,account,stage,effort,input,output,cache_read,cache_write,units,cost_usd) VALUES(?1,?2,?3,?10,?4,?5,?6,?7,?8,?9,?11)",params![now(),id,run.account,effort,input as i64,output as i64,cache_read as i64,cache_write as i64,units,run.stage,cost])?;
                             let budget = machine.limits.effective_run_tokens();
                             if tokens > budget && budget < 100_000_000 {
                                 unsafe {

@@ -30,10 +30,10 @@ struct PlanStep {
     title: String,
     effort: Effort,
     irreversible: Option<String>,
-    // Models copy these from the item headers they are shown; the planner never sets them.
+    /// A step only the owner can do (their sign-in, subscription, device or judgment) never goes to a worker.
     #[serde(default)]
-    #[allow(dead_code)]
-    owner: Option<serde::de::IgnoredAny>,
+    owner: bool,
+    // Models copy this from the item headers they are shown; the planner never sets it.
     #[serde(default)]
     #[allow(dead_code)]
     status: Option<serde::de::IgnoredAny>,
@@ -93,7 +93,7 @@ pub fn enqueue(
     ensure!(
         matches!(
             stage,
-            "plan" | "direction" | "research" | "prioritise" | "review" | "diagnose"
+            "plan" | "direction" | "research" | "prioritise" | "review" | "diagnose" | "status"
         ),
         "unknown stage"
     );
@@ -115,23 +115,33 @@ pub fn enqueue_owner(
     stage: &str,
     payload: &Value,
 ) -> Result<i64> {
+    // Asking again replaces a run the owner stopped; a queued or working one still blocks a double request.
+    let mut store = core.store()?;
+    let stale = store
+        .runs(true)?
+        .into_iter()
+        .filter(|r| {
+            r.project == project && r.item == item && r.step == 0 && r.status == "interrupted"
+        })
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+    for old in stale {
+        store.change(old, "cancelled", "replaced by a new owner request")?;
+    }
+    drop(store);
     let id = enqueue(core, project, item, stage, payload)?;
     core.store()?.owner_start(id)?;
     Ok(id)
 }
 fn json_result(text: &str) -> Result<Value> {
-    if let Ok(v) = serde_json::from_str(text) {
-        return Ok(v);
-    }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .unwrap_or(text)
-        .trim();
-    Ok(serde_json::from_str(
-        text.strip_suffix("```").unwrap_or(text).trim(),
-    )?)
+    // Models fence the answer or add a note after it: read the first JSON object and ignore the rest.
+    let text = text.split_once("```json").map_or(text, |(_, rest)| rest);
+    let start = text.find('{').context("no JSON object in the answer")?;
+    let first = serde_json::Deserializer::from_str(&text[start..])
+        .into_iter::<Value>()
+        .next()
+        .context("no JSON object in the answer")?;
+    Ok(first?)
 }
 /// Parse and type-check a stage answer before anything touches main.
 fn validate(stage: &str, text: &str) -> Result<Value> {
@@ -154,6 +164,9 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
                 "diagnosis needs an action"
             );
         }
+        "status" => drop(serde_json::from_value::<super::status::Answer>(
+            value.clone(),
+        )?),
         _ => {}
     }
     Ok(value)
@@ -163,10 +176,13 @@ fn schema(stage: &str) -> &'static str {
         "review" => r#"{"pass":true,"findings":[]}"#,
         "diagnose" => r#"{"cause":"step","explanation":"...","action":"..."}"#,
         "plan" => {
-            r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null}],"body":"short design"}"#
+            r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null,"owner":false}],"body":"short design"}"#
         }
         "direction" => {
             r#"{"vision":"...","pillars":[{"name":"clarity","description":"..."}],"now":"...","never":"...","questions":[]}"#
+        }
+        "status" => {
+            r#"{"done":[{"id":"H-1","step":1,"evidence":"the file, test or commit on main that proves it"}]}"#
         }
         "research" => {
             r#"{"ideas":[{"title":"...","body":"...","impact":"M","effort":"S","pillar":null,"source_urls":[]}],"notes":"source-grounded background; label anything inferred"}"#
@@ -279,7 +295,12 @@ pub fn execute(
         allow: Allow {
             read: vec![worktree.clone()],
             write: vec![],
-            shell: vec![],
+            // The status stage needs history to tell work done outside Holt.
+            shell: if r.stage == "status" {
+                vec!["git log *".into(), "git show *".into()]
+            } else {
+                vec![]
+            },
         },
         caps: Caps {
             max_turns: if repair.is_some() { 2 } else { 15 },
@@ -415,6 +436,10 @@ fn apply(
         "review" => {
             super::review::apply(core, r, request, &value)?;
         }
+        "status" => {
+            let answer: super::status::Answer = serde_json::from_value(value)?;
+            super::status::propose(core, &r.project, repo, &answer.done)?;
+        }
         "plan" => {
             let plan: Plan = serde_json::from_value(value)?;
             ensure!(
@@ -438,7 +463,7 @@ fn apply(
                     effort: s.effort,
                     status: Status::Planned,
                     irreversible: s.irreversible,
-                    owner: false,
+                    owner: s.owner,
                 })
                 .collect();
             if let Some(target) = request["split_step"].as_u64() {
@@ -708,7 +733,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             && !r.owner_started
             && matches!(
                 r.stage.as_str(),
-                "direction" | "research" | "prioritise" | "plan"
+                "direction" | "research" | "prioritise" | "plan" | "status"
             )
             && !request["repair"].is_object()
         {
@@ -760,7 +785,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
                     "No coding agent configured; connect one in Setup"
                 } else if machine.agents.values().all(|agent| !agent.enabled) {
                     "No enabled coding model; enable one in Setup"
-                } else if !force_start && !super::schedule::api_route(&machine, &config, route) {
+                } else if !force_start && !super::schedule::api_route(&machine, &config, route, excluded) {
                     "No api account can run this automatically; press Start now to run it on your subscription"
                 } else {
                     "Waiting for account capacity or an account reset"
@@ -869,13 +894,27 @@ mod schema_tests {
         assert!(value.get("items").is_none());
     }
     #[test]
+    fn stage_answers_survive_fences_and_trailing_notes() {
+        for text in [
+            r#"{"pass":true}"#,
+            "```json\n{\"pass\":true}\n```",
+            "```json\n{\"pass\":true}\n```\n\nNot checked: I ran no tests {sic}.",
+            "Here it is:\n{\"pass\":true}\nDone.",
+        ] {
+            assert_eq!(super::json_result(text).unwrap()["pass"], true, "{text}");
+        }
+        assert!(super::json_result("no answer").is_err());
+        assert!(super::json_result("```json\n{\"pass\":\n```").is_err());
+    }
+    #[test]
     fn plan_steps_ignore_copied_record_keys_but_reject_others() {
         let step = |extra: &str| {
             serde_json::from_str::<super::Plan>(&format!(
                 r#"{{"done_when":["x"],"steps":[{{"n":1,"title":"t","effort":"S","irreversible":null{extra}}}]}}"#
             ))
         };
-        assert!(step(r#","owner":true,"status":"planned""#).is_ok());
+        assert!(step(r#","owner":true,"status":"planned""#).unwrap().steps[0].owner);
+        assert!(!step("").unwrap().steps[0].owner);
         assert!(step(r#","bogus":1"#).is_err());
     }
     #[test]

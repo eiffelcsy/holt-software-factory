@@ -15,22 +15,23 @@ read the digest, and answer a few items in **Needs you**.
 | Surface | For |
 | --- | --- |
 | Menu-bar icon | A count of what waits on you, account use at a glance, pause |
-| App window | Board, Item, Now, Needs you, Usage, Health, Direction, Docs |
+| App window | Bridge (Needs you), Board, Item, Runs, Debug, Direction, Docs, Health; Usage, Models, Settings |
 | Notification | A batch reached Needs you at a sitting; click opens it. Phone push mirrors it, read-only by design |
 | Digest | Once a day: shipped, merged, waiting on you, usage vs budget, health |
 | CLI | Setup, scripting, and everything the app does |
 
 ## 1. Set up the machine (once)
 
-In the app's **Setup**, on first launch, or with the CLI:
+On first launch the app opens **Welcome**, three steps in order (or use the CLI):
 
-1. **Start the foreman.** The app does this with one button (`holt foreman install`), starting it as a launchd or
-   systemd service.
-2. **Agents.** Setup shows each agent CLI (`claude`, `codex`, `gemini`): installed, signed in. Sign in through the
-   button, which opens that CLI's own login. The foreman runs as your user and uses those logins; workers never
-   see them, and Holt never handles your credentials.
-3. **Accounts, runners and devices.** Fill in the forms; connected serial ports are offered as devices. They're saved
-   to `~/.holt/config.yaml` (§7.3, §7.4).
+1. **Foreman.** One button (`holt foreman install`) starts it as a launchd or systemd service.
+2. **Models.** Add a coding CLI (`claude`, `codex`, `gemini`, `agy`); sign in through its own login, which Holt
+   never sees. Or **Add API provider**: an OpenAI-compatible endpoint run through `opencode`, its key kept in
+   Keychain, with an optional price per million tokens for dollar cost.
+3. **Project.** Opens Add project (flow 2).
+
+Accounts, runners, devices and worker limits have working defaults; change them later in **Models** and
+**Settings**. Everything is saved to `~/.holt/config.yaml` (§7.3, §7.4).
 
 The app lives in the menu bar from then on. On a headless machine, use `holt foreman install` and edit
 `~/.holt/config.yaml` by hand.
@@ -55,15 +56,28 @@ In **Add project**, or `holt init` in the repo:
 
 Existing records from another process come in through an importer, as Otty's will (§14).
 
-## 3. Daily glance
+## 3. Daily loop
 
-1. The menu-bar icon shows a count. Zero means nothing waits on you; Holt is spending usage on approved work.
-2. Once a day the digest arrives. Read it; follow a link only if something looks off.
-3. If the count isn't zero, open **Needs you** (flows 5 to 8, 11).
+Your daily loop is **Bridge** and **Board**:
+
+1. **Needs you** on Bridge. Answer what waits (flows 5 to 8, 11): ideas to approve, plans, failures, reviews, releases.
+2. **Find ideas → Prioritise** on the Board when it runs low. Each is one click and an owner action (§7.9).
+   **Check status** after work done outside Holt: a model proposes which steps main already proves, with
+   evidence; tick the right ones and **Mark built**.
+3. **Queued.** Runs waiting for a click show **Start now** in Bridge's recent work and in **Runs**.
+4. Glance at the live engine; open **Runs** for traces, the merge queue and recorded decisions.
+
+**With subscriptions** (`autonomy: split`, the default): subscriptions run only on your clicks, so steps 2 and 3
+are the loop. Builds and their reviews run on their own only if an API connection is routed to them; otherwise each
+build waits in Queued for **Start now**. Expect to sit down once or twice a day.
+
+**With API connections only** (`autonomy: full`): research, prioritise, plan, build and review all run on their own,
+paced by each account's monthly cap. Your part shrinks to step 1: approve ideas, unblock failures, release. Check
+**Usage** for the month's cost.
+
+The menu-bar count and the daily digest tell you when step 1 has something; zero means Holt is working.
 
 In **Needs you**, `j`/`k` move the selection, `a` approves, `r` rejects with a reason, `1`–`9` pick an option, `o` opens the item and `?` lists the keys. `⌘K` (`Ctrl+K`) opens a command palette from any view.
-
-To see work in progress, open **Now**: each active run with its agent, step, last work-log line, PR and CI.
 
 ### What runs, and when
 
@@ -89,6 +103,13 @@ To see work in progress, open **Now**: each active run with its agent, step, las
 
 **New idea** on the Board, or `holt new`. Your ideas are `source: owner` and trusted, unlike research's or
 issues'. Give it a title and a few lines; the prioritise stage scores it against direction.md and sizes it.
+
+### Report a bug
+
+**Debug**: describe the bug (first line is the title) and **Send**. That is your approval: Holt records it as a
+`bug: true` idea and plans it at once, skipping idea review. The thread shows the plan with its steps and done_when,
+each build, check and review run, then merged or failed. Its decisions (an irreversible step, a failure) appear in the thread as
+well as on Bridge; answer either. Past and open bugs are listed newest first.
 
 ## 5. Idea review: approve ideas
 
@@ -137,7 +158,7 @@ Merges are not your gate; releases are.
 - **Change when Holt asks you:** set `owner.sittings` to the times you want batches, once a day or more.
 - **Pause** everything from the menu bar or nav, or one project from its menu (`holt pause <project>`), with an
   optional end time. Nothing new starts; running steps finish. **Resume** (`holt resume`) is the same control.
-  To stop a run now, stop it from **Now**; the next worker resumes from
+  To stop a run now, stop it from **Runs**; the next worker resumes from
   its work log.
 - **Health:** **Health** shows §10's metrics. Holt acts on them itself (smaller steps, refactor steps, review back
   on); you only read it when the digest flags something.
