@@ -404,7 +404,8 @@ test('status proposals list evidence and send only the ticked ones',async()=>{
  const {node,hooks,calls,responses}=await app();responses.check_status={run:5};responses.answer=true;
  hooks.state.needs=[{id:7,project:'demo',kind:'status',payload:{done:[{id:'D-1',step:1,evidence:'src/about.js renders it'},{id:'D-2',step:null,evidence:'commit abc123'}]},created:'2026-12-04T00:00Z'}];
  await hooks.act('go-bridge',{});let html=node('#content').innerHTML;
- assert.match(html,/Done outside Holt/);assert.match(html,/src\/about.js renders it/);assert.match(html,/data-action="check-status"/);
+ assert.match(html,/Done outside Holt/);assert.match(html,/src\/about.js renders it/);
+ await hooks.act('go-board',{});assert.match(node('#content').innerHTML,/data-action="check-status"/);
  await hooks.act('toggle-status',{dataset:{question:'7',index:'1'}});
  await hooks.act('apply-status',{dataset:{id:'7'}});
  const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual(sent,{id:7,answer:'approve',approved:[0]});

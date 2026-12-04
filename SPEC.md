@@ -499,10 +499,11 @@ foreman's socket (§12) and reads and writes nothing itself:
   billing, owner hours, reserve and cap, limit estimates, live routing and route groups.
 - **Add project:** pick a folder, `holt init`, review the detected config, write a brief and approve the drafted
   direction.md, run `sync-agents` and `check` until green, set the share, then **Start**.
-- **Board:** items by status, sorted by value per effort, an "unblocked" filter, and **New idea** (`source: owner`).
+- **Board:** items by status, sorted by value per effort, an "unblocked" filter, a **Shipped** switch, **New idea**
+  (`source: owner`), and **Find ideas**, **Prioritise** and **Check status**.
 - **Item:** spec, steps, done_when with evidence, decisions, report.
-- **Bridge:** Needs you first, with **Find ideas**, **Prioritise** and **Check status**; queued runs with **Start now**; then the
-  live engine and instruments.
+- **Bridge:** the live engine and instruments, then Needs you, recorded decisions and recent work (queued runs show
+  **Start now**).
 - **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
 - **Needs you:** the queue, answered in place.
 - **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,

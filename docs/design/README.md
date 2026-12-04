@@ -79,7 +79,7 @@ label 10.5 mono uppercase +0.09em (rare). No radius except circles. No shadows, 
 
 | File | Screen | Reads | Interaction |
 | --- | --- | --- | --- |
-| `Main` | Bridge: Needs you queue with Find ideas / Prioritise, queued runs, live engine, 4 instruments | runs, queue, items, usage, health, git trailers | answer irreversible changes, review plans, release, pause |
+| `Main` | Bridge: live engine, 4 instruments, Needs you queue, recorded decisions, recent work | runs, queue, items, usage, health, git trailers | answer irreversible changes, review plans, release, pause |
 | `Board` | Impact × effort map, detail card, kanban by status | `items/` | select, unblocked filter |
 | `Item` | Lifecycle rail, steps, done_when + evidence, trailers, report, work log | one item, `work/`, git | edit, park |
 | `Now` | Runs: live token trace, cap ring, CI squares; merge queue; decision trailers | runs, PRs/CI | stop run |

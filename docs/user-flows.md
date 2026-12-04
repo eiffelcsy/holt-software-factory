@@ -58,13 +58,13 @@ Existing records from another process come in through an importer, as Otty's wil
 
 ## 3. Daily loop
 
-Everything you do daily is on **Bridge**, top to bottom:
+Your daily loop is **Bridge** and **Board**:
 
-1. **Needs you.** Answer what waits (flows 5 to 8, 11): ideas to approve, plans, failures, reviews, releases.
-2. **Find ideas → Prioritise** when the Board runs low. Each is one click and an owner action (§7.9).
+1. **Needs you** on Bridge. Answer what waits (flows 5 to 8, 11): ideas to approve, plans, failures, reviews, releases.
+2. **Find ideas → Prioritise** on the Board when it runs low. Each is one click and an owner action (§7.9).
    **Check status** after work done outside Holt: a model proposes which steps main already proves, with
    evidence; tick the right ones and **Mark built**.
-3. **Queued.** Runs waiting for a click show **Start now**.
+3. **Queued.** Runs waiting for a click show **Start now** in Bridge's recent work and in **Runs**.
 4. Glance at the live engine; open **Runs** for traces, the merge queue and recorded decisions.
 
 **With subscriptions** (`autonomy: split`, the default): subscriptions run only on your clicks, so steps 2 and 3

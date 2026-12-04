@@ -278,6 +278,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")] // reset_unix uses BSD date(1); the app ships for macOS only.
     fn claude_reset_times_resolve_in_their_zone() {
         let t = reset_unix("Jan 1 at 12:00am", "UTC").unwrap();
         assert_eq!(t % 86400, 0, "midnight UTC");
