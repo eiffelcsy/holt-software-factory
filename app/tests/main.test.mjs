@@ -488,4 +488,15 @@ test('Needs you focuses the selected entry after a Bridge render',async()=>{
  node('#content').querySelector=selector=>selector==='.selected'?{focus:options=>focused.push(options?.preventScroll)}:null;
  await hooks.act('refresh',{});focused.length=0;await hooks.act('go-bridge',{});
  assert.deepEqual(focused,[true]);
+ await hooks.act('refresh',{});
+ assert.deepEqual(focused,[true],'a passive refresh keeps focus where the owner left it');
+});
+
+test('Needs you digits pick the nth rendered option tile',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:97,kind:'review',project:'demo',item:'D-1',payload:{title:'Pick',options:['stray',{title:'First'},{title:'Second'}]}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'1',target:{tagName:'DIV'}});await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.find(([,a])=>a?.method==='answer')?.[1];
+ assert.match(answer.params.note,/First/,'the first rendered tile, not the raw first option');
 });
