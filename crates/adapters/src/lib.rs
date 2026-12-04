@@ -153,7 +153,10 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
         _ => {}
     }
     // Quota failures are events even when the vendor puts them in its generic error envelope.
-    let error = if v["type"] == "error"
+    // Claude's api_retry is a 429 the CLI retries itself, not a spent quota.
+    let error = if v["subtype"] == "api_retry" {
+        None
+    } else if v["type"] == "error"
         || v["type"] == "turn.failed"
         || v.get("error").is_some()
         || v["is_error"] == true
@@ -467,6 +470,12 @@ mod tests {
         assert!(parse(
             "codex",
             &json!({"type":"turn.failed","error":{"message":"Usage limit reached"}})
+        )
+        .iter()
+        .any(|e| e["t"] == "limit"));
+        assert!(!parse(
+            "claude",
+            &json!({"type":"system","subtype":"api_retry","error_status":429,"error":"rate_limit"})
         )
         .iter()
         .any(|e| e["t"] == "limit"));

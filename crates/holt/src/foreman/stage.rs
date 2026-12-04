@@ -724,7 +724,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
                     "No coding agent configured; connect one in Setup"
                 } else if machine.agents.values().all(|agent| !agent.enabled) {
                     "No enabled coding model; enable one in Setup"
-                } else if !force_start && !super::schedule::api_route(&machine, &config, route) {
+                } else if !force_start && !super::schedule::api_route(&machine, &config, route, excluded) {
                     "No api account can run this automatically; press Start now to run it on your subscription"
                 } else {
                     "Waiting for account capacity or an account reset"
