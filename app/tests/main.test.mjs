@@ -105,7 +105,7 @@ test('Models includes custom connections and ordinary refresh does not probe CLI
  const {node,hooks,calls,responses}=await app();assert.ok(!calls.some(([,args])=>args?.method==='agents_status'));
  responses.machine_config={agents:{'personal <unsafe>':{adapter:'/custom/worker',accounts:[],enabled:false,secret_ref:'dev.holt.custom.68747470733a2f2f6578616d706c652e636f6d2f76312f636861742f636f6d706c6574696f6e73/personal-model'}},accounts:{}};
  await hooks.act('view',{dataset:{view:'models'}});await hooks.act('open-models',{});
- assert.match(node('#content').innerHTML,/personal &lt;unsafe&gt;/);assert.doesNotMatch(node('#content').innerHTML,/<unsafe>/);assert.match(node('#content').innerHTML,/CLI unavailable|Status not checked/);assert.match(node('#content').innerHTML,/data-action="remove-custom-model" data-name="personal &lt;unsafe&gt;"/);
+ assert.match(node('#content').innerHTML,/personal &lt;unsafe&gt;/);assert.doesNotMatch(node('#content').innerHTML,/<unsafe>/);assert.match(node('#content').innerHTML,/CLI unavailable|Status not checked/);await hooks.act('edit-connection',{dataset:{name:'personal <unsafe>'}});assert.match(node('#content').innerHTML,/data-action="remove-custom-model" data-name="personal &lt;unsafe&gt;"/);
  responses.agents_status=new Error('status check failed');await assert.rejects(hooks.act('refresh-models',{}),/status check failed/);assert.equal(hooks.state.modelBusy,false);
 });
 test('Accounts can be created, renamed, attached and removed through explicit controls',async()=>{
@@ -113,7 +113,7 @@ test('Accounts can be created, renamed, attached and removed through explicit co
  responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['personal'],enabled:true}},accounts:{personal:{reserve:.3,windows:['5h'],guess:{'5h':1000}}},runners:{},devices:{}};
  hooks.state.config=structuredClone(responses.machine_config);await hooks.act('view',{dataset:{view:'models'}});
  const html=node('#content').innerHTML;
- assert.match(html,/<h2>Accounts<\/h2>/);assert.match(html,/data-action="add-account"/);assert.match(html,/data-action="rename-account"/);assert.match(html,/data-action="remove-account"/);assert.match(html,/data-action="agent-login" data-name="codex"/);
+ assert.match(html,/<h2>Accounts<\/h2>/);assert.match(html,/data-action="add-account"/);assert.match(html,/data-action="rename-account"/);assert.match(html,/data-action="remove-account"/);assert.match(html,/data-action="edit-connection" data-name="codex"/);
  assert.doesNotMatch(html,/data-action="unlink-account"/);
  responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['fallback'],enabled:true},antigravity:{adapter:'/agy',accounts:['personal','fallback'],enabled:true}},accounts:{personal:{reserve:.3,windows:['5h'],guess:{'5h':1000}},fallback:{reserve:.3,windows:['5h'],guess:{'5h':1000}}},runners:{},devices:{}};
  hooks.state.config=structuredClone(responses.machine_config);responses.unlink_account=structuredClone(responses.machine_config);responses.unlink_account.agents.antigravity.accounts=['fallback'];
@@ -319,15 +319,19 @@ test('Setup shows fail-safe billing per account and the autonomy mode',async()=>
  await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/Split · plan on your clicks/);
 });
 
-test('existing custom API connections can enable builds without replacing their Keychain reference',async()=>{
- const {node,hooks,responses}=await app();
- responses.machine_config={agents:{custom:{adapter:'holt-agent-opencode',secret_ref:'keychain-reference',stages:['plan','review'],accounts:['api'],enabled:true}},accounts:{api:{reserve:0}},runners:{},devices:{}};
+test('a connection edits its stages and price in place',async()=>{
+ const {node,hooks,calls,responses}=await app();
+ responses.machine_config={agents:{custom:{adapter:'holt-agent-opencode',secret_ref:'keychain-reference',stages:['build','plan'],accounts:['api'],enabled:true}},accounts:{api:{reserve:0}},runners:{},devices:{}};
  hooks.state.config=structuredClone(responses.machine_config);hooks.state.modelProvider='Custom connection';
- await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#content').innerHTML,/Enable builds/);
- await hooks.act('enable-custom-build',{dataset:{name:'custom'}});
- assert.deepEqual([...responses.machine_config.agents.custom.stages],['plan','review','build']);
- assert.equal(responses.machine_config.agents.custom.secret_ref,'keychain-reference');
- assert.doesNotMatch(node('#content').innerHTML,/Enable builds/);
+ await hooks.act('view',{dataset:{view:'models'}});assert.doesNotMatch(node('#content').innerHTML,/conn-stage-build/);
+ await hooks.act('edit-connection',{dataset:{name:'custom'}});const html=node('#content').innerHTML;
+ assert.match(html,/id="conn-stage-plan" checked/);assert.match(html,/id="conn-stage-review" >/);assert.match(html,/conn-price-input/);assert.doesNotMatch(html,/keychain-reference/);
+ for(const stage of ['build','plan','direction','research','prioritise','review','status'])node('#conn-stage-'+stage).checked=stage==='build';
+ node('#conn-price-input').value='0.27';node('#conn-price-output').value='1.1';
+ responses.update_connection={...responses.machine_config};
+ await hooks.act('save-connection',{dataset:{name:'custom'}});
+ assert.deepEqual(calls.find(([,a])=>a?.method==='update_connection')[1].params,{name:'custom',stages:['build'],price_input:'0.27',price_output:'1.1'});
+ assert.equal(hooks.state.modelEdit,'');
 });
 
 test('account editor exposes the active configured window and saves it without forcing other estimates',async()=>{

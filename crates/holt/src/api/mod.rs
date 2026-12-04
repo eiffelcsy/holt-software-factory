@@ -160,6 +160,33 @@ pub fn call_at(home: &Path, method: &str, params: Value) -> Result<Value> {
     Ok(response["result"].clone())
 }
 /// Both prices given → a price; both blank → none. Values are USD per million tokens.
+/// Every stage a connection can be allowed to run.
+const STAGES: [&str; 7] = [
+    "build",
+    "plan",
+    "direction",
+    "research",
+    "prioritise",
+    "review",
+    "status",
+];
+/// The ticked stages in canonical order; all of them means no restriction.
+fn stages(p: &Value) -> Result<Option<Vec<String>>> {
+    let chosen = p["stages"]
+        .as_array()
+        .context("choose stages")?
+        .iter()
+        .map(|s| s.as_str().context("stage names are text"))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(!chosen.is_empty(), "choose at least one stage");
+    ensure!(chosen.iter().all(|s| STAGES.contains(s)), "unknown stage");
+    let ordered: Vec<String> = STAGES
+        .iter()
+        .filter(|s| chosen.contains(s))
+        .map(|s| s.to_string())
+        .collect();
+    Ok((ordered.len() < STAGES.len()).then_some(ordered))
+}
 fn price(p: &Value) -> Result<Option<crate::config::Price>> {
     let read = |key: &str| -> Result<Option<f64>> {
         match &p[key] {
@@ -339,18 +366,23 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(serde_json::to_value(config)?)
         }
-        "set_agent_price" => {
+        "update_connection" => {
             let name = required(p, "name")?;
+            let (stages, price) = (stages(p)?, price(p)?);
             let lock = core.repo_lock("@machine")?;
             let _guard = lock
                 .lock()
                 .map_err(|_| anyhow::anyhow!("machine config lock"))?;
             let mut config = MachineConfig::load(&core.home)?;
-            config
+            let agent = config
                 .agents
                 .get_mut(name)
-                .context("unknown agent connection")?
-                .price = price(p)?;
+                .context("unknown agent connection")?;
+            agent.stages = stages;
+            // Subscriptions are not billed per token.
+            if agent.secret_ref.is_some() {
+                agent.price = price;
+            }
             config.validate()?;
             config.save(&core.home)?;
             core.notify();
@@ -610,15 +642,14 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             );
             let account = format!("v2/{id}/{model}");
             let reference = format!("{service}/{account}");
-            let stages = vec![
-                "build".into(),
-                "plan".into(),
-                "direction".into(),
-                "research".into(),
-                "prioritise".into(),
-                "review".into(),
-                "status".into(),
-            ];
+            let route_project = p["route_project"].as_bool().unwrap_or(true);
+            let routed: &[&str] = match p["route_stage"].as_str().unwrap_or("both") {
+                "build" => &["build"],
+                "build_review" => &["build", "review"],
+                "plan" => &["plan"],
+                "review" => &["review"],
+                _ => &["plan", "review"],
+            };
             let lock = core.repo_lock("@machine")?;
             let _guard = lock
                 .lock()
@@ -637,7 +668,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     accounts: vec![account_name.clone()],
                     enabled: true,
                     secret_ref: Some(reference),
-                    stages: Some(stages.clone()),
+                    // Only what it is routed to (builds when unrouted); the owner allows more in its settings.
+                    stages: Some(if route_project {
+                        routed.iter().map(|s| s.to_string()).collect()
+                    } else {
+                        vec!["build".into()]
+                    }),
                     price: price(p)?,
                 },
             );
@@ -656,7 +692,6 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 let _ = crate::keychain::delete(&service, &account);
                 return Err(error);
             }
-            let route_project = p["route_project"].as_bool().unwrap_or(true);
             let route_path = if route_project {
                 Some(core.store()?.project_path(required(p, "project")?)?)
             } else {
@@ -665,14 +700,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             if let Some(route_path) = route_path {
                 let route_text = std::fs::read_to_string(route_path.join(crate::config::PATH))?;
                 let mut project = crate::config::ProjectConfig::parse(&route_text)?;
-                let stages: &[&str] = match p["route_stage"].as_str().unwrap_or("both") {
-                    "build" => &["build"],
-                    "build_review" => &["build", "review"],
-                    "plan" => &["plan"],
-                    "review" => &["review"],
-                    _ => &["plan", "review"],
-                };
-                for stage in stages {
+                for stage in routed {
                     project.route.insert(
                         (*stage).into(),
                         crate::config::AgentRoute::Agents(vec![id.clone()]),
@@ -1752,6 +1780,17 @@ mod price_tests {
         assert!(price(&json!({"price_input":"1"})).is_err());
         assert!(price(&json!({"price_input":"-1","price_output":"1"})).is_err());
         assert!(price(&json!({"price_input":"x","price_output":"1"})).is_err());
+    }
+    #[test]
+    fn stages_are_known_ordered_and_all_means_unrestricted() {
+        assert_eq!(
+            stages(&json!({"stages":["review","build"]})).unwrap(),
+            Some(vec!["build".to_string(), "review".to_string()])
+        );
+        assert_eq!(stages(&json!({"stages":STAGES})).unwrap(), None);
+        assert!(stages(&json!({"stages":[]})).is_err());
+        assert!(stages(&json!({"stages":["deploy"]})).is_err());
+        assert!(stages(&json!({})).is_err());
     }
     #[test]
     fn old_custom_connections_load_as_opencode() {

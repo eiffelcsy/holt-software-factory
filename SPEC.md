@@ -740,6 +740,12 @@ rest go to Needs you at once. Only the owner's approval, re-checked against curr
 built (the item too once every step is), in one commit that lists each evidence line. The **Shipped** switch on
 the Board hides shipped items by default.
 
+Connection settings and owner steps (S): **Edit** on a Models row opens the connection's stages (ticks) and, for API
+connections, its price, saved together by `update_connection`; ticking every stage stores no restriction. A new API
+connection may run only the stages it is routed to. The plan stage may set `owner: true` on a step a worker cannot do
+(the owner's sign-in, subscription, device or judgment, or a `.factory/` record change), so such steps never reach a
+worker. Stage answers are read up to the end of the first JSON object, so a note after it no longer fails the run.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

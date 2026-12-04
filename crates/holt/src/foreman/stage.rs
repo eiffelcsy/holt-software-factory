@@ -30,10 +30,10 @@ struct PlanStep {
     title: String,
     effort: Effort,
     irreversible: Option<String>,
-    // Models copy these from the item headers they are shown; the planner never sets them.
+    /// A step only the owner can do (their sign-in, subscription, device or judgment) never goes to a worker.
     #[serde(default)]
-    #[allow(dead_code)]
-    owner: Option<serde::de::IgnoredAny>,
+    owner: bool,
+    // Models copy this from the item headers they are shown; the planner never sets it.
     #[serde(default)]
     #[allow(dead_code)]
     status: Option<serde::de::IgnoredAny>,
@@ -133,7 +133,7 @@ fn schema(stage: &str) -> &'static str {
     match stage {
         "review" => r#"{"pass":true,"findings":[]}"#,
         "plan" => {
-            r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null}],"body":"short design"}"#
+            r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null,"owner":false}],"body":"short design"}"#
         }
         "direction" => {
             r#"{"vision":"...","pillars":[{"name":"clarity","description":"..."}],"now":"...","never":"...","questions":[]}"#
@@ -411,7 +411,7 @@ fn apply(
                     effort: s.effort,
                     status: Status::Planned,
                     irreversible: s.irreversible,
-                    owner: false,
+                    owner: s.owner,
                 })
                 .collect();
             if let Some(target) = request["split_step"].as_u64() {
@@ -838,7 +838,8 @@ mod schema_tests {
                 r#"{{"done_when":["x"],"steps":[{{"n":1,"title":"t","effort":"S","irreversible":null{extra}}}]}}"#
             ))
         };
-        assert!(step(r#","owner":true,"status":"planned""#).is_ok());
+        assert!(step(r#","owner":true,"status":"planned""#).unwrap().steps[0].owner);
+        assert!(!step("").unwrap().steps[0].owner);
         assert!(step(r#","bogus":1"#).is_err());
     }
 }

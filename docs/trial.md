@@ -120,9 +120,9 @@ The key is stored in your login macOS Keychain. Holt's YAML contains only a Keyc
 the `opencode` CLI (`brew install opencode`), which reads the key from the worker's environment. Read-only stages
 deny edits; builds allow edits and only the step's shell allowlist; web fetch and paths outside the worktree are
 denied. The API sees the prompt and the repository files opencode reads; review the endpoint before routing private
-code there. Custom connections can run planning, direction, research, prioritisation, review and build with a model
-that supports tool calls. An optional price (USD per million input and output tokens, **Set price** on the row)
-gives each run a dollar cost. The connection dialog can assign build or build/review routes,
+code there. A new connection runs only the stages it is routed to (build when unrouted); **Edit** on its row ticks
+which stages it may run and sets an optional price (USD per million input and output tokens) that gives each run a
+dollar cost. The connection dialog can assign build or build/review routes,
 or save the connection without changing routes.
 
 The API key is absent from the app's config, logs, usage database and Git. It is passed to the local adapter only
@@ -199,7 +199,7 @@ macOS sandbox with writes restricted to the step's worktree and a private tempor
 Network access, host credentials and Git metadata are unavailable to commands. Install dependencies
 beforehand; the foreman records commits and independently verifies/merges the result. Tool output,
 file sizes, command duration, model turns and tokens are bounded. Tokens are reported after every
-provider response. Existing proposal-only connections offer **Enable builds** without re-entering keys.
+provider response.
 
 ### Autonomous GitHub shipping
 
