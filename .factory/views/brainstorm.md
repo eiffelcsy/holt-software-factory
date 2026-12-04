@@ -7,4 +7,3 @@
 | H-25 | Review the diff as files with line comments that go back to the worker | H | S–M | 2.00 | considering |
 | H-29 | Keyboard-first Needs you triage | M | S | 2.00 | considering |
 | H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | considering |
-| H-30 | ntfy phone push for sittings and the daily digest | L | S | 1.00 | considering |
