@@ -195,7 +195,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 };
                 core.waiting(
                     run.id,
-                    &if eligible && !force_start && !api_route(&machine, &config, "build") {
+                    &if eligible && !force_start && !api_route(&machine, &config, "build", None) {
                         "No api account in the build route; press Start now to run it on your subscription".into()
                     } else if eligible {
                         format!(
@@ -252,7 +252,13 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
 }
 
 /// True when some enabled account in the stage's route may run automatically.
-pub fn api_route(machine: &MachineConfig, config: &ProjectConfig, stage: &str) -> bool {
+/// Whether an agent selection could ever pick automatically runs on an api account.
+pub fn api_route(
+    machine: &MachineConfig,
+    config: &ProjectConfig,
+    stage: &str,
+    excluded: Option<&str>,
+) -> bool {
     let route = match config.route.get(stage) {
         Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
         _ => machine.agents.keys().cloned().collect(),
@@ -263,6 +269,10 @@ pub fn api_route(machine: &MachineConfig, config: &ProjectConfig, stage: &str) -
             .get(worker.split(':').next().unwrap_or(worker))
             .is_some_and(|agent| {
                 agent.enabled
+                    && excluded != Some(agent.adapter.as_str())
+                    && !agent.stages.as_ref().is_some_and(|stages| {
+                        stage != "repair" && !stages.iter().any(|s| s == stage)
+                    })
                     && agent
                         .accounts
                         .iter()
@@ -614,7 +624,22 @@ mod tests {
                 .agent,
             "custom"
         );
-        assert!(api_route(&machine, &both, "build"));
-        assert!(!api_route(&machine, &cli, "build"));
+        assert!(api_route(&machine, &both, "build", None));
+        assert!(!api_route(&machine, &cli, "build", None));
+        // The review card must not blame capacity when only the subscription can review.
+        assert!(!api_route(
+            &machine,
+            &both,
+            "build",
+            Some("openai-compatible")
+        ));
+        let mut builder_only = machine.clone();
+        builder_only.agents.get_mut("custom").unwrap().stages = Some(vec!["build".into()]);
+        assert!(!api_route(
+            &builder_only,
+            &ProjectConfig::parse("checks: {quick: []}").unwrap(),
+            "review",
+            None
+        ));
     }
 }
