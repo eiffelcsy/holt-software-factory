@@ -496,7 +496,22 @@ test('Needs you digits pick the nth rendered option tile',async()=>{
  const {hooks,responses,calls,emit}=await app();
  responses.needs_you=[{id:97,kind:'review',project:'demo',item:'D-1',payload:{title:'Pick',options:['stray',{title:'First'},{title:'Second'}]}}];responses.answer=true;
  await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
- await emit('keydown',{key:'1',target:{tagName:'DIV'}});await emit('keydown',{key:'a',target:{tagName:'DIV'}});
- const answer=calls.find(([,a])=>a?.method==='answer')?.[1];
- assert.match(answer.params.note,/First/,'the first rendered tile, not the raw first option');
+  await emit('keydown',{key:'1',target:{tagName:'DIV'}});await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+  const answer=calls.find(([,a])=>a?.method==='answer')?.[1];
+  assert.match(answer.params.note,/First/,'the first rendered tile, not the raw first option');
+});
+
+test('Command K opens the palette and choosing Now switches to the Now view',async()=>{
+ const {node,hooks,emit}=await app();
+ const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.equal(node('#question').open,true);
+ node('#question-input').value='Now';node('#question').close('ok');await pending;
+ assert.equal(hooks.state.view,'now');
+});
+
+test('Command K cancel leaves the current view unchanged',async()=>{
+ const {node,hooks,emit}=await app(),before=hooks.state.view;
+ const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ node('#question').close('');await pending;
+ assert.equal(hooks.state.view,before);
 });
