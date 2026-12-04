@@ -726,6 +726,8 @@ run ever lands on a subscription account, in both modes, including retry and rep
 
 H-31: keep each Needs you entry's Details & evidence open/closed state per need id across votes, option picks and refreshes. Effort S.
 
+H-32: diagnose a failed build inside Holt with a read-only typed stage; code validates the cause and maps each one to a single existing action. Effort M.
+
 H-33: add a process-wide atomic counter to the sandbox tool temp folder name so parallel sandbox tests in one process never collide; keep `fs::create_dir` and add no dependency. Effort S.
 
 ## 16. Open questions

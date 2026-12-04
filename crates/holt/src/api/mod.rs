@@ -1234,6 +1234,79 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.store()?.event(Some(&name), "stage_requested", stage)?;
             Ok(json!({"run":id}))
         }
+        "diagnose" => {
+            let need_id = p["need"].as_i64().context("need id required")?;
+            let (name, item, request) = {
+                let store = core.store()?;
+                let (name, kind, item, payload): (String, String, Option<String>, String) =
+                    store.db.query_row(
+                        "SELECT project,kind,item,payload FROM needs_you WHERE id=?1 AND answered_at IS NULL",
+                        [need_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )?;
+                ensure!(kind == "failed", "only a failed need can be diagnosed");
+                let payload: Value = serde_json::from_str(&payload)?;
+                let run_id = payload["run"].as_i64().context("failed need has no run")?;
+                let run = store
+                    .runs(false)?
+                    .into_iter()
+                    .find(|r| r.id == run_id)
+                    .context("failed run missing")?;
+                ensure!(
+                    run.stage == "build" && matches!(run.status.as_str(), "failed" | "needs_owner"),
+                    "only a failed build run can be diagnosed"
+                );
+                let item = item.context("failed need has no item")?;
+                let queued: i64 = store.db.query_row(
+                    "SELECT count(*) FROM run WHERE project=?1 AND item=?2 AND stage='diagnose' AND status NOT IN ('merged','cancelled','needs_owner')",
+                    params![name, item],
+                    |r| r.get(0),
+                )?;
+                ensure!(queued == 0, "a diagnosis is already queued");
+                let path = store.project_path(&name)?;
+                let branch = run
+                    .branch
+                    .as_deref()
+                    .context("failed build has no branch")?;
+                let mut q = store.db.prepare(
+                    "SELECT at,kind,from_status,to_status,detail FROM event WHERE run=?1 ORDER BY id",
+                )?;
+                let events: Vec<Value> = q
+                    .query_map([run_id], |r| {
+                        Ok(json!({
+                            "at": r.get::<_, String>(0)?,
+                            "kind": r.get::<_, String>(1)?,
+                            "from": r.get::<_, Option<String>>(2)?,
+                            "to": r.get::<_, Option<String>>(3)?,
+                            "detail": r.get::<_, Option<String>>(4)?,
+                        }))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                let diff = git::git(
+                    &path,
+                    &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
+                )
+                .unwrap_or_default();
+                let work_log = git::git(
+                    &path,
+                    &[
+                        "show",
+                        &format!("{branch}:.factory/work/{}.md", branch.replace('/', "-")),
+                    ],
+                )
+                .unwrap_or_default();
+                let main = git::git(&path, &["rev-parse", "main"])?.trim().to_string();
+                (
+                    name,
+                    item,
+                    json!({"need":need_id,"run":run_id,"report":payload["report"],"events":events,"diff":diff,"work_log":work_log,"main":main}),
+                )
+            };
+            let id = foreman::stage::enqueue_owner(core, &name, &item, "diagnose", &request)?;
+            core.store()?
+                .event(Some(&name), "diagnose", &format!("need {need_id}"))?;
+            Ok(json!({"run":id}))
+        }
         "retry_review" => Ok(
             json!({"run":foreman::verification::retry(core,p["id"].as_i64().context("build run id required")?)?}),
         ),
