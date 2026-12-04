@@ -3,5 +3,4 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-29 | Keyboard-first Needs you triage | M | S | 2.00 | considering |
 | H-31 | On the bridge page, for any "Needs you” item, the details collapsible will always expand whenever I click any of the buttons when reviewing ideas, it should stay closed if closed and open if open. | M | M | 1.00 | idea |
