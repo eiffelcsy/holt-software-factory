@@ -509,5 +509,60 @@ mod recorded_tests {
             assert!(events.iter().any(|e| e["t"] == "done" && e["ok"] == true));
         }
     }
+    #[test]
+    fn real_claude_stages_protocol() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        for (stage, recording) in [
+            (
+                "research",
+                include_str!("../tests/fixtures/claude-research.jsonl"),
+            ),
+            ("plan", include_str!("../tests/fixtures/claude-plan.jsonl")),
+            (
+                "build",
+                include_str!("../tests/fixtures/claude-build.jsonl"),
+            ),
+            (
+                "review",
+                include_str!("../tests/fixtures/claude-review.jsonl"),
+            ),
+        ] {
+            if !home.is_empty() {
+                assert!(
+                    !recording.contains(&home),
+                    "{stage} fixture leaks the home path"
+                );
+            }
+            assert!(!recording.contains("sk-"), "{stage} fixture leaks a key");
+            assert!(!recording.contains('@'), "{stage} fixture leaks an email");
+            let events: Vec<_> = recording
+                .lines()
+                .flat_map(|line| parse("claude", &serde_json::from_str::<Value>(line).unwrap()))
+                .collect();
+            assert!(events
+                .iter()
+                .any(|e| e["t"] == "usage" && e["input"].as_u64().unwrap_or(0) > 0));
+            let text = events
+                .iter()
+                .rfind(|e| e["t"] == "text")
+                .unwrap_or_else(|| panic!("{stage} fixture has no text"))["s"]
+                .as_str()
+                .unwrap();
+            assert!(!text.is_empty(), "{stage} final text is empty");
+            match stage {
+                "plan" => {
+                    let plan: Value = serde_json::from_str(text).unwrap();
+                    assert!(plan["steps"].as_array().is_some_and(|s| !s.is_empty()));
+                }
+                "review" => {
+                    let verdict: Value = serde_json::from_str(text).unwrap();
+                    assert!(verdict["pass"].is_boolean());
+                    assert!(verdict["findings"].is_array());
+                }
+                _ => {}
+            }
+            assert!(events.iter().any(|e| e["t"] == "done" && e["ok"] == true));
+        }
+    }
 }
 pub mod github;

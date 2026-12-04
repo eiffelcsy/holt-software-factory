@@ -3,18 +3,39 @@ id_prefix: H
 checks:
   default: standard
   quick:
-    - {name: formatting, run: "cargo fmt --all --check"}
-    - {name: lint, run: "cargo clippy --all-targets -- -D warnings"}
+  - name: formatting
+    run: cargo fmt --all --check
+  - name: lint
+    run: cargo clippy --all-targets -- -D warnings
   standard:
-    - {extends: quick}
-    - {name: rust tests, run: "cargo test --workspace"}
-    - {name: native bridge tests, run: "node --experimental-vm-modules --test app/tests/main.test.mjs"}
+  - extends: quick
+  - name: rust tests
+    run: cargo test --workspace
+  - name: native bridge tests
+    run: node --experimental-vm-modules --test app/tests/main.test.mjs
   full:
-    - {extends: standard}
-    - {name: native lint, run: "cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings"}
+  - extends: standard
+  - name: native lint
+    run: cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
 risk:
-  guarded: [.github/**, crates/holt/src/foreman/agent.rs, crates/holt/src/foreman/recovery.rs]
-  low: [docs/**, "**/*.md"]
+  guarded:
+  - .github/**
+  - crates/holt/src/foreman/agent.rs
+  - crates/holt/src/foreman/recovery.rs
+  low:
+  - docs/**
+  - '**/*.md'
 irreversible:
-  paths: [.github/**]
-  manifests: [Cargo.toml, crates/holt/Cargo.toml, crates/adapters/Cargo.toml, app/src-tauri/Cargo.toml]
+  paths:
+  - .github/**
+  manifests:
+  - Cargo.toml
+  - crates/holt/Cargo.toml
+  - crates/adapters/Cargo.toml
+  - app/src-tauri/Cargo.toml
+route:
+  build:
+  - deepseek
+git:
+  merge: pr
+  adapter: holt-host-github

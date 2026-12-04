@@ -56,7 +56,7 @@ pausing. The normal service is separate: `holt foreman install` / `holt foreman 
 
 Actual Codex planning/build/research/prioritise/review, GitHub PR/release host integration, and Antigravity (`agy`) cross-vendor guarded review passed in local/private acceptance. Claude and Gemini are not required for the trial when using Codex + Antigravity; `holt-agent-claude` remains unverified against a live CLI. Recorded CLI usage excludes your other sessions and arrives only when the CLI reports it; wall-clock and per-run token limits also bound work.
 
-Pacing/reserves, sittings, typed stage orchestration, Python/Go/PlatformIO/npm/Cargo manifest gates, failed-step splitting, owner-branch submission, measured health/complexity checks, local PR-queue integration, device locks, and process-identity recovery all have implementations and automated tests. Native rendering/navigation, live direction drafting, health refactoring and owner/split/release workflows now pass acceptance. H-4 mid-step agent switching, full OS interaction acceptance, unattended overnight soak, physical device acceptance, Developer ID signing/notarisation, and signed updates remain open in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
+Pacing/reserves, sittings, typed stage orchestration, Python/Go/PlatformIO/npm/Cargo manifest gates, failed-step splitting, owner-branch submission, measured health/complexity checks, local PR-queue integration, device locks, and process-identity recovery all have implementations and automated tests. Native rendering/navigation, live direction drafting, health refactoring and owner/split/release workflows now pass acceptance. H-4 mid-step agent switching is proven for deterministic adapters by `a_second_vendor_resumes_the_exact_step_worklog_after_a_limit` in `crates/holt/tests/foreman.rs`; the live Claude/Codex/Gemini switch remains open. Full OS interaction acceptance, live-model overnight calibration (the bounded deterministic soak is recorded under `docs/evidence/`), physical device acceptance, Developer ID signing/notarisation, and signed updates remain open in the milestone records. Unknown manifest formats ask conservatively. Guarded paths fall back to owner review if a different signed-in adapter is unavailable. Review a project's detected check commands before starting it.
 
 The project selector also contains **holt**, an isolated self-hosting clone. H-14 was built there by the real
 Codex worker and merged after full foreman verification and an authorized review. Both trial projects are left
@@ -134,16 +134,20 @@ project routes with the existing route map; it does not replace unrelated build 
 
 The local reliability soak uses its own disposable repository, home and copied binary. It alternates enabled
 fixture connections, runs checks/reviews/merges/releases, and periodically restarts the daemon. It never calls
-Codex, Antigravity or another model:
+Codex, Antigravity or another model. The cycle count is the only bound; a longer soak is a larger `--cycles`:
 
 ```sh
-python3 scripts/soak-local.py --output "$PWD/trial/soak-new" --duration-seconds 28800
+python3 scripts/soak-local.py --output "$PWD/trial/soak-new" \
+  --cycles 20 --restart-every 5 --interval-seconds 0 \
+  --evidence "docs/evidence/soak-<date>.json"
 ```
 
 The output directory must be new. Read its `summary.json` for status, cycle count, restarts and errors; `soak.pid`
-identifies the controller. TERM stops it and its own daemon. A short smoke run passed two full cycles and two
-restarts. A second two-cycle run with one restart also passed after the current model/account changes. Extended
-local execution and live-provider calibration are separate checks; neither is inferred from those smoke runs.
+identifies the controller. TERM stops it and its own daemon. `--evidence` writes a scrubbed copy to
+`docs/evidence/soak-<date>.json`: status, cycles requested/completed, restarts, failures, the Holt commit and the
+binary sha256, with home and output paths replaced by placeholders and no absolute paths, written atomically and
+also on failure. `python3 scripts/soak-local.py --self-test` checks that writer without a daemon. Extended local
+execution and live-provider calibration are separate checks; neither is inferred from a soak run.
 
 ## Usage and routing — 2026-12-02
 

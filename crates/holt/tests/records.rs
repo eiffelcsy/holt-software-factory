@@ -11,6 +11,10 @@ fn cli(p: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_holt"))
         .args(args)
         .current_dir(p)
+        .env(
+            "HOLT_HOME",
+            p.with_file_name(format!("{}-home", p.file_name().unwrap().to_string_lossy())),
+        )
         .output()
         .unwrap()
 }

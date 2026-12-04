@@ -577,6 +577,8 @@ H-11 implementation: migrate every milestone and its acceptance notes into typed
 retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
 self-hosting clone before applying its verified patch to this development branch.
 
+H-29 implementation: one Needs you keydown listener moves the selection with j/k, approves with a, rejects with a typed reason with r, picks options with 1–9, opens the item with o and shows the keys with ?; every key calls the existing act() path with no new API or gate.
+
 H-10 implementation: add a native tray with show/pause/quit controls and a decision count, keep the factory
 running when its window closes, and supply the sitting notifier as a separate macOS adapter.
 
@@ -667,8 +669,14 @@ log only when a passing standard-verification record binds the exact clean commi
 file or untracked source still requires a fresh log. Use one explicit timestamp for the foreman’s post-rebase
 log refresh and its commit, preventing a second-boundary race from requeueing a valid build. Effort S.
 
-H-4/H-10 continuation: prove mid-step continuation from one adapter to another through the shared branch and
-work log, and expose real stage/project usage in the native wheel without duplicate pacing logic. Effort S–M.
+H-4/H-10 continuation: mid-step continuation from one adapter to another through the shared branch and work log
+is proven deterministically by `crates/holt/tests/foreman.rs` `a_second_vendor_resumes_the_exact_step_worklog_after_a_limit`;
+only the live Claude/Codex/Gemini switch remains open. Expose real stage/project usage in the native wheel without
+duplicate pacing logic. Effort S–M.
+
+H-17 live acceptance: capture research, plan, build-step and review output from a signed-in Claude CLI through
+`holt-agent-claude`, replay the scrubbed stream-json offline through `parse("claude", …)`, and check each
+stage's JSON contract. Effort S.
 
 Models setup: replace separate connection buttons with one connected-first model directory. Let the owner enable
 or disable a configured model without deleting its adapter/accounts, and show live install, sign-in, account and
@@ -681,6 +689,9 @@ disabled build/review fallback against the daemon and native app. Preserve activ
 H-5/H-7 reliability: add a bounded isolated daemon soak with deterministic adapters, repeated build/check/review/
 merge/release cycles, alternating enabled connections and periodic restarts. Persist progress and failures; keep
 this measured runtime evidence separate from live-model quota calibration and real cross-vendor acceptance.
+
+H-19 implementation: bound the soak by an explicit positive `--cycles` (accepting `--interval-seconds 0`) and write
+a path-scrubbed evidence JSON atomically with `--evidence`, so one bounded deterministic run is citable from H-5/H-7.
 
 Reporting acceptance: derive non-build overhead from reported input/output tokens, keep dollar caps separate,
 use UTC monthly boundaries consistently, show observed health and actual queue/pause reasons, and omit absent
@@ -723,6 +734,12 @@ Brain/muscle split (M, H-15): account `billing` (fail-safe default by adapter) a
 fall-through drop subscription accounts for every `auto` start. Owner actions start at once and expire if never
 dispatched. Subscription failures come straight to Needs you with a Retry click. Accept with a test that no `auto`
 run ever lands on a subscription account, in both modes, including retry and repair paths.
+
+H-31: keep each Needs you entry's Details & evidence open/closed state per need id across votes, option picks and refreshes. Effort S.
+
+H-32: diagnose a failed build inside Holt with a read-only typed stage; code validates the cause and maps each one to a single existing action. Effort M.
+
+H-33: add a process-wide atomic counter to the sandbox tool temp folder name so parallel sandbox tests in one process never collide; keep `fs::create_dir` and add no dependency. Effort S.
 
 Bundled adapters (S): a bare adapter name resolves next to the `holt` binary before PATH, so a foreman installed
 from a terminal still finds the app's adapters. Paths and names with no sibling keep PATH lookup.

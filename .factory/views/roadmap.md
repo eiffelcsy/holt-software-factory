@@ -3,8 +3,14 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
+| H-17 | Live acceptance of holt-agent-claude for every stage | H | S | 3.00 | building |
+| H-26 | Steer a running worker: stop it and continue with your note | H | S | 3.00 | building |
 | H-4 | Work log, stop check, adapters, a real agent switch | H | S | 3.00 | planned |
 | H-13 | Runners, needs, device locks | H | S–M | 2.00 | planned |
+| H-25 | Review the diff as files with line comments that go back to the worker | H | S–M | 2.00 | building |
 | H-5 | Foreman core | H | M | 1.50 | planned |
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
+| H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | building |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
+| H-32 | Diagnose failed runs inside Holt | M | M | 1.00 | building |
+| H-34 | Stopping a run holds only that step, not the project | M | M | 1.00 | building |

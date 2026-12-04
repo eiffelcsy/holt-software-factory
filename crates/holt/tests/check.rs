@@ -7,6 +7,13 @@ fn holt(repo: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_holt"))
         .args(args)
         .current_dir(repo)
+        .env(
+            "HOLT_HOME",
+            repo.with_file_name(format!(
+                "{}-home",
+                repo.file_name().unwrap().to_string_lossy()
+            )),
+        )
         .output()
         .unwrap()
 }

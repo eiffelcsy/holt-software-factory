@@ -77,6 +77,8 @@ paced by each account's monthly cap. Your part shrinks to step 1: approve ideas,
 
 The menu-bar count and the daily digest tell you when step 1 has something; zero means Holt is working.
 
+In **Needs you**, `j`/`k` move the selection, `a` approves, `r` rejects with a reason, `1`–`9` pick an option, `o` opens the item and `?` lists the keys. `⌘K` (`Ctrl+K`) opens a command palette from any view.
+
 ### What runs, and when
 
 - **Right after Start**, only research and prioritise run, within the overhead budget. Nothing is built until you

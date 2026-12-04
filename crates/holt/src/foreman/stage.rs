@@ -11,7 +11,7 @@ use crate::{
     state::Run,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -67,6 +67,22 @@ struct Priority {
     #[serde(default)]
     off_direction: Option<String>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Diagnosis {
+    cause: Cause,
+    explanation: String,
+    action: String,
+}
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Cause {
+    Step,
+    MainBug,
+    Flaky,
+    Bookkeeping,
+    Environment,
+}
 pub fn enqueue(
     core: &Foreman,
     project: &str,
@@ -77,7 +93,7 @@ pub fn enqueue(
     ensure!(
         matches!(
             stage,
-            "plan" | "direction" | "research" | "prioritise" | "review" | "status"
+            "plan" | "direction" | "research" | "prioritise" | "review" | "diagnose" | "status"
         ),
         "unknown stage"
     );
@@ -136,6 +152,18 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
         "prioritise" => drop(serde_json::from_value::<Vec<Priority>>(
             value["items"].clone(),
         )?),
+        "diagnose" => {
+            let diagnosis: Diagnosis = serde_json::from_value(value.clone())?;
+            ensure!(
+                !diagnosis.explanation.trim().is_empty(),
+                "diagnosis needs an explanation for {:?}",
+                diagnosis.cause
+            );
+            ensure!(
+                !diagnosis.action.trim().is_empty(),
+                "diagnosis needs an action"
+            );
+        }
         "status" => drop(serde_json::from_value::<super::status::Answer>(
             value.clone(),
         )?),
@@ -146,6 +174,7 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
 fn schema(stage: &str) -> &'static str {
     match stage {
         "review" => r#"{"pass":true,"findings":[]}"#,
+        "diagnose" => r#"{"cause":"step","explanation":"...","action":"..."}"#,
         "plan" => {
             r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null,"owner":false}],"body":"short design"}"#
         }
@@ -319,6 +348,15 @@ pub fn execute(
             o.remove("repair");
         }
         records::write_atomic(&request_path, &serde_json::to_string(&request)?)?;
+    }
+    // A diagnosis changes no records: it is stored on the failed need for the owner to act on.
+    if r.stage == "diagnose" {
+        let need = request["need"].as_i64().context("diagnose need missing")?;
+        store_diagnosis(core, need, &output)?;
+        core.change(id, "passed", "validated diagnosis")?;
+        core.change(id, "merging", "storing diagnosis")?;
+        core.change(id, "merged", "diagnosis stored")?;
+        return Ok(());
     }
     let lock = core.repo_lock(&r.project)?;
     let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
@@ -619,6 +657,29 @@ fn apply(
     Ok(())
 }
 
+/// Store a validated diagnosis on the still-open failed need.
+fn store_diagnosis(core: &Foreman, need: i64, diagnosis: &Value) -> Result<()> {
+    let store = core.store()?;
+    let Some(payload) = store
+        .db
+        .query_row(
+            "SELECT payload FROM needs_you WHERE id=?1 AND answered_at IS NULL",
+            [need],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let mut payload: Value = serde_json::from_str(&payload)?;
+    payload["diagnosis"] = diagnosis.clone();
+    store.db.execute(
+        "UPDATE needs_you SET payload=?2 WHERE id=?1",
+        params![need, payload.to_string()],
+    )?;
+    Ok(())
+}
+
 pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::Duration> {
     let mut wait = std::time::Duration::from_secs(86400);
     let queued: Vec<_> = core
@@ -855,5 +916,33 @@ mod schema_tests {
         assert!(step(r#","owner":true,"status":"planned""#).unwrap().steps[0].owner);
         assert!(!step("").unwrap().steps[0].owner);
         assert!(step(r#","bogus":1"#).is_err());
+    }
+    #[test]
+    fn diagnose_accepts_every_typed_cause() {
+        for cause in ["step", "main_bug", "flaky", "bookkeeping", "environment"] {
+            let text = format!(r#"{{"cause":"{cause}","explanation":"why","action":"retry"}}"#);
+            assert!(super::validate("diagnose", &text).is_ok(), "{cause}");
+        }
+    }
+    #[test]
+    fn diagnose_rejects_an_unknown_cause_or_shape() {
+        assert!(super::validate(
+            "diagnose",
+            r#"{"cause":"cosmic","explanation":"why","action":"retry"}"#
+        )
+        .is_err());
+        assert!(super::validate(
+            "diagnose",
+            r#"{"cause":"step","explanation":"why","action":"retry","extra":1}"#
+        )
+        .is_err());
+    }
+    #[test]
+    fn diagnose_rejects_an_empty_explanation() {
+        assert!(super::validate(
+            "diagnose",
+            r#"{"cause":"step","explanation":"   ","action":"retry"}"#
+        )
+        .is_err());
     }
 }

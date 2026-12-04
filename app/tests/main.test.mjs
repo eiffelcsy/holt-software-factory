@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-async function app() {
+async function app({search=''}={}) {
  const nodes=new Map(),listeners=new Map();
- const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,dataset:{},addEventListener(){},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(){this.open=false;},focus(){}});return nodes.get(selector);};
+ const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,returnValue:'',dataset:{},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},removeEventListener(type){delete this.listeners[type];},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(value){this.open=false;if(value!==undefined)this.returnValue=value;this.listeners.close?.({target:this});},focus(){}});return nodes.get(selector);};
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
  const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
- const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
+ const context=vm.createContext({console,setTimeout,clearTimeout,URLSearchParams,location:{search},document:{body:{classList:{add(){}}},querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];if(selector==='[data-action]')return all.filter(n=>n.dataset?.action);const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
   calls.push([command,structuredClone(args)]);if(command!=='api')return;
   if(args.method==='set_agent_enabled'){
    responses.machine_config=structuredClone(responses.machine_config);
@@ -30,7 +30,7 @@ async function app() {
   return modules.get(specifier);
  };
  const module=new vm.SourceTextModule(source,{context});await module.link(load);await module.evaluate();
- return {node,calls,hooks:context.testHooks,responses,emit:(type,target)=>listeners.get(type)?.({target})};
+ return {node,calls,hooks:context.testHooks,responses, emit:(type,event)=>listeners.get(type)?.(event?.target?{preventDefault(){},stopPropagation(){},...event}:{target:event})};
 }
 test('opens a live Bridge and sends project controls over the native API',async()=>{
  const {node,hooks,calls}=await app();assert.match(node('#content').innerHTML,/Start project/);assert.match(node('#connection').innerHTML,/Foreman online/);
@@ -372,6 +372,23 @@ test('idea review shows proposed rejections and sends change notes with approval
  const answer=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual([...answer.approved],['D-2']);assert.equal(answer.changes['D-2'],'Only the CLI');
 });
 
+test('Needs you keeps each details open state across votes, option picks and toggles',async()=>{
+ const {node,hooks,emit}=await app();
+ const idea={id:'D-2',title:'Keep',kind:'idea',status:'considering',source:'owner',impact:'M',effort:'S',steps:[],done_when:[]};
+ const need=(id,kind,payload)=>({id,kind,project:'demo',created:'2026-12-01T00:00:00Z',payload});
+ hooks.state.needs=[need('idea-need','ideas',{items:['D-2'],ideas:[idea]}),need('dir-need','direction',{draft:'# Direction'}),need('fail-need','failed',{report:'Failed',options:[{title:'Retry'}]})];
+ const tag=(html,id)=>html.match(new RegExp(`<details data-need="${id}"[^>]*>`))?.[0] || '';
+ const isOpen=(html,id)=>/\bopen\b/.test(tag(html,id));
+ await hooks.act('view',{dataset:{view:'bridge'}});let html=node('#content').innerHTML;
+ assert.ok(isOpen(html,'dir-need'),'direction defaults open');assert.ok(!isOpen(html,'fail-need'),'failed defaults closed');
+ hooks.state.needOpen['dir-need']=false;
+ await hooks.act('vote-idea',{dataset:{question:'idea-need',id:'D-2',vote:'approve'}});html=node('#content').innerHTML;
+ assert.ok(!isOpen(html,'dir-need'),'vote re-render keeps direction closed');
+ hooks.state.needOpen['fail-need']=true;
+ await hooks.act('choose-option',{dataset:{id:'fail-need',index:'0'}});html=node('#content').innerHTML;
+ assert.ok(isOpen(html,'fail-need'),'option re-render keeps failed open');
+ emit('toggle',{dataset:{need:'fail-need'},open:false});assert.equal(hooks.state.needOpen['fail-need'],false);
+});
 test('items can be reserved and approved with changes from the item page',async()=>{
  const {node,hooks,responses,calls}=await app();
  const record={id:'D-4',title:'Idea',kind:'idea',status:'idea',source:'owner',impact:'M',effort:'S',done_when:[],steps:[]};
@@ -379,6 +396,148 @@ test('items can be reserved and approved with changes from the item page',async(
  hooks.state.itemId='D-4';await hooks.act('view',{dataset:{view:'item'}});const html=node('#content').innerHTML;
  assert.match(html,/data-action="reserve-item"/);assert.match(html,/Change and plan/);
  await hooks.act('reserve-item',{dataset:{}});assert.ok(calls.some(([,a])=>a?.method==='reserve'&&a.params.id==='D-4'&&a.params.release===false));
+});
+
+test('Needs you a sends the same answer call as the primary button',async()=>{
+ const {node,hooks,responses,calls,emit}=await app(),need={id:31,kind:'review',project:'demo',item:'D-1',payload:{title:'Review <safe>'}};
+ responses.needs_you=[need];responses.answer=true;await hooks.act('refresh',{});await hooks.act('go-bridge',{});
+ assert.match(node('#content').innerHTML,/aria-current="true"/);
+ await hooks.act('answer',{dataset:{id:'31',answer:'approve'}});const button=calls.filter(([,a])=>a?.method==='answer').pop()[1].params;
+ calls.length=0;hooks.state.needIndex=0;await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const key=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual(key,button);
+});
+
+test('Needs you j moves the selection and a approves the second entry',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:41,kind:'review',project:'demo',item:'D-1',payload:{title:'First'}},{id:42,kind:'review',project:'demo',item:'D-2',payload:{title:'Second'}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.needIndex=0;
+ await emit('keydown',{key:'j',target:{tagName:'DIV'}});assert.equal(hooks.state.needIndex,1);
+ await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.filter(([,a])=>a?.method==='answer').pop()[1].params;assert.equal(answer.id,42);
+});
+
+test('Needs you r sends no API call when the reason is cancelled',async()=>{
+ const {node,hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:51,kind:'irreversible',project:'demo',item:'D-1',payload:{title:'Drop a table'}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ const pending=emit('keydown',{key:'r',target:{tagName:'DIV'}});node('#question').close('');await pending;
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you a on an ideas need submits the review instead of approving the batch',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:91,kind:'ideas',project:'demo',item:'D-1',payload:{title:'Ideas',ideas:[{id:'D-7',title:'One'}]}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.ideaVotes[91]={'D-7':'approve'};calls.length=0;
+ await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.find(([,a])=>a?.method==='answer')[1].params;
+ assert.deepEqual(answer.approved,['D-7']);
+});
+
+test('Needs you r does nothing for a need without a reject action',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:92,kind:'health',project:'demo',item:'D-1',payload:{title:'All good'}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'r',target:{tagName:'DIV'}});
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you number keys pick the matching option tile',async()=>{
+ const {hooks,responses,emit}=await app();
+ responses.needs_you=[{id:61,kind:'irreversible',project:'demo',item:'D-1',payload:{title:'Pick',options:[{title:'Keep'},{title:'Drop'}]}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.needIndex=0;
+ await emit('keydown',{key:'1',target:{tagName:'DIV'}});assert.equal(hooks.state.choices[61],0);
+});
+
+test('Needs you keys do nothing while an input has focus',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:71,kind:'review',project:'demo',item:'D-1',payload:{title:'Guard'}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'a',target:{tagName:'INPUT'}});assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you ? shows the key list in the question dialog',async()=>{
+ const {node,hooks,responses,emit}=await app();
+ responses.needs_you=[{id:81,kind:'review',project:'demo',item:'D-1',payload:{title:'Keys'}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});emit('keydown',{key:'?',target:{tagName:'DIV'}});
+ assert.equal(node('#question').open,true);node('#question').close('');
+});
+
+test('Needs you keys do nothing in the tray popover',async()=>{
+ const {hooks,responses,calls,emit}=await app({search:'?popover'});
+ responses.needs_you=[{id:93,kind:'review',project:'demo',item:'D-1',payload:{title:'Popover'}}];responses.answer=true;
+ await hooks.act('refresh',{});calls.length=0;
+ await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you r does nothing for an owner failure',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:94,kind:'failed',project:'demo',item:'D-1',payload:{title:'Owner task',owner:true}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'r',target:{tagName:'DIV'}});
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you r parks a non-owner failure with a reason',async()=>{
+ const {node,hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:95,kind:'failed',project:'demo',item:'D-1',payload:{title:'Retry',owner:false}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ const pending=emit('keydown',{key:'r',target:{tagName:'DIV'}});node('#question-input').value='Too risky';node('#question').close('ok');await pending;
+ const answer=calls.find(([,a])=>a?.method==='answer')[1].params;
+ assert.equal(answer.answer,'park');assert.equal(answer.note,'Too risky');
+});
+
+test('Needs you focuses the selected entry after a Bridge render',async()=>{
+ const {node,hooks,responses}=await app();const focused=[];
+ responses.needs_you=[{id:96,kind:'review',project:'demo',item:'D-1',payload:{title:'Focus'}}];
+ node('#content').querySelector=selector=>selector==='.selected'?{focus:options=>focused.push(options?.preventScroll)}:null;
+ await hooks.act('refresh',{});focused.length=0;await hooks.act('go-bridge',{});
+ assert.deepEqual(focused,[true]);
+ await hooks.act('refresh',{});
+ assert.deepEqual(focused,[true],'a passive refresh keeps focus where the owner left it');
+});
+
+test('Needs you digits pick the nth rendered option tile',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:97,kind:'review',project:'demo',item:'D-1',payload:{title:'Pick',options:['stray',{title:'First'},{title:'Second'}]}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'1',target:{tagName:'DIV'}});await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.find(([,a])=>a?.method==='answer')?.[1];
+ assert.match(answer.params.note,/First/,'the first rendered tile, not the raw first option');
+});
+
+test('Command K opens the palette and choosing Runs switches to the Runs view',async()=>{
+ const {node,hooks,emit}=await app();
+ const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.equal(node('#question').open,true);
+ node('#question-input').value='Runs';node('#question').close('ok');await pending;
+ assert.equal(hooks.state.view,'now');
+});
+
+test('Command K cancel leaves the current view unchanged',async()=>{
+ const {node,hooks,emit}=await app(),before=hooks.state.view;
+ const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ node('#question').close('');await pending;
+ assert.equal(hooks.state.view,before);
+});
+
+test('Command K leaves disabled actions out of the palette',async()=>{
+ const {node,emit}=await app(),el=node('[data-action]');
+ el.dataset={action:'start-run',id:'12'};el.textContent='Start now';el.disabled=true;
+ let pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.doesNotMatch(node('#question-form').innerHTML,/Start now/);
+ node('#question').close('');await pending;
+ el.disabled=false;pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.match(node('#question-form').innerHTML,/Start now/);
+ node('#question').close('');await pending;
+});
+
+test('Command K leaves repeated action labels out of the palette',async()=>{
+ const {node,emit}=await app();
+ for(const id of ['dup-a','dup-b']){const el=node('#'+id);el.dataset={action:'answer',id:'31'};el.textContent='Approve';}
+ const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.doesNotMatch(node('#question-form').innerHTML,/Approve/);
+ node('#question').close('');await pending;
 });
 
 test('API accounts show pay-as-you-go cost instead of a missing allowance',async()=>{
