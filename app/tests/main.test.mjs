@@ -145,7 +145,7 @@ test('Usage renders only configured real account dials, resets and explicit esti
  const {node,hooks}=await app();hooks.state.telemetry.accounts=[{name:'personal <unsafe>',agents:['worker'],reserve:.3,reserved:100,windows:[{name:'5h',seconds:18000,capacity:1000,used:250,reset:'2026-12-02T01:00Z',learned:false}]}];
  hooks.state.telemetry.stages=[{stage:'build',units:60,runs:2},{stage:'review',units:40,runs:1}];hooks.state.telemetry.projects_usage=[{project:'demo <unsafe>',units_7d:75,runs:2},{project:'other',units_7d:25,runs:1}];
  await hooks.act('view',{dataset:{view:'usage'}});const html=node('#content').innerHTML;
- assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Subscription limits unavailable/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|\$18\.40/);
+ assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Subscription limits unavailable/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
 });
 test('Usage and Now expose the routing queue and reported request ledger',async()=>{
  const {node,hooks}=await app();
@@ -480,4 +480,12 @@ test('Needs you r parks a non-owner failure with a reason',async()=>{
  const pending=emit('keydown',{key:'r',target:{tagName:'DIV'}});node('#question-input').value='Too risky';node('#question').close('ok');await pending;
  const answer=calls.find(([,a])=>a?.method==='answer')[1].params;
  assert.equal(answer.answer,'park');assert.equal(answer.note,'Too risky');
+});
+
+test('Needs you focuses the selected entry after a Bridge render',async()=>{
+ const {node,hooks,responses}=await app();const focused=[];
+ responses.needs_you=[{id:96,kind:'review',project:'demo',item:'D-1',payload:{title:'Focus'}}];
+ node('#content').querySelector=selector=>selector==='.selected'?{focus:()=>focused.push(selector)}:null;
+ await hooks.act('refresh',{});focused.length=0;await hooks.act('go-bridge',{});
+ assert.deepEqual(focused,['.selected']);
 });
