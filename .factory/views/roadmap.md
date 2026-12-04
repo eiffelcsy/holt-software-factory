@@ -13,3 +13,4 @@
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
 | H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | building |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
+| H-32 | Diagnose failed runs inside Holt | M | M | 1.00 | planned |
