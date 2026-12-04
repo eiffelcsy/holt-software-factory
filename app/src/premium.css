@@ -263,3 +263,18 @@ select{-webkit-appearance:none;appearance:none;border-radius:0;padding-right:28p
 .models-advanced>summary{cursor:pointer;color:var(--quiet);padding-block:14px}
 @media(max-width:900px){.roles{grid-template-columns:1fr}}
 .usage-card strong{display:block;margin-top:2px}
+/* Diff: per-file, per-hunk review */
+.diff-file{border:1px solid var(--rule);border-radius:9px;margin:10px 0;background:var(--frame);overflow-x:auto}
+.diff-file>summary{padding:10px 12px;cursor:default;font:11px 'Geist Mono',monospace}
+.diff-total{font:11px 'Geist Mono',monospace;color:var(--quiet);margin:8px 0}
+.diff-hunk{font:10px 'Geist Mono',monospace;color:var(--muted);padding:6px 12px;background:var(--raised);border-block:1px solid var(--rule);white-space:pre}
+.diff-rows{width:100%;border-collapse:collapse;font:11px/1.5 'Geist Mono',monospace}
+.diff-line td{padding:1px 8px;vertical-align:top}
+.diff-old,.diff-new{color:var(--muted);text-align:right;width:1%;user-select:none;border-right:1px solid var(--rule)}
+.diff-body{white-space:pre}
+.diff-line.add{background:#66a0c814}
+.diff-line.del{background:#da702c14}
+.diff-line.add .diff-body{color:#9ec6e0}
+.diff-line.del .diff-body{color:#e0a87e}
+.diff-add{color:var(--blue)}
+.diff-del{color:var(--amber)}
