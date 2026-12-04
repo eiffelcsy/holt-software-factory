@@ -415,3 +415,16 @@ test('status proposals list evidence and send only the ticked ones',async()=>{
  const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual(sent,{id:7,answer:'approve',approved:[0]});
  await hooks.act('check-status',{});assert.ok(calls.some(([,a])=>a?.method==='check_status'&&a.params.project==='demo'));
 });
+test('Debug sends a bug straight to planning and threads its progress and decisions',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.new_item={id:'D-2'};responses.approve_idea={run:5};
+ const bug={...responses.items[0],id:'D-2',title:'Save does nothing <b>',bug:true,status:'building'};responses.items=[responses.items[0],bug];
+ await hooks.act('view',{dataset:{view:'debug'}});node('#bug-text').value='Save does nothing <b>\nClick Save on Settings; nothing is written.';await hooks.act('send-bug',{});
+ const sent=calls.find(([,a])=>a?.method==='new_item')[1].params;assert.deepEqual([sent.title,sent.body,sent.bug],['Save does nothing <b>','Click Save on Settings; nothing is written.',true]);
+ assert.equal(calls.find(([,a])=>a?.method==='approve_idea')[1].params.id,'D-2');assert.equal(hooks.state.bugId,'D-2');
+ hooks.state.runs=[{id:5,item:'D-2',stage:'plan',status:'merged',project:'demo'},{id:6,item:'D-2',step:1,stage:'build',status:'running',project:'demo'}];
+ hooks.state.needs=[{id:9,project:'demo',item:'D-2',kind:'failed',payload:{title:'Build failed'}}];
+ await hooks.act('view',{dataset:{view:'debug'}});const html=node('#content').innerHTML;
+ assert.doesNotMatch(html,/<b>/);assert.match(html,/Save does nothing &lt;b&gt;/);assert.match(html,/Build and verify/);assert.match(html,/Done when: Tests pass/);
+ assert.ok(html.indexOf('#5')<html.indexOf('Build and verify')&&html.indexOf('Build and verify')<html.indexOf('#6'),'plan shows after its run, before the build');
+ assert.match(html,/data-action="answer"/);assert.doesNotMatch(html,/Add an About section/,'only bugs are threads');
+});

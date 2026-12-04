@@ -824,11 +824,17 @@ fn planning_requires_owner_approval_and_validates_before_publishing() {
         json!({"id":needs[0]["id"],"answer":"approve"}),
     );
     api(&home, "resume", json!({"project":"trial"}));
-    api(
+    let created = api(
         &home,
         "new_item",
-        json!({"project":"trial","title":"Potential improvement"}),
+        json!({"project":"trial","title":"Potential improvement","body":"Steps to reproduce.","bug":true}),
     );
+    assert_eq!(created["id"], "T-1");
+    let reported = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert!(reported["text"]
+        .as_str()
+        .unwrap()
+        .contains("Steps to reproduce."));
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(api(&home, "runs", json!({})), json!([]));
     let queued = api(&home, "approve_idea", json!({"project":"trial","id":"T-1"}));
@@ -836,6 +842,10 @@ fn planning_requires_owner_approval_and_validates_before_publishing() {
     assert_eq!(run["status"], "merged", "{run}");
     let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
     assert_eq!(item["record"]["kind"], "plan");
+    assert_eq!(
+        item["record"]["bug"], true,
+        "the bug mark survives planning"
+    );
     assert_eq!(item["record"]["steps"][0]["status"], "planned");
     // The planned irreversible marker keeps the build from starting without another owner decision.
     let rows = api(&home, "runs", json!({}));

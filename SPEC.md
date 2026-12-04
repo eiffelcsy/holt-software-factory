@@ -491,7 +491,7 @@ A native app built with Tauri: a menu-bar icon showing what waits on you and acc
 views. `holt ui` opens it. It bundles the `holt` binary; its one action outside the socket is running
 `holt foreman install` on first launch, since the socket needs a foreman. Otherwise it is a client of the
 foreman's socket (§12) and reads and writes nothing itself:
-- **Nav**, in the order of use: Bridge, Board, Runs, Direction, Docs, Health for the selected project, then
+- **Nav**, in the order of use: Bridge, Board, Runs, Debug, Direction, Docs, Health for the selected project, then
   Usage, Models, Settings for the machine. Labels name the control; explanations live in the `?` guide.
 - **Welcome** (first launch, while there is no project): start the foreman, connect a model, add a project.
 - **Settings:** foreman, workers and `autonomy`, runners and devices, projects. Writes `~/.holt/config.yaml`.
@@ -502,6 +502,9 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Board:** items by status, sorted by value per effort, an "unblocked" filter, a **Shipped** switch, **New idea**
   (`source: owner`), and **Find ideas**, **Prioritise** and **Check status**.
 - **Item:** spec, steps, done_when with evidence, decisions, report.
+- **Debug:** one thread per bug, newest first. Sending a description creates an idea with `bug: true`
+  (`source: owner`) and starts its plan stage as an owner action; the thread then shows its runs, plan and
+  done_when, outcome, and its Needs you cards, answered in place.
 - **Bridge:** the live engine and instruments, then Needs you, recorded decisions and recent work (queued runs show
   **Start now**).
 - **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
@@ -748,13 +751,17 @@ worker. Stage answers are read up to the end of the first JSON object, so a note
 Research proposes at least half new capabilities toward the Vision, looked up against comparable tools, and at most
 one test, evidence or review-hygiene idea per batch.
 
+Debug tab (S): the owner describes a bug like chatting with an agent. A bug is an idea marked `bug: true`, not a new
+`kind` (kind changes to `plan` when planned; the mark stays). `new_item` takes `bug` and returns the new id; the app
+then calls `approve_idea`, so describing the bug is the approval and plan → build → verify → merge run unchanged.
+The thread is read from the item, its runs and its Needs you rows; no new state.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
 - Store items in Backlog.md's format to reuse its board, or keep this schema? (It lacks rules, evidence and risk.)
 - Cloud runners (Claude Code cloud, Codex cloud) for stages with no local `needs`: in H-13 or later?
 - Do host CI minutes count as an account (§7.3) when they are metered?
-- Bugs: a `kind: bug` item, or ideas from issue import (§7.7) only?
 
 ## Research it builds on
 

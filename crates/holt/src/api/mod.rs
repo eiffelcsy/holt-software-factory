@@ -958,34 +958,31 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             foreman::owner::clean_main(&path)?;
+            let mut created = None;
             match method {
                 "new_item" => {
                     let kind: Kind =
                         serde_json::from_value(p.get("kind").cloned().unwrap_or(json!("idea")))?;
-                    records::item::new(
+                    let id = records::item::new(
                         &path,
                         required(p, "title")?.into(),
                         kind,
                         p["source"].as_str().unwrap_or("owner").into(),
                     )?;
-                    if let Some(body) = p["body"].as_str() {
-                        let rows = records::item::load(&path)?;
-                        if let Some((file, _)) = rows
-                            .iter()
-                            .filter(|(_, i)| i.title == p["title"].as_str().unwrap_or(""))
-                            .max_by_key(|(_, i)| {
-                                i.id.rsplit('-')
-                                    .next()
-                                    .and_then(|n| n.parse::<u32>().ok())
-                                    .unwrap_or(0)
-                            })
-                        {
-                            let mut text = std::fs::read_to_string(file)?;
+                    let bug = p["bug"].as_bool().unwrap_or(false);
+                    if bug || p["body"].is_string() {
+                        let file = path.join(format!(".factory/items/{id}.md"));
+                        let mut text = std::fs::read_to_string(&file)?;
+                        if bug {
+                            text = frontmatter::set_field(&text, "bug", "true")?;
+                        }
+                        if let Some(body) = p["body"].as_str() {
                             text.push_str(body);
                             text.push('\n');
-                            records::write_atomic(file, &text)?;
                         }
+                        records::write_atomic(&file, &text)?;
                     }
+                    created = Some(id);
                 }
                 "move_item" => records::item::move_item(
                     &path,
@@ -1065,7 +1062,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             )?;
             core.store()?.event(Some(&name), method, "owner edit")?;
             core.notify();
-            Ok(json!(true))
+            Ok(created.map_or(json!(true), |id| json!({"id": id})))
         }
         "pause" | "resume" => {
             let projects = core.store()?.projects()?;
