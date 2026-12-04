@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-async function app() {
+async function app({search=''}={}) {
  const nodes=new Map(),listeners=new Map();
  const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,returnValue:'',dataset:{},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},removeEventListener(type){delete this.listeners[type];},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(value){this.open=false;if(value!==undefined)this.returnValue=value;this.listeners.close?.({target:this});},focus(){}});return nodes.get(selector);};
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
  const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
- const context=vm.createContext({console,setTimeout,clearTimeout,document:{querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
+ const context=vm.createContext({console,setTimeout,clearTimeout,URLSearchParams,location:{search},document:{body:{classList:{add(){}}},querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
   calls.push([command,structuredClone(args)]);if(command!=='api')return;
   if(args.method==='set_agent_enabled'){
    responses.machine_config=structuredClone(responses.machine_config);
@@ -455,4 +455,29 @@ test('Needs you ? shows the key list in the question dialog',async()=>{
  responses.needs_you=[{id:81,kind:'review',project:'demo',item:'D-1',payload:{title:'Keys'}}];
  await hooks.act('refresh',{});await hooks.act('go-bridge',{});emit('keydown',{key:'?',target:{tagName:'DIV'}});
  assert.equal(node('#question').open,true);node('#question').close('');
+});
+
+test('Needs you keys do nothing in the tray popover',async()=>{
+ const {hooks,responses,calls,emit}=await app({search:'?popover'});
+ responses.needs_you=[{id:93,kind:'review',project:'demo',item:'D-1',payload:{title:'Popover'}}];responses.answer=true;
+ await hooks.act('refresh',{});calls.length=0;
+ await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you r does nothing for an owner failure',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:94,kind:'failed',project:'demo',item:'D-1',payload:{title:'Owner task',owner:true}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'r',target:{tagName:'DIV'}});
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you r parks a non-owner failure with a reason',async()=>{
+ const {node,hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:95,kind:'failed',project:'demo',item:'D-1',payload:{title:'Retry',owner:false}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ const pending=emit('keydown',{key:'r',target:{tagName:'DIV'}});node('#question-input').value='Too risky';node('#question').close('ok');await pending;
+ const answer=calls.find(([,a])=>a?.method==='answer')[1].params;
+ assert.equal(answer.answer,'park');assert.equal(answer.note,'Too risky');
 });
