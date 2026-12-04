@@ -419,6 +419,23 @@ test('Needs you r sends no API call when the reason is cancelled',async()=>{
  assert.ok(!calls.some(([,a])=>a?.method==='answer'));
 });
 
+test('Needs you a on an ideas need submits the review instead of approving the batch',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:91,kind:'ideas',project:'demo',item:'D-1',payload:{title:'Ideas',ideas:[{id:'D-7',title:'One'}]}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.ideaVotes[91]={'D-7':'approve'};calls.length=0;
+ await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.find(([,a])=>a?.method==='answer')[1].params;
+ assert.deepEqual(answer.approved,['D-7']);
+});
+
+test('Needs you r does nothing for a need without a reject action',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:92,kind:'health',project:'demo',item:'D-1',payload:{title:'All good'}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'r',target:{tagName:'DIV'}});
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
 test('Needs you number keys pick the matching option tile',async()=>{
  const {hooks,responses,emit}=await app();
  responses.needs_you=[{id:61,kind:'irreversible',project:'demo',item:'D-1',payload:{title:'Pick',options:[{title:'Keep'},{title:'Drop'}]}}];
