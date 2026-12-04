@@ -367,6 +367,23 @@ test('idea review shows proposed rejections and sends change notes with approval
  const answer=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual([...answer.approved],['D-2']);assert.equal(answer.changes['D-2'],'Only the CLI');
 });
 
+test('Needs you keeps each details open state across votes, option picks and toggles',async()=>{
+ const {node,hooks,emit}=await app();
+ const idea={id:'D-2',title:'Keep',kind:'idea',status:'considering',source:'owner',impact:'M',effort:'S',steps:[],done_when:[]};
+ const need=(id,kind,payload)=>({id,kind,project:'demo',created:'2026-12-01T00:00:00Z',payload});
+ hooks.state.needs=[need('idea-need','ideas',{items:['D-2'],ideas:[idea]}),need('dir-need','direction',{draft:'# Direction'}),need('fail-need','failed',{report:'Failed',options:[{title:'Retry'}]})];
+ const tag=(html,id)=>html.match(new RegExp(`<details data-need="${id}"[^>]*>`))?.[0] || '';
+ const isOpen=(html,id)=>/\bopen\b/.test(tag(html,id));
+ await hooks.act('view',{dataset:{view:'bridge'}});let html=node('#content').innerHTML;
+ assert.ok(isOpen(html,'dir-need'),'direction defaults open');assert.ok(!isOpen(html,'fail-need'),'failed defaults closed');
+ hooks.state.needOpen['dir-need']=false;
+ await hooks.act('vote-idea',{dataset:{question:'idea-need',id:'D-2',vote:'approve'}});html=node('#content').innerHTML;
+ assert.ok(!isOpen(html,'dir-need'),'vote re-render keeps direction closed');
+ hooks.state.needOpen['fail-need']=true;
+ await hooks.act('choose-option',{dataset:{id:'fail-need',index:'0'}});html=node('#content').innerHTML;
+ assert.ok(isOpen(html,'fail-need'),'option re-render keeps failed open');
+ emit('toggle',{dataset:{need:'fail-need'},open:false});assert.equal(hooks.state.needOpen['fail-need'],false);
+});
 test('items can be reserved and approved with changes from the item page',async()=>{
  const {node,hooks,responses,calls}=await app();
  const record={id:'D-4',title:'Idea',kind:'idea',status:'idea',source:'owner',impact:'M',effort:'S',done_when:[],steps:[]};

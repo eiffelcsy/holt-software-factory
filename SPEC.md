@@ -724,6 +724,8 @@ fall-through drop subscription accounts for every `auto` start. Owner actions st
 dispatched. Subscription failures come straight to Needs you with a Retry click. Accept with a test that no `auto`
 run ever lands on a subscription account, in both modes, including retry and repair paths.
 
+H-31: keep each Needs you entry's Details & evidence open/closed state per need id across votes, option picks and refreshes. Effort S.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?
