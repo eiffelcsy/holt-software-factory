@@ -658,8 +658,10 @@ log only when a passing standard-verification record binds the exact clean commi
 file or untracked source still requires a fresh log. Use one explicit timestamp for the foreman’s post-rebase
 log refresh and its commit, preventing a second-boundary race from requeueing a valid build. Effort S.
 
-H-4/H-10 continuation: prove mid-step continuation from one adapter to another through the shared branch and
-work log, and expose real stage/project usage in the native wheel without duplicate pacing logic. Effort S–M.
+H-4/H-10 continuation: mid-step continuation from one adapter to another through the shared branch and work log
+is proven deterministically by `crates/holt/tests/foreman.rs` `a_second_vendor_resumes_the_exact_step_worklog_after_a_limit`;
+only the live Claude/Codex/Gemini switch remains open. Expose real stage/project usage in the native wheel without
+duplicate pacing logic. Effort S–M.
 
 H-17 live acceptance: capture research, plan, build-step and review output from a signed-in Claude CLI through
 `holt-agent-claude`, replay the scrubbed stream-json offline through `parse("claude", …)`, and check each

@@ -475,6 +475,16 @@ fn a_second_vendor_resumes_the_exact_step_worklog_after_a_limit() {
     )
     .unwrap();
     assert!(worklog.contains("agent: continuing"));
+    // One shared branch: A's saved work is an ancestor of B's finish, not a parallel copy.
+    let log = holt::git::git(&project, &["log", "--format=%s", "t-1/1-finish-saved-work"]).unwrap();
+    let position = |subject: &str| log.lines().position(|line| line == subject);
+    assert!(
+        matches!(
+            (position("Save partial work"), position("Finish saved work")),
+            (Some(saved), Some(finished)) if finished < saved
+        ),
+        "expected Save partial work before Finish saved work: {log}"
+    );
     assert_eq!(
         api(&home, "item", json!({"project": "trial", "id": "T-1"}))["record"]["status"],
         "built"
