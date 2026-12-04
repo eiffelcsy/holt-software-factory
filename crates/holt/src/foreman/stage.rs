@@ -99,6 +99,20 @@ pub fn enqueue_owner(
     stage: &str,
     payload: &Value,
 ) -> Result<i64> {
+    // Asking again replaces a run the owner stopped; a queued or working one still blocks a double request.
+    let mut store = core.store()?;
+    let stale = store
+        .runs(true)?
+        .into_iter()
+        .filter(|r| {
+            r.project == project && r.item == item && r.step == 0 && r.status == "interrupted"
+        })
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+    for old in stale {
+        store.change(old, "cancelled", "replaced by a new owner request")?;
+    }
+    drop(store);
     let id = enqueue(core, project, item, stage, payload)?;
     core.store()?.owner_start(id)?;
     Ok(id)

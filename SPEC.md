@@ -747,6 +747,8 @@ connection may run only the stages it is routed to. The plan stage may set `owne
 worker. Stage answers are read up to the end of the first JSON object, so a note after it no longer fails the run.
 Research proposes at least half new capabilities toward the Vision, looked up against comparable tools, and at most
 one test, evidence or review-hygiene idea per batch.
+Asking for a brain stage again replaces a run the owner stopped (`interrupted`); a queued or working one still
+refuses the second request.
 
 ## 16. Open questions
 

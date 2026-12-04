@@ -1985,3 +1985,45 @@ fn status_check_marks_work_built_only_after_owner_approval() {
         .unwrap();
     assert!(String::from_utf8_lossy(&log.stdout).contains("T-1: README.md already says Trial"));
 }
+
+#[test]
+fn asking_again_replaces_a_stopped_owner_stage() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"checker":{"adapter":setup_stage(d.path(),json!({"done":[]})),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    // The project stays paused, so the first request waits; a queued one still refuses a double click.
+    let first = api(&home, "check_status", json!({"project":"trial"}));
+    assert_eq!(
+        request(&home, "check_status", json!({"project":"trial"}))["ok"],
+        false
+    );
+    // The owner stops it: asking again now replaces it.
+    rusqlite::Connection::open(home.join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE run SET status='interrupted' WHERE id=?1",
+            [first["run"].as_i64().unwrap()],
+        )
+        .unwrap();
+    let second = api(&home, "check_status", json!({"project":"trial"}));
+    assert_ne!(first["run"], second["run"]);
+    let runs = api(&home, "runs", json!({}));
+    let status = |id: &Value| {
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == *id)
+            .unwrap()["status"]
+            .clone()
+    };
+    assert_eq!(status(&first["run"]), "cancelled", "{runs}");
+    assert_ne!(status(&second["run"]), "cancelled", "{runs}");
+}
