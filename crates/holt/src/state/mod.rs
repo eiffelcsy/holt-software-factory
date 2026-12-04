@@ -35,7 +35,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let mut version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 9, "state database is newer than this binary");
+        ensure!(version <= 10, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
@@ -79,6 +79,11 @@ PRAGMA user_version=1;COMMIT;")?;
             // force_start now means "started by an owner action"; owner_at bounds how long that click stays live.
             db.execute_batch(
                 "BEGIN;ALTER TABLE run ADD COLUMN owner_at TEXT;PRAGMA user_version=9;COMMIT;",
+            )?;
+        }
+        if version < 10 {
+            db.execute_batch(
+                "BEGIN;ALTER TABLE usage ADD COLUMN cost_usd REAL;PRAGMA user_version=10;COMMIT;",
             )?;
         }
         Ok(Self {
@@ -252,7 +257,8 @@ PRAGMA user_version=1;COMMIT;")?;
             return Ok(id);
         }
         let machine = crate::config::MachineConfig::load(&self.home)?;
-        let shown = if kind == "direction" || machine.owner.sittings.is_empty() {
+        // Direction and status answers follow the owner's own click, so they are not held for a sitting.
+        let shown = if matches!(kind, "direction" | "status") || machine.owner.sittings.is_empty() {
             Some(now())
         } else {
             None

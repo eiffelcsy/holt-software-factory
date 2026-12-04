@@ -1929,3 +1929,101 @@ fn a_subscription_runs_only_on_owner_clicks_and_never_retries_unattended() {
         "an owner-started failure is shown at once: {failed}"
     );
 }
+#[test]
+fn status_check_marks_work_built_only_after_owner_approval() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    let output =
+        json!({"done":[{"id":"T-1","step":null,"evidence":"README.md already says Trial"}]});
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"checker":{"adapter":setup_stage(d.path(),output),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Done by hand"}),
+    );
+    let queued = api(&home, "check_status", json!({"project":"trial"}));
+    let run = wait_stage(&home, &queued["run"]);
+    assert_eq!(run["status"], "merged", "{run}");
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(
+        item["record"]["status"], "idea",
+        "nothing changes before approval"
+    );
+    let needs = api(&home, "needs_you", json!({}));
+    let proposal = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "status")
+        .unwrap();
+    api(
+        &home,
+        "answer",
+        json!({"id":proposal["id"],"answer":"approve","approved":[0]}),
+    );
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["status"], "built");
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%B"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("T-1: README.md already says Trial"));
+}
+
+#[test]
+fn asking_again_replaces_a_stopped_owner_stage() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"checker":{"adapter":setup_stage(d.path(),json!({"done":[]})),"accounts":["test"]}},"accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    // The project stays paused, so the first request waits; a queued one still refuses a double click.
+    let first = api(&home, "check_status", json!({"project":"trial"}));
+    assert_eq!(
+        request(&home, "check_status", json!({"project":"trial"}))["ok"],
+        false
+    );
+    // The owner stops it: asking again now replaces it.
+    rusqlite::Connection::open(home.join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE run SET status='interrupted' WHERE id=?1",
+            [first["run"].as_i64().unwrap()],
+        )
+        .unwrap();
+    let second = api(&home, "check_status", json!({"project":"trial"}));
+    assert_ne!(first["run"], second["run"]);
+    let runs = api(&home, "runs", json!({}));
+    let status = |id: &Value| {
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == *id)
+            .unwrap()["status"]
+            .clone()
+    };
+    assert_eq!(status(&first["run"]), "cancelled", "{runs}");
+    assert_ne!(status(&second["run"]), "cancelled", "{runs}");
+}

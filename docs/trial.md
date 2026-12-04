@@ -30,7 +30,7 @@ the research route proposes up to ten ideas; issue import also adds ideas. Every
 **Needs you** with **Approve and plan** / reject controls. Approval alone starts read-only planning;
 the validated plan then enters the normal build, review, merge and optional release queue.
 
-Set **Setup → Worker capacity → Maximum active workers** from 1 to 32. This is a global cap across
+Set **Settings → Workers & autonomy → Maximum active workers** from 1 to 32. This is a global cap across
 build and proposal stages, not extra provider quota: pacing, reserves, cooldowns, devices and GitHub
 checks can still make fewer active. Raising it increases concurrency and total token consumption; it
 does not reset or multiply any subscription allowance. The same route may reuse one account only as
@@ -91,7 +91,7 @@ checks are in `.factory/checks/local-acceptance.md`.
 
 ## Models and reliability — 2026-12-02
 
-Open **Setup → Models**. The searchable directory follows Magpie’s provider rail: OpenAI, Google, Anthropic and
+Open **Models**. The searchable directory follows Magpie’s provider rail: OpenAI, Google, Anthropic and
 custom connections. Connected providers come first, and each row shows connection state, reported version,
 project routes, accounts and reserve. Shipped presets are limited to Codex, Antigravity, Gemini CLI and Claude
 Code. **Add** configures a preset without creating a second connection-button area.
@@ -102,7 +102,7 @@ from project routes; CLI defaults are labelled. **Info** shows the reported vers
 login command. Checking status makes no model request. Normal Bridge and Board refreshes do not run CLI probes.
 
 Accounts are quota and pacing profiles attached to model connections. They are not separate API credentials and
-they do not contain the CLI login. Setup shows **Attached** or **Detached**, the connections using each profile,
+they do not contain the CLI login. Models shows **Attached** or **Detached**, the connections using each profile,
 and controls to add, rename, attach, detach and delete. A model must retain at least one account, and an account
 cannot be detached or deleted while active or queued work references it. **Connection info** explains where the
 actual login or Keychain credential lives. Owner hours and reserve keep subscription capacity available to you;
@@ -116,11 +116,13 @@ Open Models → **Custom model** and enter:
 - the provider's exact model ID;
 - the API key.
 
-The key is stored in your login macOS Keychain. Holt's YAML contains only a Keychain locator. The endpoint is
-called from the worker with TLS, an explicit timeout and no redirects. The API sees the prompt and repository
-text Holt sends to that stage; review the endpoint before routing private code there. Custom connections can run
-planning, direction, research, prioritisation, review and build. Builds use Holt's bounded coding tool loop
-with a model that supports function tools. The connection dialog can assign build or build/review routes,
+The key is stored in your login macOS Keychain. Holt's YAML contains only a Keychain locator. Runs go through
+the `opencode` CLI (`brew install opencode`), which reads the key from the worker's environment. Read-only stages
+deny edits; builds allow edits and only the step's shell allowlist; web fetch and paths outside the worktree are
+denied. The API sees the prompt and the repository files opencode reads; review the endpoint before routing private
+code there. A new connection runs only the stages it is routed to (build when unrouted); **Edit** on its row ticks
+which stages it may run and sets an optional price (USD per million input and output tokens) that gives each run a
+dollar cost. The connection dialog can assign build or build/review routes,
 or save the connection without changing routes.
 
 The API key is absent from the app's config, logs, usage database and Git. It is passed to the local adapter only
@@ -197,7 +199,7 @@ macOS sandbox with writes restricted to the step's worktree and a private tempor
 Network access, host credentials and Git metadata are unavailable to commands. Install dependencies
 beforehand; the foreman records commits and independently verifies/merges the result. Tool output,
 file sizes, command duration, model turns and tokens are bounded. Tokens are reported after every
-provider response. Existing proposal-only connections offer **Enable builds** without re-entering keys.
+provider response.
 
 ### Autonomous GitHub shipping
 

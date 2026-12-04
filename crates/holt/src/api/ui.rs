@@ -14,7 +14,7 @@ fn provider_usage(adapter: &str) -> Value {
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Ok(cache) = cache.lock() {
         if let Some((at, report)) = cache.get(adapter) {
-            if at.elapsed() < Duration::from_secs(30) {
+            if at.elapsed() < Duration::from_secs(120) {
                 return report.clone();
             }
         }
@@ -57,11 +57,19 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
             .unwrap_or_else(
                 || json!({"available":false,"reason":"No connection reports subscription limits"}),
             );
-        let (samples, input, output, cache_read): (i64, i64, i64, i64) = store.db.query_row(
-            "SELECT count(*),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0) FROM usage WHERE account=?1 AND julianday(at)>=julianday('now','-30 days')",
+        let (samples, input, output, cache_read, cost): (i64, i64, i64, i64, Option<f64>) = store.db.query_row(
+            "SELECT count(*),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0),sum(cost_usd) FROM usage WHERE account=?1 AND julianday(at)>=julianday('now','-30 days')",
             [name],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
+        let month_cost: Option<f64> = store.db.query_row(
+            "SELECT sum(cost_usd) FROM usage WHERE account=?1 AND at>=strftime('%Y-%m-01','now')",
+            [name],
+            |r| r.get(0),
+        )?;
+        value["cost_30d"] = json!(cost);
+        value["cost_month"] = json!(month_cost);
+        value["billing"] = json!(machine.billing(name));
         value["samples_30d"] = json!(samples);
         value["input_30d"] = json!(input);
         value["output_30d"] = json!(output);
@@ -74,8 +82,8 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
             .collect::<Vec<_>>());
         accounts.push(value);
     }
-    let mut query = store.db.prepare("SELECT id,at,run,account,stage,coalesce(input,0),coalesce(output,0),units FROM usage WHERE julianday(at)>=julianday('now','-30 days') ORDER BY id DESC LIMIT 10000")?;
-    let samples=query.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"account":r.get::<_,String>(3)?,"stage":r.get::<_,Option<String>>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"units":r.get::<_,f64>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut query = store.db.prepare("SELECT id,at,run,account,stage,coalesce(input,0),coalesce(output,0),units,cost_usd FROM usage WHERE julianday(at)>=julianday('now','-30 days') ORDER BY id DESC LIMIT 10000")?;
+    let samples=query.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"account":r.get::<_,String>(3)?,"stage":r.get::<_,Option<String>>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"units":r.get::<_,f64>(7)?,"cost":r.get::<_,Option<f64>>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(query);
     let mut q=store.db.prepare("SELECT id,at,run,kind,detail,to_status FROM event WHERE project=?1 ORDER BY id DESC LIMIT 200")?;
     let events=q.query_map([project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"kind":r.get::<_,String>(3)?,"detail":r.get::<_,Option<String>>(4)?,"to_status":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;

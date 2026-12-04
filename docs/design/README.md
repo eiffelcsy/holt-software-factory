@@ -65,7 +65,7 @@ label 10.5 mono uppercase +0.09em (rare). No radius except circles. No shadows, 
 - **Window:** overlay title bar (`titleBarStyle: Overlay`, hidden title). The OS draws the traffic lights in the
   38px strip at the top of the nav (the grey dots are placeholders); each screen's header sits on the same line and
   carries `data-tauri-drag-region`. Default 1280×800, minimum 960×640; the layouts wrap down to that.
-- **Keys:** ⌘1–⌘7 switch views (shown in the nav), ⌘N new idea, ⌘⇧N add project, ⌘, Setup, ⌘O open from the menu
+- **Keys:** ⌘1–⌘9 switch views (shown in the nav), ⌘N new idea, ⌘⇧N add project, ⌘, Settings, ⌘O open from the menu
   bar, ⌘P pause. The same items sit in the native app menu.
 - **Menu bar:** a template (monochrome) glyph; the amber diamond and count appear only when something waits.
   The popover closes on blur; picking a row opens the window on that item.
@@ -79,16 +79,16 @@ label 10.5 mono uppercase +0.09em (rare). No radius except circles. No shadows, 
 
 | File | Screen | Reads | Interaction |
 | --- | --- | --- | --- |
-| `Main` | Bridge: live engine, 4 instruments, Needs you queue, decision trailers | runs, queue, items, usage, health, git trailers | answer irreversible changes, review plans, release, pause |
+| `Main` | Bridge: live engine, 4 instruments, Needs you queue, recorded decisions, recent work | runs, queue, items, usage, health, git trailers | answer irreversible changes, review plans, release, pause |
 | `Board` | Impact × effort map, detail card, kanban by status | `items/` | select, unblocked filter |
 | `Item` | Lifecycle rail, steps, done_when + evidence, trailers, report, work log | one item, `work/`, git | edit, park |
-| `Now` | Runs: live token trace, cap ring, CI squares; merge queue; next | runs, PRs/CI | stop run |
+| `Now` | Runs: live token trace, cap ring, CI squares; merge queue; decision trailers | runs, PRs/CI | stop run |
 | `Usage` | 24 h dial per account, week bar, api cap; annotated example dial | usage log, accounts config | — |
 | `Health` | Tokens-by-stage ring; strip chart per §10 metric with its limit | metrics | hover shows action |
 | `Direction` | Vision, now, never; pillar radar of open items | `direction.md`, items | edit, commit via foreman |
 | `Docs` | `docs/` grouped by kind (reference · review · research), stale ones amber; the open doc's kind, paths and markdown source | `docs/*.md` headers, merge history, nested `AGENTS.md` links | pick a doc, edit kind / paths / text, save (committed to `main` at once), discard, new doc |
 | `MenuBar` | Menu-bar item (glyph, amber diamond, count) and its popover: mini engine, what waits on you, account bars with reserve, pause; the native notification's content | queue, runs, usage | open an item in the window, pause / resume |
-| `Setup` | No nav. Rail of 3: foreman, agent CLIs (signed in / not / not installed), accounts with owner-hours strip and reserve cells, runners, detected serial ports | foreman status, agent CLIs, `~/.holt/config.yaml` | start foreman, sign in (opens the CLI's login), set reserve, add device, write config (only once the foreman runs) |
+| `Setup` | Welcome on first launch: foreman, models, add project. Settings later: foreman, workers and autonomy, runners and detected serial ports, projects. Accounts with the owner-hours strip live in Models | foreman status, agent CLIs, `~/.holt/config.yaml` | start foreman, sign in (opens the CLI's login), add device, write config (only once the foreman runs) |
 | `AddProject` | One step open at a time, done steps fold to a summary: folder → config → direction → check → share | `holt init` detection, check results, shares | edit detected values (hollow mark = guessed), merge `local`/`pr`, run check until green, set share |
 | `Foundations` | Tokens and rules above | — | — |
 

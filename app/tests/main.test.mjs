@@ -58,22 +58,22 @@ test('a queued review shows its blocking reason instead of claiming no worker ex
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
 });
 
-test('Setup reads the existing model status without replacing its account limits',async()=>{
+test('Models reads the existing model status without replacing its account limits',async()=>{
  const {hooks,responses,calls}=await app();responses.machine_config={agents:{codex:{adapter:'/custom/adapter',accounts:['personal']}},accounts:{personal:{reserve:0.7,windows:['5h'],guess:{'5h':12345}}}};responses.write_machine_config=true;
- hooks.state.config=responses.machine_config;responses.agents_status={codex:{installed:true,signed_in:true,version:'1.2.3'}};await hooks.act('view',{dataset:{view:'setup'}});await hooks.act('open-models',{});assert.equal(hooks.state.agentStatuses.codex.version,'1.2.3');assert.ok(!calls.some(([,a])=>a?.method==='write_machine_config'));
+ hooks.state.config=responses.machine_config;responses.agents_status={codex:{installed:true,signed_in:true,version:'1.2.3'}};await hooks.act('view',{dataset:{view:'models'}});await hooks.act('open-models',{});assert.equal(hooks.state.agentStatuses.codex.version,'1.2.3');assert.ok(!calls.some(([,a])=>a?.method==='write_machine_config'));
 });
 test('Models lists connected models first and preserves configuration when switched off',async()=>{
  const {node,hooks,calls,responses}=await app();responses.machine_config={agents:{codex:{adapter:'/custom/adapter',accounts:['personal'],enabled:true}},accounts:{personal:{reserve:0.7,windows:['5h'],guess:{'5h':12345}}},runners:{},devices:{}};hooks.state.config=structuredClone(responses.machine_config);responses.agents_status={codex:{installed:true,signed_in:true,version:'9.9.9'}};hooks.state.routes={build:['codex:configured-model'],review:{vendor:'different_from_builder'}};
- await hooks.act('view',{dataset:{view:'setup'}});await hooks.act('open-models',{});const html=node('#content').innerHTML;
+ await hooks.act('view',{dataset:{view:'models'}});await hooks.act('open-models',{});const html=node('#content').innerHTML;
  assert.match(html,/Choose models/);assert.match(html,/model-rail/);assert.match(html,/OpenAI Codex/);assert.match(html,/Signed in/);assert.match(html,/9\.9\.9/);assert.match(html,/configured-model/);assert.match(html,/role="switch" aria-checked="true"/);
  await hooks.act('toggle-model',{dataset:{name:'codex'}});
  assert.match(node('#content').innerHTML,/role="switch" aria-checked="false"/);assert.match(node('#content').innerHTML,/0\/1 enabled/);
  assert.equal(responses.machine_config.agents.codex.enabled,false);assert.equal(responses.machine_config.agents.codex.adapter,'/custom/adapter');assert.equal(responses.machine_config.accounts.personal.reserve,0.7);
- await hooks.act('go-board',{});await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/role="switch" aria-checked="false"/);
+ await hooks.act('go-board',{});await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#content').innerHTML,/role="switch" aria-checked="false"/);
  await hooks.act('toggle-model',{dataset:{name:'codex'}});assert.match(node('#content').innerHTML,/role="switch" aria-checked="true"/);assert.equal(calls.filter(([,args])=>args?.method==='set_agent_enabled').length,2);
 });
 test('connecting an available model adds its adapter and account without a second button cluster',async()=>{
- const {node,hooks,calls,responses}=await app();responses.write_machine_config=true;await hooks.act('view',{dataset:{view:'setup'}});assert.doesNotMatch(node('#content').innerHTML,/Connect Codex/);assert.doesNotMatch(node('#content').innerHTML,/Connect Antigravity/);
+ const {node,hooks,calls,responses}=await app();responses.write_machine_config=true;await hooks.act('view',{dataset:{view:'models'}});assert.doesNotMatch(node('#content').innerHTML,/Connect Codex/);assert.doesNotMatch(node('#content').innerHTML,/Connect Antigravity/);
  await hooks.act('open-models',{});await hooks.act('connect-model',{dataset:{name:'antigravity'}});const saved=calls.find(([,a])=>a?.method==='write_machine_config')[1].params;
  assert.equal(saved.agents.antigravity.adapter,'holt-agent-antigravity');assert.equal(saved.agents.antigravity.enabled,true);assert.ok(saved.accounts['antigravity-subscription']);
  assert.match(node('#content').innerHTML,/1\/1 enabled/);assert.match(node('#content').innerHTML,/role="switch" aria-checked="true"/);
@@ -104,20 +104,20 @@ test('Routing records use real run timestamps instead of em dashes',async()=>{
 test('Models includes custom connections and ordinary refresh does not probe CLIs',async()=>{
  const {node,hooks,calls,responses}=await app();assert.ok(!calls.some(([,args])=>args?.method==='agents_status'));
  responses.machine_config={agents:{'personal <unsafe>':{adapter:'/custom/worker',accounts:[],enabled:false,secret_ref:'dev.holt.custom.68747470733a2f2f6578616d706c652e636f6d2f76312f636861742f636f6d706c6574696f6e73/personal-model'}},accounts:{}};
- await hooks.act('view',{dataset:{view:'setup'}});await hooks.act('open-models',{});
- assert.match(node('#content').innerHTML,/personal &lt;unsafe&gt;/);assert.doesNotMatch(node('#content').innerHTML,/<unsafe>/);assert.match(node('#content').innerHTML,/CLI unavailable|Status not checked/);assert.match(node('#content').innerHTML,/data-action="remove-custom-model" data-name="personal &lt;unsafe&gt;"/);
+ await hooks.act('view',{dataset:{view:'models'}});await hooks.act('open-models',{});
+ assert.match(node('#content').innerHTML,/personal &lt;unsafe&gt;/);assert.doesNotMatch(node('#content').innerHTML,/<unsafe>/);assert.match(node('#content').innerHTML,/CLI unavailable|Status not checked/);await hooks.act('edit-connection',{dataset:{name:'personal <unsafe>'}});assert.match(node('#content').innerHTML,/data-action="remove-custom-model" data-name="personal &lt;unsafe&gt;"/);
  responses.agents_status=new Error('status check failed');await assert.rejects(hooks.act('refresh-models',{}),/status check failed/);assert.equal(hooks.state.modelBusy,false);
 });
 test('Accounts can be created, renamed, attached and removed through explicit controls',async()=>{
  const {node,hooks,responses}=await app();
  responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['personal'],enabled:true}},accounts:{personal:{reserve:.3,windows:['5h'],guess:{'5h':1000}}},runners:{},devices:{}};
- hooks.state.config=structuredClone(responses.machine_config);await hooks.act('view',{dataset:{view:'setup'}});
+ hooks.state.config=structuredClone(responses.machine_config);await hooks.act('view',{dataset:{view:'models'}});
  const html=node('#content').innerHTML;
- assert.match(html,/Accounts are pacing profiles/);assert.match(html,/data-action="add-account"/);assert.match(html,/data-action="rename-account"/);assert.match(html,/data-action="remove-account"/);assert.match(html,/data-action="agent-login" data-name="codex"/);
+ assert.match(html,/<h2>Accounts<\/h2>/);assert.match(html,/data-action="add-account"/);assert.match(html,/data-action="rename-account"/);assert.match(html,/data-action="remove-account"/);assert.match(html,/data-action="edit-connection" data-name="codex"/);
  assert.doesNotMatch(html,/data-action="unlink-account"/);
  responses.machine_config={agents:{codex:{adapter:'/codex',accounts:['fallback'],enabled:true},antigravity:{adapter:'/agy',accounts:['personal','fallback'],enabled:true}},accounts:{personal:{reserve:.3,windows:['5h'],guess:{'5h':1000}},fallback:{reserve:.3,windows:['5h'],guess:{'5h':1000}}},runners:{},devices:{}};
  hooks.state.config=structuredClone(responses.machine_config);responses.unlink_account=structuredClone(responses.machine_config);responses.unlink_account.agents.antigravity.accounts=['fallback'];
- await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/data-action="unlink-account" data-name="personal" data-model="antigravity"/);
+ await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#content').innerHTML,/data-action="unlink-account" data-name="personal" data-model="antigravity"/);
  await hooks.act('unlink-account',{dataset:{name:'personal',model:'antigravity'}});assert.deepEqual([...hooks.state.config.agents.antigravity.accounts],['fallback']);
 });
 test('queued runs offer Start now and invoke start_run',async()=>{
@@ -145,7 +145,7 @@ test('Usage renders only configured real account dials, resets and explicit esti
  const {node,hooks}=await app();hooks.state.telemetry.accounts=[{name:'personal <unsafe>',agents:['worker'],reserve:.3,reserved:100,windows:[{name:'5h',seconds:18000,capacity:1000,used:250,reset:'2026-12-02T01:00Z',learned:false}]}];
  hooks.state.telemetry.stages=[{stage:'build',units:60,runs:2},{stage:'review',units:40,runs:1}];hooks.state.telemetry.projects_usage=[{project:'demo <unsafe>',units_7d:75,runs:2},{project:'other',units_7d:25,runs:1}];
  await hooks.act('view',{dataset:{view:'usage'}});const html=node('#content').innerHTML;
- assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Subscription limits unavailable/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
+ assert.match(html,/class="fr dial"/);assert.match(html,/25%/);assert.match(html,/ESTIMATE/);assert.match(html,/personal &lt;unsafe&gt;/);assert.match(html,/Allowances/);assert.match(html,/usage-stats/);assert.match(html,/Limits not read yet/);assert.doesNotMatch(html,/<unsafe>/);assert.doesNotMatch(html,/claude-sub|44%|18.40/);
 });
 test('Usage and Now expose the routing queue and reported request ledger',async()=>{
  const {node,hooks}=await app();
@@ -157,7 +157,7 @@ test('Usage and Now expose the routing queue and reported request ledger',async(
  await hooks.act('view',{dataset:{view:'usage'}});
  let html=node('#content').innerHTML;
  assert.match(html,/Routing · live and recent/);assert.match(html,/Requests · reported usage/);assert.match(html,/build #23/);assert.match(html,/Waiting for account pacing/);assert.match(html,/review #24/);assert.doesNotMatch(html,/<safe>/);
- await hooks.act('view',{dataset:{view:'now'}});
+ await hooks.act('go-bridge',{});
  html=node('#content').innerHTML;
  assert.match(html,/Waiting for account pacing/);assert.match(html,/routing-note/);assert.doesNotMatch(html,/<safe>/);
 });
@@ -199,8 +199,8 @@ test('review findings offer rechecking existing code without dispatching a build
 
 test('completed review jobs display the actual verdict instead of a merged approval',async()=>{
  const {node,hooks}=await app();hooks.state.runs=[{id:22,project:'demo',item:'D-1',step:0,stage:'review',status:'merged'}];hooks.state.telemetry.reviews=[{review_run:22,passed:false}];
- await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/changes requested/);
- hooks.state.telemetry.reviews[0].passed=true;await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/approved/);assert.doesNotMatch(node('#content').innerHTML,/changes requested/);
+ hooks.state.nowMode='list';await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/changes requested/);
+ hooks.state.telemetry.reviews[0].passed=true;await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/approved/);assert.doesNotMatch(node('#content').innerHTML,/changes requested/);
 });
 
 test('item cards open records and Bridge instruments link to their measured views',async()=>{
@@ -269,7 +269,7 @@ test('Usage period filters aggregate tokens while counting a run once and retain
  await hooks.act('view',{dataset:{view:'usage'}});let html=node('#content').innerHTML;
  assert.match(html,/my-model/);assert.match(html,/<strong title="466">466<\/strong>/);assert.match(html,/<strong title="2">2<\/strong>/);
  await hooks.act('usage-period',{dataset:{value:'1'}});html=node('#content').innerHTML;
- assert.match(html,/<strong title="186">186<\/strong>/);assert.match(html,/<strong title="1">1<\/strong>/);assert.match(html,/24 hours/);assert.match(html,/underlying API call/);
+ assert.match(html,/<strong title="186">186<\/strong>/);assert.match(html,/<strong title="1">1<\/strong>/);assert.match(html,/24 hours/);assert.match(html,/<span>Runs<\/span>/);
 });
 
 test('Stage pills switch routes and compact groups expand without writing config',async()=>{
@@ -305,33 +305,38 @@ test('Usage refresh rereads telemetry through the native API',async()=>{
  const {hooks,calls}=await app();await hooks.act('view',{dataset:{view:'usage'}});const before=calls.filter(([,a])=>a?.method==='ui_snapshot').length;await hooks.act('refresh',{});assert.equal(calls.filter(([,a])=>a?.method==='ui_snapshot').length,before+1);
 });
 
-test('Setup edits the global worker cap with explicit shared-usage guidance',async()=>{
+test('Settings edits the global worker cap',async()=>{
  const {node,hooks,responses}=await app();responses.machine_config={agents:{},accounts:{},runners:{},devices:{},limits:{max_parallel_runs:3,run_max_tokens:1000,run_timeout_seconds:60}};hooks.state.config=structuredClone(responses.machine_config);
- await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/Maximum active workers/);assert.match(node('#content').innerHTML,/consume more tokens sooner/);
+ await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/Maximum active workers/);
  node('#max-parallel-runs').value='10';node('#run-max-tokens').value='2000';node('#run-timeout-seconds').value='120';node('#autonomy').value='full';await hooks.act('save-limits-settings',{});
  assert.equal(responses.machine_config.autonomy,'full');assert.equal(responses.machine_config.limits.max_parallel_runs,10);assert.equal(responses.machine_config.limits.run_max_tokens,2000);assert.equal(responses.machine_config.limits.run_timeout_seconds,120);
 });
 
 test('Setup shows fail-safe billing per account and the autonomy mode',async()=>{
  const {node,hooks,responses}=await app();responses.machine_config={agents:{claude:{adapter:'claude',accounts:['personal']},custom:{adapter:'openai-compatible',accounts:['key'],secret_ref:'holt-custom:x'}},accounts:{personal:{windows:['5h']},key:{windows:['5h']}},runners:{},devices:{}};hooks.state.config=structuredClone(responses.machine_config);
- await hooks.act('view',{dataset:{view:'setup'}});const html=node('#content').innerHTML;
- assert.match(html,/Auto · subscription/);assert.match(html,/Auto · api/);assert.match(html,/Split · plan on your clicks/);
+ await hooks.act('view',{dataset:{view:'models'}});const html=node('#content').innerHTML;
+ assert.match(html,/Auto · subscription/);assert.match(html,/Auto · api/);
+ await hooks.act('view',{dataset:{view:'setup'}});assert.match(node('#content').innerHTML,/Split · plan on your clicks/);
 });
 
-test('existing custom API connections can enable builds without replacing their Keychain reference',async()=>{
- const {node,hooks,responses}=await app();
- responses.machine_config={agents:{custom:{adapter:'holt-agent-custom',secret_ref:'keychain-reference',stages:['plan','review'],accounts:['api'],enabled:true}},accounts:{api:{reserve:0}},runners:{},devices:{}};
+test('a connection edits its stages and price in place',async()=>{
+ const {node,hooks,calls,responses}=await app();
+ responses.machine_config={agents:{custom:{adapter:'holt-agent-opencode',secret_ref:'keychain-reference',stages:['build','plan'],accounts:['api'],enabled:true}},accounts:{api:{reserve:0}},runners:{},devices:{}};
  hooks.state.config=structuredClone(responses.machine_config);hooks.state.modelProvider='Custom connection';
- await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#content').innerHTML,/Enable builds/);
- await hooks.act('enable-custom-build',{dataset:{name:'custom'}});
- assert.deepEqual([...responses.machine_config.agents.custom.stages],['plan','review','build']);
- assert.equal(responses.machine_config.agents.custom.secret_ref,'keychain-reference');
- assert.doesNotMatch(node('#content').innerHTML,/Enable builds/);
+ await hooks.act('view',{dataset:{view:'models'}});assert.doesNotMatch(node('#content').innerHTML,/conn-stage-build/);
+ await hooks.act('edit-connection',{dataset:{name:'custom'}});const html=node('#content').innerHTML;
+ assert.match(html,/id="conn-stage-plan" checked/);assert.match(html,/id="conn-stage-review" >/);assert.match(html,/conn-price-input/);assert.doesNotMatch(html,/keychain-reference/);
+ for(const stage of ['build','plan','direction','research','prioritise','review','status'])node('#conn-stage-'+stage).checked=stage==='build';
+ node('#conn-price-input').value='0.27';node('#conn-price-output').value='1.1';
+ responses.update_connection={...responses.machine_config};
+ await hooks.act('save-connection',{dataset:{name:'custom'}});
+ assert.deepEqual(calls.find(([,a])=>a?.method==='update_connection')[1].params,{name:'custom',stages:['build'],price_input:'0.27',price_output:'1.1'});
+ assert.equal(hooks.state.modelEdit,'');
 });
 
 test('account editor exposes the active configured window and saves it without forcing other estimates',async()=>{
  const {node,hooks,responses}=await app();
- responses.machine_config={agents:{deepseek:{adapter:'holt-agent-custom',accounts:['deepseek-account'],enabled:true}},accounts:{'deepseek-account':{windows:['1d'],reserve:0,guess:{'1d':1000000,'5h':3000000000}}},runners:{},devices:{}};
+ responses.machine_config={agents:{deepseek:{adapter:'holt-agent-opencode',accounts:['deepseek-account'],enabled:true}},accounts:{'deepseek-account':{windows:['1d'],reserve:0,guess:{'1d':1000000,'5h':3000000000}}},runners:{},devices:{}};
  hooks.state.config=structuredClone(responses.machine_config);hooks.state.modelProvider='Custom connection';
  await hooks.act('view',{dataset:{view:'models'}});const html=node('#content').innerHTML;
  assert.match(html,/data-account="deepseek-account" data-field="1d"/);assert.match(html,/1d/);assert.match(html,/value="1000000"/);
@@ -374,4 +379,39 @@ test('items can be reserved and approved with changes from the item page',async(
  hooks.state.itemId='D-4';await hooks.act('view',{dataset:{view:'item'}});const html=node('#content').innerHTML;
  assert.match(html,/data-action="reserve-item"/);assert.match(html,/Change and plan/);
  await hooks.act('reserve-item',{dataset:{}});assert.ok(calls.some(([,a])=>a?.method==='reserve'&&a.params.id==='D-4'&&a.params.release===false));
+});
+
+test('API accounts show pay-as-you-go cost instead of a missing allowance',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.config={agents:{deepseek:{adapter:'holt-agent-opencode',accounts:['key'],enabled:true,secret_ref:'ref'}},accounts:{key:{windows:['1d']}},runners:{},devices:{}};
+ hooks.state.telemetry.accounts=[{name:'key',billing:'api',cost_month:1.25,windows:[]}];
+ hooks.state.telemetry.samples=[{id:1,at:new Date().toISOString(),run:1,account:'key',stage:'build',input:10,output:5,units:15,cost:1.25}];
+ await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#content').innerHTML,/Pay-as-you-go · \$1\.25 this month/);assert.doesNotMatch(node('#content').innerHTML,/Allowance unavailable/);
+ await hooks.act('view',{dataset:{view:'usage'}});assert.match(node('#content').innerHTML,/<span>Cost<\/span><strong>\$1\.25<\/strong>/);
+});
+
+test('a first launch with no project opens the three-step onboarding',async()=>{
+ const {node,hooks}=await app();hooks.state.project='';
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Foreman/);assert.match(html,/Models/);assert.match(html,/data-action="add-project"/);
+});
+
+test('Board hides shipped items until the Shipped switch is on',async()=>{
+ const {node,hooks}=await app();hooks.state.items.push({id:'D-9',title:'Old work',status:'shipped',impact:'M',effort:'S',steps:[]});
+ await hooks.act('go-board',{});let html=node('#content').innerHTML;
+ assert.doesNotMatch(html,/D-9/);assert.match(html,/role="switch" aria-checked="false"/);assert.match(html,/Shipped 1/);
+ await hooks.act('toggle-shipped',{});html=node('#content').innerHTML;
+ assert.match(html,/D-9/);assert.match(html,/aria-checked="true"/);
+});
+
+test('status proposals list evidence and send only the ticked ones',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.check_status={run:5};responses.answer=true;
+ hooks.state.needs=[{id:7,project:'demo',kind:'status',payload:{done:[{id:'D-1',step:1,evidence:'src/about.js renders it'},{id:'D-2',step:null,evidence:'commit abc123'}]},created:'2026-12-04T00:00Z'}];
+ await hooks.act('go-bridge',{});let html=node('#content').innerHTML;
+ assert.match(html,/Done outside Holt/);assert.match(html,/src\/about.js renders it/);
+ await hooks.act('go-board',{});assert.match(node('#content').innerHTML,/data-action="check-status"/);
+ await hooks.act('toggle-status',{dataset:{question:'7',index:'1'}});
+ await hooks.act('apply-status',{dataset:{id:'7'}});
+ const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual(sent,{id:7,answer:'approve',approved:[0]});
+ await hooks.act('check-status',{});assert.ok(calls.some(([,a])=>a?.method==='check_status'&&a.params.project==='demo'));
 });
