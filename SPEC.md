@@ -568,6 +568,8 @@ H-11 implementation: migrate every milestone and its acceptance notes into typed
 retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
 self-hosting clone before applying its verified patch to this development branch.
 
+H-29 implementation: one Needs you keydown listener moves the selection with j/k, approves with a, rejects with a typed reason with r, picks options with 1–9, opens the item with o and shows the keys with ?; every key calls the existing act() path with no new API or gate.
+
 H-10 implementation: add a native tray with show/pause/quit controls and a decision count, keep the factory
 running when its window closes, and supply the sitting notifier as a separate macOS adapter.
 

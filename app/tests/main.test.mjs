@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 async function app() {
  const nodes=new Map(),listeners=new Map();
- const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,dataset:{},addEventListener(){},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(){this.open=false;},focus(){}});return nodes.get(selector);};
+ const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,returnValue:'',dataset:{},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},removeEventListener(type){delete this.listeners[type];},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(value){this.open=false;if(value!==undefined)this.returnValue=value;this.listeners.close?.({target:this});},focus(){}});return nodes.get(selector);};
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
  const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
@@ -30,7 +30,7 @@ async function app() {
   return modules.get(specifier);
  };
  const module=new vm.SourceTextModule(source,{context});await module.link(load);await module.evaluate();
- return {node,calls,hooks:context.testHooks,responses,emit:(type,target)=>listeners.get(type)?.({target})};
+ return {node,calls,hooks:context.testHooks,responses, emit:(type,event)=>listeners.get(type)?.(event?.target?{preventDefault(){},stopPropagation(){},...event}:{target:event})};
 }
 test('opens a live Bridge and sends project controls over the native API',async()=>{
  const {node,hooks,calls}=await app();assert.match(node('#content').innerHTML,/Start project/);assert.match(node('#connection').innerHTML,/Foreman online/);
@@ -391,4 +391,51 @@ test('items can be reserved and approved with changes from the item page',async(
  hooks.state.itemId='D-4';await hooks.act('view',{dataset:{view:'item'}});const html=node('#content').innerHTML;
  assert.match(html,/data-action="reserve-item"/);assert.match(html,/Change and plan/);
  await hooks.act('reserve-item',{dataset:{}});assert.ok(calls.some(([,a])=>a?.method==='reserve'&&a.params.id==='D-4'&&a.params.release===false));
+});
+
+test('Needs you a sends the same answer call as the primary button',async()=>{
+ const {node,hooks,responses,calls,emit}=await app(),need={id:31,kind:'review',project:'demo',item:'D-1',payload:{title:'Review <safe>'}};
+ responses.needs_you=[need];responses.answer=true;await hooks.act('refresh',{});await hooks.act('go-bridge',{});
+ assert.match(node('#content').innerHTML,/aria-current="true"/);
+ await hooks.act('answer',{dataset:{id:'31',answer:'approve'}});const button=calls.filter(([,a])=>a?.method==='answer').pop()[1].params;
+ calls.length=0;hooks.state.needIndex=0;await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const key=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual(key,button);
+});
+
+test('Needs you j moves the selection and a approves the second entry',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:41,kind:'review',project:'demo',item:'D-1',payload:{title:'First'}},{id:42,kind:'review',project:'demo',item:'D-2',payload:{title:'Second'}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.needIndex=0;
+ await emit('keydown',{key:'j',target:{tagName:'DIV'}});assert.equal(hooks.state.needIndex,1);
+ await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.filter(([,a])=>a?.method==='answer').pop()[1].params;assert.equal(answer.id,42);
+});
+
+test('Needs you r sends no API call when the reason is cancelled',async()=>{
+ const {node,hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:51,kind:'irreversible',project:'demo',item:'D-1',payload:{title:'Drop a table'}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ const pending=emit('keydown',{key:'r',target:{tagName:'DIV'}});node('#question').close('');await pending;
+ assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you number keys pick the matching option tile',async()=>{
+ const {hooks,responses,emit}=await app();
+ responses.needs_you=[{id:61,kind:'irreversible',project:'demo',item:'D-1',payload:{title:'Pick',options:[{title:'Keep'},{title:'Drop'}]}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.needIndex=0;
+ await emit('keydown',{key:'1',target:{tagName:'DIV'}});assert.equal(hooks.state.choices[61],0);
+});
+
+test('Needs you keys do nothing while an input has focus',async()=>{
+ const {hooks,responses,calls,emit}=await app();
+ responses.needs_you=[{id:71,kind:'review',project:'demo',item:'D-1',payload:{title:'Guard'}}];responses.answer=true;
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
+ await emit('keydown',{key:'a',target:{tagName:'INPUT'}});assert.ok(!calls.some(([,a])=>a?.method==='answer'));
+});
+
+test('Needs you ? shows the key list in the question dialog',async()=>{
+ const {node,hooks,responses,emit}=await app();
+ responses.needs_you=[{id:81,kind:'review',project:'demo',item:'D-1',payload:{title:'Keys'}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});emit('keydown',{key:'?',target:{tagName:'DIV'}});
+ assert.equal(node('#question').open,true);node('#question').close('');
 });

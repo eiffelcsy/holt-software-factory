@@ -61,6 +61,8 @@ Existing records from another process come in through an importer, as Otty's wil
 2. Once a day the digest arrives. Read it; follow a link only if something looks off.
 3. If the count isn't zero, open **Needs you** (flows 5 to 8, 11).
 
+In **Needs you**, `j`/`k` move the selection, `a` approves, `r` rejects with a reason, `1`–`9` pick an option, `o` opens the item and `?` lists the keys. `⌘K` (`Ctrl+K`) opens a command palette from any view.
+
 To see work in progress, open **Now**: each active run with its agent, step, last work-log line, PR and CI.
 
 ### What runs, and when
