@@ -62,7 +62,7 @@ async function renderView() {
  if(state.view==='setup')return setup(el);
  if(state.view==='addproject')return addProject(el);
  if(!state.project){el.innerHTML=frame('Give Holt a project','<p class="quiet">Choose a Git repository, brief its direction, then choose work for the factory.</p>'+button('Add a project','add-project','','primary'));return;}
- if(state.view==='bridge'){bridge(el);const selected=el.querySelector('.selected');if(selected&&!document.activeElement?.isContentEditable&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)&&!$('#editor').open&&!$('#question').open)selected.focus?.();return;}
+ if(state.view==='bridge'){bridge(el);const selected=el.querySelector('.selected');if(selected&&!document.activeElement?.isContentEditable&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)&&!$('#editor').open&&!$('#question').open)selected.focus?.({preventScroll:true});return;}
  if(state.view==='board')return board(el);
  if(state.view==='now')return now(el);
  if(state.view==='models')return models(el);

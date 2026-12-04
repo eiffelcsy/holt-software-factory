@@ -485,7 +485,7 @@ test('Needs you r parks a non-owner failure with a reason',async()=>{
 test('Needs you focuses the selected entry after a Bridge render',async()=>{
  const {node,hooks,responses}=await app();const focused=[];
  responses.needs_you=[{id:96,kind:'review',project:'demo',item:'D-1',payload:{title:'Focus'}}];
- node('#content').querySelector=selector=>selector==='.selected'?{focus:()=>focused.push(selector)}:null;
+ node('#content').querySelector=selector=>selector==='.selected'?{focus:options=>focused.push(options?.preventScroll)}:null;
  await hooks.act('refresh',{});focused.length=0;await hooks.act('go-bridge',{});
- assert.deepEqual(focused,['.selected']);
+ assert.deepEqual(focused,[true]);
 });
