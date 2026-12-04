@@ -8,5 +8,4 @@
 | H-13 | Runners, needs, device locks | H | S–M | 2.00 | planned |
 | H-5 | Foreman core | H | M | 1.50 | planned |
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
-| H-18 | Prove mid-step agent switch through the shared branch and work log (H-4) | M | S–M | 1.33 | building |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
