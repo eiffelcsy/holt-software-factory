@@ -745,6 +745,8 @@ connections, its price, saved together by `update_connection`; ticking every sta
 connection may run only the stages it is routed to. The plan stage may set `owner: true` on a step a worker cannot do
 (the owner's sign-in, subscription, device or judgment, or a `.factory/` record change), so such steps never reach a
 worker. Stage answers are read up to the end of the first JSON object, so a note after it no longer fails the run.
+Research proposes at least half new capabilities toward the Vision, looked up against comparable tools, and at most
+one test, evidence or review-hygiene idea per batch.
 
 ## 16. Open questions
 
