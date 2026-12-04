@@ -4,4 +4,3 @@
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
 | H-24 | Trace H-10 user flows 1–11 to app tests | M | S | 2.00 | considering |
-| H-23 | Fake-device HIL rehearsal through the real daemon for H-13 | M | S–M | 1.33 | considering |
