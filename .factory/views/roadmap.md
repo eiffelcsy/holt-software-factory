@@ -14,4 +14,3 @@
 | H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | building |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
 | H-32 | Diagnose failed runs inside Holt | M | M | 1.00 | building |
-| H-33 | custom_runtime.rs shell() names its temp folder holt-tool-{pid}-{nanos} and creates it with fs::create_dir. On macOS the clock only counts to the microsecond, so sandbox tests running at the same time can pick the same name and fail with 'File exists'. Make the name unique (a counter or tempfile::Builder). | M | M | 1.00 | building |
