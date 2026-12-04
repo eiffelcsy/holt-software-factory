@@ -104,18 +104,14 @@ pub fn enqueue_owner(
     Ok(id)
 }
 fn json_result(text: &str) -> Result<Value> {
-    if let Ok(v) = serde_json::from_str(text) {
-        return Ok(v);
-    }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .unwrap_or(text)
-        .trim();
-    Ok(serde_json::from_str(
-        text.strip_suffix("```").unwrap_or(text).trim(),
-    )?)
+    // Models fence the answer or add a note after it: read the first JSON object and ignore the rest.
+    let text = text.split_once("```json").map_or(text, |(_, rest)| rest);
+    let start = text.find('{').context("no JSON object in the answer")?;
+    let first = serde_json::Deserializer::from_str(&text[start..])
+        .into_iter::<Value>()
+        .next()
+        .context("no JSON object in the answer")?;
+    Ok(first?)
 }
 /// Parse and type-check a stage answer before anything touches main.
 fn validate(stage: &str, text: &str) -> Result<Value> {
@@ -821,6 +817,19 @@ mod schema_tests {
         assert!(value["pass"].is_boolean());
         assert!(value["findings"].is_array());
         assert!(value.get("items").is_none());
+    }
+    #[test]
+    fn stage_answers_survive_fences_and_trailing_notes() {
+        for text in [
+            r#"{"pass":true}"#,
+            "```json\n{\"pass\":true}\n```",
+            "```json\n{\"pass\":true}\n```\n\nNot checked: I ran no tests {sic}.",
+            "Here it is:\n{\"pass\":true}\nDone.",
+        ] {
+            assert_eq!(super::json_result(text).unwrap()["pass"], true, "{text}");
+        }
+        assert!(super::json_result("no answer").is_err());
+        assert!(super::json_result("```json\n{\"pass\":\n```").is_err());
     }
     #[test]
     fn plan_steps_ignore_copied_record_keys_but_reject_others() {
