@@ -787,6 +787,8 @@ Debug tab (S): the owner describes a bug like chatting with an agent. A bug is a
 then calls `approve_idea`, so describing the bug is the approval and plan → build → verify → merge run unchanged.
 The thread is read from the item, its runs and its Needs you rows; no new state.
 
+H-25 implementation: render build diffs per file and hunk in the app, let the owner comment on any diff line, and send those comments to the work log through a requeue that cancels the queued model review. Effort S–M.
+
 ## 16. Open questions
 
 - Usage meters are unofficial for every vendor; how much reserve is safe until the usage log is calibrated?

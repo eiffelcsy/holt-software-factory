@@ -53,6 +53,45 @@ test('owner review displays escaped code and submits the exact opened diff',asyn
  const approval=calls.find(([,a])=>a?.method==='approve_review')[1].params;assert.equal(approval.diff,responses.run_diff.diff);assert.equal(approval.note,'Checked the code and tests');
 });
 
+test('Review yourself renders files, hunks, stats and new-side line numbers with escaped script text',async()=>{
+ const {node,hooks,responses}=await app();
+ const diff=[
+  'diff --git a/src/app.js b/src/app.js',
+  'index 111..222 100644',
+  '--- a/src/app.js',
+  '+++ b/src/app.js',
+  '@@ -1,3 +1,4 @@',
+  ' const a = 1;',
+  '-const old = 2;',
+  '+const add = 2;',
+  '+const extra = 3;',
+  '@@ -10,2 +11,2 @@',
+  ' context line',
+  '-removed line',
+  '+added <script>alert(1)</script>',
+  'diff --git a/README.md b/README.md',
+  'index 333..444 100644',
+  '--- a/README.md',
+  '+++ b/README.md',
+  '@@ -1,1 +1,1 @@',
+  '-# Old title',
+  '+# New title'
+ ].join('\n');
+ responses.run_diff={run:{id:4},diff};await hooks.act('review-run',{dataset:{id:'4'}});
+ const review=node('#content').innerHTML;
+ assert.equal((review.match(/class="diff-file"/g)||[]).length,2);
+ assert.equal((review.match(/class="diff-hunk"/g)||[]).length,3);
+ assert.match(review,/src\/app\.js <span class="diff-add">\+3<\/span> <span class="diff-del">−2<\/span>/);
+ assert.match(review,/README\.md <span class="diff-add">\+1<\/span> <span class="diff-del">−1<\/span>/);
+ assert.match(review,/2 files · <span class="diff-add">\+4<\/span> <span class="diff-del">−3<\/span>/);
+ assert.match(review,/class="diff-new">12<\/td>/);assert.match(review,/class="diff-old">11<\/td>/);
+ assert.match(review,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);assert.doesNotMatch(review,/<script>alert/);
+ responses.ui_item={evidence:[{run:4,step:1,checks:'ok',diff}],history:'',report:''};
+ await hooks.openItem('D-1');const item=node('#content').innerHTML;
+ assert.equal((item.match(/class="diff-file"/g)||[]).length,2);
+ assert.equal((item.match(/class="diff-hunk"/g)||[]).length,3);
+ assert.match(item,/class="diff-new">12<\/td>/);
+});
 test('a queued review shows its blocking reason instead of claiming no worker exists',async()=>{
  const {node,hooks}=await app();hooks.state.runs=[{id:8,item:'D-3',stage:'review',status:'queued',project:'demo',summary:'Waiting for account capacity or an account reset'}];
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
