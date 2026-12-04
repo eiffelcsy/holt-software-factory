@@ -10,7 +10,7 @@ async function app({search=''}={}) {
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
  const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
- const context=vm.createContext({console,setTimeout,clearTimeout,URLSearchParams,location:{search},document:{body:{classList:{add(){}}},querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
+ const context=vm.createContext({console,setTimeout,clearTimeout,URLSearchParams,location:{search},document:{body:{classList:{add(){}}},querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];if(selector==='[data-action]')return all.filter(n=>n.dataset?.action);const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
   calls.push([command,structuredClone(args)]);if(command!=='api')return;
   if(args.method==='set_agent_enabled'){
    responses.machine_config=structuredClone(responses.machine_config);
@@ -496,9 +496,9 @@ test('Needs you digits pick the nth rendered option tile',async()=>{
  const {hooks,responses,calls,emit}=await app();
  responses.needs_you=[{id:97,kind:'review',project:'demo',item:'D-1',payload:{title:'Pick',options:['stray',{title:'First'},{title:'Second'}]}}];responses.answer=true;
  await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
-  await emit('keydown',{key:'1',target:{tagName:'DIV'}});await emit('keydown',{key:'a',target:{tagName:'DIV'}});
-  const answer=calls.find(([,a])=>a?.method==='answer')?.[1];
-  assert.match(answer.params.note,/First/,'the first rendered tile, not the raw first option');
+ await emit('keydown',{key:'1',target:{tagName:'DIV'}});await emit('keydown',{key:'a',target:{tagName:'DIV'}});
+ const answer=calls.find(([,a])=>a?.method==='answer')?.[1];
+ assert.match(answer.params.note,/First/,'the first rendered tile, not the raw first option');
 });
 
 test('Command K opens the palette and choosing Now switches to the Now view',async()=>{
@@ -514,4 +514,23 @@ test('Command K cancel leaves the current view unchanged',async()=>{
  const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
  node('#question').close('');await pending;
  assert.equal(hooks.state.view,before);
+});
+
+test('Command K leaves disabled actions out of the palette',async()=>{
+ const {node,emit}=await app(),el=node('[data-action]');
+ el.dataset={action:'start-run',id:'12'};el.textContent='Start now';el.disabled=true;
+ let pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.doesNotMatch(node('#question-form').innerHTML,/Start now/);
+ node('#question').close('');await pending;
+ el.disabled=false;pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.match(node('#question-form').innerHTML,/Start now/);
+ node('#question').close('');await pending;
+});
+
+test('Command K leaves repeated action labels out of the palette',async()=>{
+ const {node,emit}=await app();
+ for(const id of ['dup-a','dup-b']){const el=node('#'+id);el.dataset={action:'answer',id:'31'};el.textContent='Approve';}
+ const pending=emit('keydown',{key:'k',metaKey:true,target:{tagName:'DIV'}});
+ assert.doesNotMatch(node('#question-form').innerHTML,/Approve/);
+ node('#question').close('');await pending;
 });
