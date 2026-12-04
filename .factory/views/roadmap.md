@@ -13,4 +13,3 @@
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
 | H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | building |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
-| H-31 | On the bridge page, for any "Needs you” item, the details collapsible will always expand whenever I click any of the buttons when reviewing ideas, it should stay closed if closed and open if open. | M | M | 1.00 | building |
