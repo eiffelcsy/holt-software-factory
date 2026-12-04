@@ -3,4 +3,3 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-33 | custom_runtime.rs shell() names its temp folder holt-tool-{pid}-{nanos} and creates it with fs::create_dir. On macOS the clock only counts to the microsecond, so sandbox tests running at the same time can pick the same name and fail with 'File exists'. Make the name unique (a counter or tempfile::Builder). | M | M | 1.00 | idea |
