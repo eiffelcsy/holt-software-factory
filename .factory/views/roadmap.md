@@ -10,4 +10,5 @@
 | H-25 | Review the diff as files with line comments that go back to the worker | H | S–M | 2.00 | planned |
 | H-5 | Foreman core | H | M | 1.50 | planned |
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
+| H-28 | One-click Undo merge that reverts through the merge queue and reopens the item | M | S–M | 1.33 | planned |
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
