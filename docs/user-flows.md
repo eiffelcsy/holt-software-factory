@@ -15,7 +15,7 @@ read the digest, and answer a few items in **Needs you**.
 | Surface | For |
 | --- | --- |
 | Menu-bar icon | A count of what waits on you, account use at a glance, pause |
-| App window | Bridge (Needs you), Board, Item, Runs, Direction, Docs, Health; Usage, Models, Settings |
+| App window | Bridge (Needs you), Board, Item, Runs, Debug, Direction, Docs, Health; Usage, Models, Settings |
 | Notification | A batch reached Needs you at a sitting; click opens it. Phone push mirrors it, read-only by design |
 | Digest | Once a day: shipped, merged, waiting on you, usage vs budget, health |
 | CLI | Setup, scripting, and everything the app does |
@@ -101,6 +101,13 @@ The menu-bar count and the daily digest tell you when step 1 has something; zero
 
 **New idea** on the Board, or `holt new`. Your ideas are `source: owner` and trusted, unlike research's or
 issues'. Give it a title and a few lines; the prioritise stage scores it against direction.md and sizes it.
+
+### Report a bug
+
+**Debug**: describe the bug (first line is the title) and **Send**. That is your approval: Holt records it as a
+`bug: true` idea and plans it at once, skipping idea review. The thread shows the plan with its steps and done_when,
+each build, check and review run, then merged or failed. Its decisions (an irreversible step, a failure) appear in the thread as
+well as on Bridge; answer either. Past and open bugs are listed newest first.
 
 ## 5. Idea review: approve ideas
 
