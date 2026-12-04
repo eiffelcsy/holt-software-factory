@@ -3,7 +3,6 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-20 | Log and test H-7 normal-review pruning | M | S | 2.00 | considering |
 | H-21 | Write the H-4 live agent-switch checklist now that Claude fixtures exist | M | S | 2.00 | considering |
 | H-22 | Record the pace-line check in soak evidence for H-5's done-when | M | S | 2.00 | considering |
 | H-24 | Trace H-10 user flows 1–11 to app tests | M | S | 2.00 | considering |
