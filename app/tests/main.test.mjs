@@ -654,3 +654,18 @@ test('Brain and muscle roles save only changed first choices and widen a build-o
  const routes=calls.filter(([,a])=>a?.method==='set_project_route').map(([,a])=>[a.params.stage,a.params.workers]);
  assert.deepEqual(routes,[['direction',['claude']],['research',['claude']],['prioritise',['claude']],['repair',['deepseek']],['review',['deepseek']]]);
 });
+
+test('failed cards say what happened and what to do, and a conflict retry carries a filled note',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.answer=true;
+ hooks.state.needs=[
+  {id:1,project:'demo',kind:'failed',item:'D-1',step:1,shown_at:'x',payload:{run:5,report:'rebase conflict; resolve conflict with main on d-1/1-x',options:['retry','park','take']}},
+  {id:2,project:'demo',kind:'failed',item:'D-2',step:1,shown_at:'x',payload:{run:6,report:'Review findings: [{"file":"a.rs","line":3,"message":"Handle <None>"}]',options:['retry','park','take']}},
+  {id:3,project:'demo',kind:'audit',item:'D-3',shown_at:'x',payload:{item:'D-3',report:'ok'}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Its branch conflicts with newer changes on main/);
+ assert.match(html,/Review asked for 1 change</);assert.match(html,/a\.rs:3<\/span> Handle &lt;None&gt;/);
+ assert.match(html,/Audit: check one merged item/);
+ const pending=hooks.act('answer',{dataset:{id:'1',answer:'approve',note:'true',noteValue:'Rebase this branch onto main'}});
+ assert.equal(node('#question-input').value,'Rebase this branch onto main');node('#question').close('ok');await pending;
+ const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.equal(sent.answer,'retry');assert.equal(sent.note,'Rebase this branch onto main');
+});

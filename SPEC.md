@@ -331,7 +331,8 @@ slot or a test account. A project names its own resources the same way.
   devices it holds, and caps on steps and tokens.
 - A run ends with: commits, work log updated, `holt check quick` green, or a stated reason it can't be.
 - Bookkeeping is the foreman's, so it never fails a step: before checks it restores `.factory` files other than the
-  step's work log to main, regenerates agent files, and stamps the work log (also on a verification-only rerun).
+  step's work log to main, regenerates agent files, runs the project's `format` commands (`config.yaml`), and
+  stamps the work log (also on a verification-only rerun).
 - Interrupted (limit, crash, sleep): the next worker resumes from the work log.
 
 ### 7.6 Merge queue
@@ -584,6 +585,10 @@ and prune only measured zero-yield normal reviews. Preserve retry diagnostics in
 H-11 implementation: migrate every milestone and its acceptance notes into typed `.factory/items/` records,
 retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
 self-hosting clone before applying its verified patch to this development branch.
+
+Plain failures: each Needs you card names what happened and what to do, read from its report in the app (a
+conflict's retry carries a filled-in rebase note); `format:` commands run before checks so formatting never fails a
+step.
 
 Owner-first UX: Bridge leads with Needs you (incl. waiting reviews and one Run all for click-only runs), then
 Progress and Usage; Models leads with a brain/muscle picker over route groups; the foreman tidies step bookkeeping

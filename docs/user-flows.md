@@ -138,7 +138,8 @@ When: a build reaches something irreversible: a migration, a new dependency, a p
 
 When: an item failed verification N times and came to you.
 
-1. Open it: the report, the check results, the work log's last "Next" and "Open".
+1. The card says what happened (checks failed, review asked for changes, a conflict with main, a temporary error)
+   and what to do. Details holds the report; the item holds the check results and the work log.
 2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next worker; **split** the step,
    which goes back to planning for that step only; **park** it with a reason; or **take** it yourself (flow 10).
 
