@@ -124,6 +124,23 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 break;
             }
             let items = item::load(&path)?;
+            if let Some(hold) = &run.hold {
+                let ready = items.iter().any(|(_, i)| {
+                    i.id == *hold
+                        && matches!(
+                            i.status,
+                            crate::records::item::Status::Built
+                                | crate::records::item::Status::Shipped
+                        )
+                });
+                if !ready {
+                    core.waiting(
+                        run.id,
+                        "Waiting for the linked bug item to be built or shipped",
+                    )?;
+                    continue;
+                }
+            }
             let Some((_, item)) = items.iter().find(|(_, i)| i.id == run.item) else {
                 continue;
             };

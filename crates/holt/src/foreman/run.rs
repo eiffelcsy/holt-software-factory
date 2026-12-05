@@ -124,6 +124,21 @@ pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
 pub fn commit_at(repo: &Path, message: &str, paths: &[&str], at: &str) -> Result<()> {
     commit_inner(repo, message, paths, Some(at))
 }
+fn retry_index<F: Fn() -> Result<String>>(op: F) -> Result<String> {
+    // Another short-lived git process may hold the index; retry before giving up.
+    let mut wait = std::time::Duration::from_millis(20);
+    for attempt in 0..20 {
+        match op() {
+            Ok(out) => return Ok(out),
+            Err(e) if attempt < 19 && format!("{e:#}").contains("index.lock") => {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
 fn commit_inner(repo: &Path, message: &str, paths: &[&str], at: Option<&str>) -> Result<()> {
     let mut args = vec!["add", "--"];
     for path in paths {
@@ -135,7 +150,7 @@ fn commit_inner(repo: &Path, message: &str, paths: &[&str], at: Option<&str>) ->
     if args.len() == 2 {
         return Ok(());
     }
-    git::git(repo, &args)?;
+    retry_index(|| git::git(repo, &args))?;
     if git::git(repo, &["diff", "--cached", "--name-only"])?
         .trim()
         .is_empty()
@@ -145,19 +160,21 @@ fn commit_inner(repo: &Path, message: &str, paths: &[&str], at: Option<&str>) ->
     let env = at
         .map(|t| vec![("GIT_AUTHOR_DATE", t), ("GIT_COMMITTER_DATE", t)])
         .unwrap_or_default();
-    git::git_env(
-        repo,
-        &[
-            "-c",
-            "user.name=Holt",
-            "-c",
-            "user.email=holt@localhost",
-            "commit",
-            "-m",
-            message,
-        ],
-        &env,
-    )?;
+    retry_index(|| {
+        git::git_env(
+            repo,
+            &[
+                "-c",
+                "user.name=Holt",
+                "-c",
+                "user.email=holt@localhost",
+                "commit",
+                "-m",
+                message,
+            ],
+            &env,
+        )
+    })?;
     Ok(())
 }
 pub fn check(repo: &Path, level: &str) -> Result<String> {

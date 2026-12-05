@@ -6,7 +6,7 @@ use crate::{
     git,
     records::{
         self, frontmatter,
-        item::{Kind, Status},
+        item::{Effort, Kind, Status, Step},
     },
     state::now,
 };
@@ -1468,6 +1468,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
     let (name,kind,item,step,payload):(String,String,Option<String>,Option<u32>,String)=core.store()?.db.query_row("SELECT project,kind,item,step,payload FROM needs_you WHERE id=?1 AND answered_at IS NULL AND shown_at IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
     let payload: Value = serde_json::from_str(&payload)?;
     let path = core.store()?.project_path(&name)?;
+    let mut diagnosis: Option<(foreman::stage::Cause, String)> = None;
     match kind.as_str() {
         "direction" if answer == "redraft" => {
             ensure!(
@@ -1549,6 +1550,66 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             );
         }
         "failed" => {
+            if let Some(stored) = payload.get("diagnosis").filter(|value| value.is_object()) {
+                let cause: foreman::stage::Cause = serde_json::from_value(stored["cause"].clone())
+                    .context("stored diagnosis is invalid")?;
+                let explanation = stored["explanation"]
+                    .as_str()
+                    .context("stored diagnosis has no explanation")?
+                    .trim()
+                    .to_string();
+                ensure!(
+                    !explanation.is_empty(),
+                    "stored diagnosis has no explanation"
+                );
+                // Retry, park and take stay as they are; the diagnosis only gates its own actions.
+                ensure!(
+                    matches!(answer, "retry" | "park" | "take" | "bug" | "reverify"),
+                    "choose retry, {}, park or take",
+                    cause.action()
+                );
+                if answer == "bug" || answer == "reverify" {
+                    ensure!(
+                        answer == cause.action(),
+                        "the stored diagnosis calls for {}, not {answer}",
+                        cause.action()
+                    );
+                }
+                diagnosis = Some((cause, explanation));
+            } else {
+                ensure!(
+                    matches!(answer, "retry" | "park" | "take"),
+                    "choose retry, park or take"
+                );
+            }
+            if let Some((cause, explanation)) = diagnosis.as_ref() {
+                match (cause, answer) {
+                    (foreman::stage::Cause::MainBug | foreman::stage::Cause::Flaky, "bug") => {
+                        let run_id = payload["run"].as_i64().context("failed need has no run")?;
+                        let bug = file_bug(core, &name, &path, explanation)?;
+                        core.store()?.db.execute(
+                            "UPDATE run SET tries=0,hold=?2,pid=NULL,process_token=NULL WHERE id=?1",
+                            params![run_id, bug],
+                        )?;
+                        core.change(run_id, "queued", explanation)?;
+                    }
+                    (foreman::stage::Cause::Bookkeeping, "reverify") => {
+                        let run_id = payload["run"].as_i64().context("failed need has no run")?;
+                        let branch = core
+                            .store()?
+                            .runs(false)?
+                            .into_iter()
+                            .find(|r| r.id == run_id)
+                            .and_then(|r| r.branch)
+                            .context("failed build has no branch")?;
+                        let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
+                        foreman::verification::retry_with(core, run_id, |worktree| {
+                            foreman::merge::refresh_work_log(worktree, &log)
+                        })?;
+                    }
+                    _ => {}
+                }
+            }
             if answer == "retry" {
                 if let Some(run_id) = payload["run"].as_i64() {
                     let agent: Option<String> = core.store()?.db.query_row(
@@ -1565,10 +1626,12 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     );
                 }
             }
-            ensure!(
-                matches!(answer, "retry" | "park" | "take"),
-                "choose retry, park or take"
-            );
+            if diagnosis.is_none() {
+                ensure!(
+                    matches!(answer, "retry" | "park" | "take"),
+                    "choose retry, park or take"
+                );
+            }
         }
         "health" => {
             ensure!(answer == "approve", "acknowledge the report");
@@ -1685,15 +1748,16 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
         if answer == "take" {
             foreman::owner::take(core, &name, id, step, true)?;
         } else {
+            let reason = diagnosis
+                .as_ref()
+                .filter(|(cause, _)| matches!(cause, foreman::stage::Cause::Environment))
+                .map(|(_, explanation)| explanation.clone())
+                .or_else(|| p["note"].as_str().map(String::from))
+                .unwrap_or_else(|| "parked by owner".into());
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             foreman::owner::clean_main(&path)?;
-            records::item::move_item(
-                &path,
-                id,
-                Status::Parked,
-                Some(p["note"].as_str().unwrap_or("parked by owner").into()),
-            )?;
+            records::item::move_item(&path, id, Status::Parked, Some(reason))?;
             foreman::run::commit(&path, &format!("Park {id}"), &[".factory"])?;
         }
     }
@@ -1735,6 +1799,11 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 agent.as_deref() != Some("owner"),
                 "resubmit the owner branch to verify it again"
             );
+            let retry_note = diagnosis
+                .as_ref()
+                .filter(|(cause, _)| matches!(cause, foreman::stage::Cause::Step))
+                .map(|(_, explanation)| explanation.as_str())
+                .or_else(|| p["note"].as_str());
             if let Some(branch) = core
                 .store()?
                 .runs(false)?
@@ -1742,13 +1811,15 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 .find(|r| r.id == run_id)
                 .and_then(|r| r.branch.clone())
             {
-                foreman::owner::note(core, &name, &branch, p["note"].as_str().unwrap_or(answer))?;
+                foreman::owner::note(core, &name, &branch, retry_note.unwrap_or(answer))?;
             }
-            foreman::owner::requeue(
-                core,
-                run_id,
-                p["note"].as_str().unwrap_or("owner requested retry"),
-            )?;
+            foreman::owner::requeue(core, run_id, retry_note.unwrap_or("owner requested retry"))?;
+            if let Some(retry_note) = retry_note {
+                core.store()?.db.execute(
+                    "UPDATE run SET retry_note=?2 WHERE id=?1",
+                    params![run_id, retry_note],
+                )?;
+            }
         }
     }
     core.store()?.event(Some(&name), "answer", answer)?;
@@ -1761,6 +1832,45 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
     }
     core.notify();
     Ok(json!(true))
+}
+
+/// File the bug item a diagnosis asks for, on main, ready to build.
+fn file_bug(core: &Foreman, name: &str, repo: &Path, explanation: &str) -> Result<String> {
+    let first = explanation.lines().next().unwrap_or("").trim();
+    let title: String = first.chars().take(120).collect();
+    let title = if title.is_empty() {
+        "Bug found while building".to_string()
+    } else {
+        title
+    };
+    let lock = core.repo_lock(name)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    foreman::owner::clean_main(repo)?;
+    let id = records::item::new(repo, title.clone(), Kind::Plan, "owner".into())?;
+    let (path, mut item) = records::item::load(repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == id)
+        .context("new bug item missing")?;
+    item.bug = true;
+    item.done_when = vec!["The diagnosed bug is fixed and standard checks pass".into()];
+    item.steps = vec![Step {
+        n: 1,
+        title: "Fix the diagnosed bug".into(),
+        effort: Effort::S,
+        status: Status::Planned,
+        irreversible: None,
+        owner: false,
+    }];
+    item.validate()?;
+    records::write_atomic(
+        &path,
+        &item.render(&format!(
+            "Filed from a failed run diagnosis.\n\n{explanation}\n"
+        ))?,
+    )?;
+    crate::views::run(repo, false)?;
+    foreman::run::commit(repo, &format!("File bug {id}"), &[".factory"])?;
+    Ok(id)
 }
 
 /// Offline record editing remains available for unregistered repositories only.

@@ -27,6 +27,8 @@ pub struct Run {
     pub pid: Option<u32>,
     /// Started by an owner action rather than automatically (SPEC §7.9).
     pub owner_started: bool,
+    /// A bug item that must be built or shipped before this queued run may start.
+    pub hold: Option<String>,
 }
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
@@ -35,7 +37,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let mut version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 10, "state database is newer than this binary");
+        ensure!(version <= 11, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
@@ -84,6 +86,12 @@ PRAGMA user_version=1;COMMIT;")?;
         if version < 10 {
             db.execute_batch(
                 "BEGIN;ALTER TABLE usage ADD COLUMN cost_usd REAL;PRAGMA user_version=10;COMMIT;",
+            )?;
+        }
+        if version < 11 {
+            // A diagnosed main bug holds the failed run until that bug item is built or shipped.
+            db.execute_batch(
+                "BEGIN;ALTER TABLE run ADD COLUMN hold TEXT;PRAGMA user_version=11;COMMIT;",
             )?;
         }
         Ok(Self {
@@ -159,7 +167,7 @@ PRAGMA user_version=1;COMMIT;")?;
         Ok(())
     }
     pub fn runs(&self, active: bool) -> Result<Vec<Run>> {
-        let mut q=self.db.prepare("SELECT id,project,item,step,stage,status,branch,agent,account,tries,summary,pid,force_start FROM run WHERE ?1=0 OR status NOT IN ('merged','cancelled','needs_owner') ORDER BY id DESC")?;
+        let mut q=self.db.prepare("SELECT id,project,item,step,stage,status,branch,agent,account,tries,summary,pid,force_start,hold FROM run WHERE ?1=0 OR status NOT IN ('merged','cancelled','needs_owner') ORDER BY id DESC")?;
         let rows = q.query_map([active], |r| {
             Ok(Run {
                 id: r.get(0)?,
@@ -175,6 +183,7 @@ PRAGMA user_version=1;COMMIT;")?;
                 summary: r.get(10)?,
                 pid: r.get(11)?,
                 owner_started: r.get(12)?,
+                hold: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

@@ -74,14 +74,25 @@ struct Diagnosis {
     explanation: String,
     action: String,
 }
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
-enum Cause {
+pub(crate) enum Cause {
     Step,
     MainBug,
     Flaky,
     Bookkeeping,
     Environment,
+}
+impl Cause {
+    /// The one owner action this cause allows.
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Self::Step => "retry",
+            Self::MainBug | Self::Flaky => "bug",
+            Self::Bookkeeping => "reverify",
+            Self::Environment => "park",
+        }
+    }
 }
 pub fn enqueue(
     core: &Foreman,
