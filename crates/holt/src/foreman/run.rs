@@ -72,6 +72,33 @@ pub(super) mod source_status_tests {
         assert!(source_status(repo).unwrap().contains("?? owner.txt"));
     }
 }
+const CONFLICT_COMMIT: &str = "Rebase onto main; conflicts in";
+/// Rebase a branch's worktree onto main; on conflict abort and return the conflicted files.
+pub fn rebase_onto_main(worktree: &Path) -> Result<Option<Vec<String>>> {
+    if git::git(worktree, &["rebase", "main"]).is_ok() {
+        return Ok(None);
+    }
+    let files = git::git(worktree, &["diff", "--name-only", "--diff-filter=U"])?;
+    git::git(worktree, &["rebase", "--abort"])?;
+    Ok(Some(files.lines().map(String::from).collect()))
+}
+/// Put a reused branch on main before work. Worker sandboxes cannot write git metadata, so on conflict the
+/// foreman makes the branch main plus one commit holding the markers and the worker only edits files.
+pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
+    let Some(files) = rebase_onto_main(worktree)? else {
+        return Ok(None);
+    };
+    // A conflicted merge exits non-zero; the markers it leaves are the point.
+    let _ = git::git(worktree, &["merge", "--no-edit", "main"]);
+    commit(worktree, "Merge main with conflicts", &["."])?;
+    git::git(worktree, &["reset", "--soft", "main"])?;
+    commit(
+        worktree,
+        &format!("{CONFLICT_COMMIT} {}", files.join(", ")),
+        &["."],
+    )?;
+    Ok(Some(files))
+}
 pub fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<()> {
     commit_inner(repo, message, paths, None)
 }
@@ -401,7 +428,7 @@ pub fn execute(
         .context("run missing")?;
     let repo = core.store()?.project_path(project)?;
     let repo_lock = core.repo_lock(project)?;
-    let (branch, worktree) = {
+    let (branch, worktree, conflicts) = {
         let _lock = repo_lock
             .lock()
             .map_err(|_| anyhow::anyhow!("repo lock poisoned"))?;
@@ -496,25 +523,36 @@ pub fn execute(
             "UPDATE run SET branch=?2,started=?3 WHERE id=?1",
             params![id, branch, now()],
         )?;
-        (branch, worktree)
+        // A dirty worktree is an interrupted run resuming; the merge queue catches it up later.
+        let conflicts = if git::git(&worktree, &["status", "--porcelain"])?
+            .trim()
+            .is_empty()
+        {
+            catch_up(&worktree)?
+        } else {
+            None
+        };
+        (branch, worktree, conflicts)
     };
     let log_path = worktree.join(format!(".factory/work/{}.md", branch.replace('/', "-")));
     if !log_path.exists() {
         records::write_atomic(&log_path,&format!("---\nitem: {}\nstep: {}\nagent: {}\nupdated: {}\n---\nDone: step started\nNext: implement the step\nOpen: none\n",run.item,run.step,run.agent.as_deref().unwrap_or("worker"),now()))?;
     }
     let starting_log = std::fs::read_to_string(&log_path)?;
-    let prompt = super::prompt::build(
-        &worktree,
-        &run.item,
-        run.step,
-        core.store()?
-            .db
-            .query_row("SELECT retry_note FROM run WHERE id=?1", [id], |r| {
-                r.get::<_, Option<String>>(0)
-            })?
-            .as_deref()
-            .unwrap_or(""),
-    )?;
+    let mut note = core
+        .store()?
+        .db
+        .query_row("SELECT retry_note FROM run WHERE id=?1", [id], |r| {
+            r.get::<_, Option<String>>(0)
+        })?
+        .unwrap_or_default();
+    if let Some(files) = &conflicts {
+        note = format!(
+            "The foreman rebased this branch onto main. First resolve the conflict markers in {} by editing the files, keeping the intent of both sides; do not run git rebase or merge. {note}",
+            files.join(", ")
+        );
+    }
+    let prompt = super::prompt::build(&worktree, &run.item, run.step, &note)?;
     let gitdir = git::git(&worktree, &["rev-parse", "--absolute-git-dir"])?;
     let prompt_file = PathBuf::from(gitdir.trim()).join("holt-prompt.txt");
     records::write_atomic(&prompt_file, &prompt)?;
@@ -550,6 +588,26 @@ pub fn execute(
         std::fs::read_to_string(&log_path)? != starting_log,
         "worker did not update its work log"
     );
+    let marked = git::git(&worktree, &["log", "--format=%s", "main..HEAD"])?
+        .lines()
+        .any(|s| s.starts_with(CONFLICT_COMMIT));
+    if marked {
+        let changed = git::git(&worktree, &["diff", "--name-only", "main"])?;
+        let left: Vec<_> = changed
+            .lines()
+            .filter(|f| {
+                std::fs::read_to_string(worktree.join(f)).is_ok_and(|t| {
+                    t.lines()
+                        .any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> "))
+                })
+            })
+            .collect();
+        ensure!(
+            left.is_empty(),
+            "conflict markers left in {}; edit the files to resolve them",
+            left.join(", ")
+        );
+    }
     let worked = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?.trim() != "0"
         || !source_status(&worktree)?.trim().is_empty();
     tidy(&worktree, &branch)?;
@@ -562,6 +620,15 @@ pub fn execute(
     ensure!(status == "checking", "verification stopped");
     // Agent sandboxes may protect git metadata; the foreman records verified output in that case.
     if !source_status(&worktree)?.trim().is_empty() {
+        commit(
+            &worktree,
+            &format!("Build {}/{}", run.item, run.step),
+            &["."],
+        )?;
+    }
+    // Keep the marker commit out of main's history.
+    if marked {
+        git::git(&worktree, &["reset", "--soft", "main"])?;
         commit(
             &worktree,
             &format!("Build {}/{}", run.item, run.step),
@@ -583,6 +650,73 @@ pub fn execute(
 
 #[cfg(test)]
 mod tests {
+    fn repo_with_conflicting_branch() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |p: &std::path::Path, a: &[&str]| {
+            let mut args = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+            args.extend_from_slice(a);
+            crate::git::git(p, &args).unwrap();
+        };
+        g(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+        g(&repo, &["add", "."]);
+        g(&repo, &["commit", "-qm", "base"]);
+        g(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "step",
+                tree.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(tree.join("a.txt"), "branch\n").unwrap();
+        g(&tree, &["commit", "-qam", "branch"]);
+        std::fs::write(repo.join("a.txt"), "main\n").unwrap();
+        g(&repo, &["commit", "-qam", "main"]);
+        (dir, tree)
+    }
+    #[test]
+    fn a_conflicting_rebase_is_aborted_and_names_the_files() {
+        let (_dir, tree) = repo_with_conflicting_branch();
+        let head = crate::git::git(&tree, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(
+            super::rebase_onto_main(&tree).unwrap(),
+            Some(vec!["a.txt".to_string()])
+        );
+        assert_eq!(
+            crate::git::git(&tree, &["rev-parse", "HEAD"]).unwrap(),
+            head
+        );
+        assert!(crate::git::git(&tree, &["status", "--porcelain"])
+            .unwrap()
+            .trim()
+            .is_empty());
+    }
+    #[test]
+    fn catch_up_leaves_main_plus_one_commit_with_the_markers() {
+        let (_dir, tree) = repo_with_conflicting_branch();
+        assert_eq!(
+            super::catch_up(&tree).unwrap(),
+            Some(vec!["a.txt".to_string()])
+        );
+        let parent = crate::git::git(&tree, &["rev-parse", "HEAD~1"]).unwrap();
+        assert_eq!(
+            parent,
+            crate::git::git(&tree, &["rev-parse", "main"]).unwrap()
+        );
+        let text = std::fs::read_to_string(tree.join("a.txt")).unwrap();
+        assert!(text.contains("<<<<<<< ") && text.contains("branch") && text.contains("main"));
+        assert!(crate::git::git(&tree, &["status", "--porcelain"])
+            .unwrap()
+            .trim()
+            .is_empty());
+    }
     #[test]
     fn budget_stops_need_owner_instead_of_spending_on_an_automatic_retry() {
         let dir = tempfile::tempdir().unwrap();

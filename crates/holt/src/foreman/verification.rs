@@ -102,6 +102,13 @@ pub fn retry(core: &Arc<Foreman>, source: i64) -> Result<i64> {
             .is_empty(),
         "commit owner changes on the implementation branch before verification"
     );
+    // Checking or reviewing a branch that cannot merge wastes the run.
+    if let Some(files) = run::rebase_onto_main(&worktree)? {
+        anyhow::bail!(
+            "branch conflicts with main in {}; choose Retry so a worker resolves it",
+            files.join(", ")
+        );
+    }
     let machine = MachineConfig::load(&core.home)?;
     let builder = if previous.agent.as_deref() == Some("verification") {
         let metadata: Value = serde_json::from_str(&std::fs::read_to_string(

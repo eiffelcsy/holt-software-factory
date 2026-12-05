@@ -338,6 +338,10 @@ slot or a test account. A project names its own resources the same way.
 ### 7.6 Merge queue
 
 Green steps merge into `main` one at a time, rebased first; a conflict goes back to stage 5 as its own step.
+Every build run and reverify first rebases its branch onto `main`, so no run checks or reviews stale code. On a
+conflict, reverify stops before checks; a build run gets the branch as `main` plus one commit holding the conflict
+markers, the worker resolves them by editing files only (its sandbox cannot write git metadata), and the foreman
+refuses leftover markers and squashes the result onto `main`.
 Checklist and smoke steps use slugs, so parallel branches never renumber.
 
 ### 7.7 Git host
@@ -757,6 +761,8 @@ H-31: keep each Needs you entry's Details & evidence open/closed state per need 
 H-32: diagnose a failed build inside Holt with a read-only typed stage; code validates the cause and maps each one to a single existing action. Effort M.
 
 H-33: add a process-wide atomic counter to the sandbox tool temp folder name so parallel sandbox tests in one process never collide; keep `fs::create_dir` and add no dependency. Effort S.
+
+Branch catch-up (owner fix): rebase every reused branch onto `main` before a build or reverify; the foreman does the git work and the worker only resolves markers (§7.6). Effort S.
 
 Bundled adapters (S): a bare adapter name resolves next to the `holt` binary before PATH, so a foreman installed
 from a terminal still finds the app's adapters. Paths and names with no sibling keep PATH lookup.

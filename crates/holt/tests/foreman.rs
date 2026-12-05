@@ -1584,6 +1584,52 @@ fn a_dirty_owner_checkout_makes_work_wait_not_fail() {
     build_run(&home, |r| r["status"] == "merged");
 }
 #[test]
+fn a_branch_that_conflicts_with_main_is_caught_up_and_resolved_by_editing_files() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let agent = d.path().join("worker.sh");
+    let project = d.path().join("trial");
+    // First run: build, then main gains a conflicting result.txt. Second run: only the markers are edited.
+    let first = format!(
+        "printf 'built\\n' > result.txt\n(cd '{}' && printf 'main\\n' > result.txt && git add result.txt && git -c user.name=o -c user.email=o@o commit -qm 'Owner: result')",
+        project.display()
+    );
+    let script = std::fs::read_to_string(&agent)
+        .unwrap()
+        .replacen(
+            "printf 'built\\n' > result.txt",
+            &format!("if grep -q '^<<<<<<< ' result.txt 2>/dev/null; then printf 'built\\nmain\\n' > result.txt; done=resolved; else {first}; done=built; fi"),
+            1,
+        )
+        .replace("cat > .factory/work/\"$branch\".md <<'LOG'", "cat > .factory/work/\"$branch\".md <<LOG")
+        .replace("Done: wrote result.txt", "Done: $done");
+    std::fs::write(&agent, script).unwrap();
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let run = build_run(&home, |r| {
+        assert_ne!(r["status"], "needs_owner", "{r}");
+        r["status"] == "merged"
+    });
+    assert_eq!(
+        run["tries"], 1,
+        "the merge conflict should cost one retry: {run}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("result.txt")).unwrap(),
+        "built\nmain\n"
+    );
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%s", "main"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let log = String::from_utf8(log.stdout).unwrap();
+    assert!(
+        !log.contains("conflicts in"),
+        "marker commit reached main: {log}"
+    );
+}
+#[test]
 fn the_foreman_undoes_factory_edits_and_stamps_a_stale_log_before_checking() {
     let d = tempfile::tempdir().unwrap();
     let adapter = setup_worker(d.path());
