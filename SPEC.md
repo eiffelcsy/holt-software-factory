@@ -510,10 +510,10 @@ foreman's socket (§12) and reads and writes nothing itself:
   (`source: owner`) and starts its plan stage as an owner action; the thread then shows its runs, plan and
   done_when, outcome, and its Needs you cards, answered in place.
 - **Bridge** opens with the live engine, then answers three questions, in this order: what needs me, how far
-  along the project is, and what the models cost. **Needs you** holds the cards, every build waiting for review (**Start review** or **Review
-  yourself**) and one **Run all** for runs that wait only for an owner click. **Progress** lists open items with
+  along the project is, and what the models cost. **Needs you** holds the cards, every build waiting for review
+  (**Start review** or **Review yourself**) and one **Run all** for runs that wait only for an owner click. **Progress** lists open items with
   steps built. **Usage** shows each account as brain or muscle, its window and a week's tokens and cost. Below:
-  Report a bug, Change direction, the live engine, decisions and recent work. Fixing what goes wrong (Debug,
+  Report a bug, Change direction, instruments, decisions and recent work. Fixing what goes wrong (Debug,
   Diagnose, Direction) is offered from there, never in the way of the three.
 - **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
 - **Needs you:** the queue, answered in place.
