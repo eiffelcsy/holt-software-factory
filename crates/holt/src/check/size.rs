@@ -1,4 +1,4 @@
-//! Effort-sized changes and measured duplication. Metadata is excluded from code size.
+//! Effort-sized changes and measured duplication. Metadata, tests and docs are excluded from code size.
 use crate::{git, records::item::Effort};
 use anyhow::{ensure, Result};
 use serde::Serialize;
@@ -22,8 +22,10 @@ pub fn measure(repo: &Path, base: &str, head: &str) -> Result<Stats> {
         if cols.len() != 3 || cols[2].starts_with(".factory/") {
             continue;
         }
-        stats.added += cols[0].parse::<u64>().unwrap_or(0);
-        stats.deleted += cols[1].parse::<u64>().unwrap_or(0);
+        if !test_or_doc(cols[2]) {
+            stats.added += cols[0].parse::<u64>().unwrap_or(0);
+            stats.deleted += cols[1].parse::<u64>().unwrap_or(0);
+        }
         stats.files.push(cols[2].into());
     }
     let mut blocks = BTreeMap::new();
@@ -50,6 +52,20 @@ pub fn measure(repo: &Path, base: &str, head: &str) -> Result<Stats> {
     }
     Ok(stats)
 }
+/// Tests and docs grow with care, not with scope, so they never count against a step's size.
+/// shortcut: Rust unit tests inside `src` files still count; split them out if that bites.
+fn test_or_doc(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.ends_with(".md")
+        || path.starts_with("docs/")
+        || path
+            .split('/')
+            .any(|dir| matches!(dir, "tests" | "test" | "__tests__" | "fixtures"))
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || name.contains("_test.")
+        || name.starts_with("test_")
+}
 pub fn check(stats: &Stats, effort: Effort) -> Result<()> {
     let limit = match effort {
         Effort::S => 150,
@@ -70,6 +86,27 @@ pub fn check(stats: &Stats, effort: Effort) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tests_and_docs_are_not_code_size() {
+        for path in [
+            "SPEC.md",
+            "docs/flows.txt",
+            "crates/holt/tests/foreman.rs",
+            "crates/adapters/tests/fixtures/a.jsonl",
+            "app/tests/main.test.mjs",
+            "src/a_test.go",
+            "scripts/test_soak.py",
+        ] {
+            assert!(test_or_doc(path), "{path}");
+        }
+        for path in [
+            "crates/holt/src/check/size.rs",
+            "app/src/main.js",
+            "src/contest.rs",
+        ] {
+            assert!(!test_or_doc(path), "{path}");
+        }
+    }
     #[test]
     fn an_oversized_small_step_must_be_simplified() {
         assert!(check(

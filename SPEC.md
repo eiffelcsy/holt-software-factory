@@ -415,7 +415,7 @@ Automatic review and fall-through follow §7.9: unattended reviews use `api` acc
 Code first, costing no tokens:
 - the project's check levels (`quick` on stop, `standard` before merge, `full` when `config.yaml` says so)
 - coverage floors and lint baselines that only go up; a baseline never changes in the PR it excuses
-- **size checks:** lines added vs the step's effort (an S over its limit goes back with "simplify"), duplication
+- **size checks:** net lines added vs the step's effort, not counting tests and docs (an S over its limit goes back with "simplify"), duplication
   and complexity limits on changed files, new files and exports must have a user, dead code (the project's tool: `knip`, `vulture`, `cargo udeps`, …)
 - stale paths: every path a doc or rule names exists; views regenerate cleanly; every doc has a valid header
 - stale docs: a reference doc unchanged while its `paths` changed in `limits.stale_merges` merges
