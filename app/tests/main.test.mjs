@@ -119,6 +119,23 @@ test('Review yourself collects line comments and sends them as request_changes',
  assert.equal(request.id,4);assert.equal(request.diff,diff);
  assert.equal(request.note,'src/app.js:12 — rename this\nsrc/app.js:11 (removed) — restore this');
 });
+test('Review yourself keeps the approval note and comments from the keyboard',async()=>{
+ const {node,hooks,responses,emit}=await app();
+ const diff=['diff --git a/src/app.js b/src/app.js','--- a/src/app.js','+++ b/src/app.js','@@ -1,1 +1,1 @@','-removed line','+added line'].join('\n');
+ responses.run_diff={run:{id:4},diff};responses.request_changes=true;
+ await hooks.act('review-run',{dataset:{id:'4'}});
+ emit('input',{id:'review-note',value:'Looks fine'});
+ let pending=hooks.act('comment-line',{dataset:{key:'src/app.js:1'}});
+ node('#question-input').value='rename this';node('#question').close('ok');await pending;
+ const review=node('#content').innerHTML;
+ assert.match(review,/<textarea id="review-note"[^>]*>Looks fine<\/textarea>/);
+ assert.match(review,/role="button" tabindex="0" aria-label="Comment on src\/app\.js:1" data-action="comment-line"/);
+ const row={dataset:{action:'comment-line',key:'src/app.js:1'}};
+ pending=emit('keydown',{key:'Enter',target:{tagName:'TR',closest:s=>s==='[role=button][data-action]'?row:null}});
+ node('#question-input').value='keyboard note';node('#question').close('ok');await pending;
+ const after=node('#content').innerHTML;
+ assert.match(after,/keyboard note/);assert.match(after,/>Looks fine<\/textarea>/);
+});
 test('a queued review shows its blocking reason instead of claiming no worker exists',async()=>{
  const {node,hooks}=await app();hooks.state.runs=[{id:8,item:'D-3',stage:'review',status:'queued',project:'demo',summary:'Waiting for account capacity or an account reset'}];
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
