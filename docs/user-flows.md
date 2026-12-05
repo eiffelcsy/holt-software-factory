@@ -59,8 +59,8 @@ Existing records from another process come in through an importer, as Otty's wil
 
 ## 3. Daily loop
 
-Your daily loop is **Bridge** and **Board**. Bridge shows, top to bottom, what needs you, the project's progress
-and model usage; everything else is a click away.
+Your daily loop is **Bridge** and **Board**. Bridge shows the live engine, then what needs you, the project's
+progress and model usage; everything else is a click away.
 
 1. **Needs you** on Bridge. Answer what waits (flows 5 to 8, 11): ideas to approve, plans, failures, reviews, releases.
    Builds waiting for review are listed there with **Start review** (on your subscription) and **Review yourself**.

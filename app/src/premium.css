@@ -256,9 +256,10 @@ select{-webkit-appearance:none;appearance:none;border-radius:0;padding-right:28p
 /* Bridge: needs you, progress, usage */
 .brain-queue{display:flex;align-items:center;justify-content:space-between;gap:16px;border-color:var(--amber);margin-bottom:20px}.brain-queue p{margin:4px 0 0}
 .review-wait .run-actions,.progress-row>span{white-space:nowrap}.review-wait p,.progress-row p{margin:2px 0}
-.progress{padding:6px 18px;margin-bottom:30px}.progress-row{align-items:center;gap:14px}.progress-row .linear-meter{max-width:320px}
+.progress-list{padding:6px 18px;margin-bottom:30px}.progress-row{align-items:center;gap:14px}.progress-row .linear-meter{max-width:320px}
 .usage-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-bottom:30px}
 .usage-card{display:flex;align-items:center;gap:14px;text-align:left;margin:0;cursor:pointer}.usage-card p{margin:4px 0 0}
 .roles{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px}.roles label{display:grid;gap:6px}.roles fieldset{border:0;padding:0;margin:0;display:grid;gap:6px}.roles fieldset label{display:flex;gap:8px;align-items:center}
 .models-advanced>summary{cursor:pointer;color:var(--quiet);padding-block:14px}
 @media(max-width:900px){.roles{grid-template-columns:1fr}}
+.usage-card strong{display:block;margin-top:2px}
