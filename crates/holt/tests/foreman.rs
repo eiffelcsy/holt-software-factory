@@ -1598,7 +1598,22 @@ fn the_foreman_undoes_factory_edits_and_stamps_a_stale_log_before_checking() {
         .replace("updated: 2099-01-01T00:00Z", "updated: 2000-01-01T00:00Z");
     std::fs::write(&agent, script).unwrap();
     let (home, project, _daemon) = approved_step(d.path(), &adapter);
-    let config = std::fs::read_to_string(project.join(".factory/config.yaml")).unwrap();
+    let mut config = std::fs::read_to_string(project.join(".factory/config.yaml")).unwrap();
+    config.push_str("format: [\"printf 'formatted\\\\n' > formatted.txt\"]\n");
+    std::fs::write(project.join(".factory/config.yaml"), &config).unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Owner: add a formatter",
+        ],
+    );
     api(&home, "resume", json!({"project":"trial"}));
     let run = build_run(&home, |r| {
         assert_ne!(
@@ -1609,6 +1624,10 @@ fn the_foreman_undoes_factory_edits_and_stamps_a_stale_log_before_checking() {
     });
     assert_eq!(run["tries"], 0, "{run}");
     assert!(project.join("result.txt").exists());
+    assert!(
+        project.join("formatted.txt").exists(),
+        "formatter output reached main"
+    );
     assert_eq!(
         std::fs::read_to_string(project.join(".factory/config.yaml")).unwrap(),
         config,

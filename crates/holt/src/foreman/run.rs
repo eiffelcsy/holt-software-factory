@@ -255,7 +255,7 @@ fn slug(text: &str) -> String {
 }
 /// Bookkeeping is the foreman's job, not the worker's, so it never fails a step (SPEC §7.5):
 /// undo `.factory` edits other than the step's work log (checks always run on main's records),
-/// regenerate agent files, then stamp a work log that is older than the last commit.
+/// regenerate agent files, run the project's formatters, then stamp a work log that is older than the last commit.
 pub(super) fn tidy(worktree: &Path, branch: &str) -> Result<()> {
     let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
     let changed = git::git(worktree, &["diff", "--name-only", "main", "--", ".factory"])?;
@@ -297,6 +297,22 @@ pub(super) fn tidy(worktree: &Path, branch: &str) -> Result<()> {
             .collect();
         commit(worktree, "Holt: regenerate agent files", &generated)?;
     }
+    let before = source_status(worktree)?;
+    for command in crate::config::ProjectConfig::load(worktree)?.format {
+        let status = Command::new("sh")
+            .args(["-c", &command])
+            .current_dir(worktree)
+            .status()
+            .with_context(|| format!("run formatter {command}"))?;
+        ensure!(status.success(), "formatter failed: {command}");
+    }
+    let after = source_status(worktree)?;
+    let formatted: Vec<&str> = after
+        .lines()
+        .filter(|l| !before.lines().any(|b| b == *l))
+        .filter_map(|l| l.get(3..))
+        .collect();
+    commit(worktree, "Holt: format", &formatted)?;
     let path = worktree.join(&log);
     if path.exists() {
         let text = std::fs::read_to_string(&path)?;
