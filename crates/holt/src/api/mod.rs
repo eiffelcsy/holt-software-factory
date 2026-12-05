@@ -1407,6 +1407,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             )?;
             Ok(json!(true))
         }
+        "request_changes" => {
+            foreman::owner::request_changes(
+                core,
+                p["id"].as_i64().context("run id required")?,
+                required(p, "note")?,
+                required(p, "diff")?,
+            )?;
+            Ok(json!(true))
+        }
         "merge_owner" => {
             let (name, _) = project(core, p)?;
             Ok(
@@ -1733,26 +1742,11 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             {
                 foreman::owner::note(core, &name, &branch, p["note"].as_str().unwrap_or(answer))?;
             }
-            let process: (Option<u32>, Option<String>) = core.store()?.db.query_row(
-                "SELECT pid,process_token FROM run WHERE id=?1",
-                [run_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            if let Some(pid) = process.0 {
-                ensure!(
-                    foreman::recovery::stop(pid, process.1.as_deref()),
-                    "previous worker is still alive and unverified"
-                );
-            }
-            core.store()?
-                .db
-                .execute("UPDATE run SET tries=0 WHERE id=?1", [run_id])?;
-            core.change(
+            foreman::owner::requeue(
+                core,
                 run_id,
-                "queued",
                 p["note"].as_str().unwrap_or("owner requested retry"),
             )?;
-            core.store()?.owner_start(run_id)?;
         }
     }
     core.store()?.event(Some(&name), "answer", answer)?;

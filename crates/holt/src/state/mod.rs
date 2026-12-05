@@ -279,6 +279,7 @@ pub fn can_move(from: &str, to: &str) -> bool {
             | ("waiting_review", "passed")
             | ("waiting_review", "failed")
             | ("waiting_review", "waiting_owner")
+            | ("waiting_review", "queued")
             | ("passed", "merging")
             | ("merging", "merged")
             | ("merging", "passed")
