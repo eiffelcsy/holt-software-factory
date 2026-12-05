@@ -230,6 +230,72 @@ pub fn approve_review(core: &Foreman, id: i64, note: &str, expected_diff: &str) 
     Ok(())
 }
 
+/// Stop any live worker and hand a run back to the scheduler as an owner-started retry.
+pub(crate) fn requeue(core: &Foreman, run_id: i64, note: &str) -> Result<()> {
+    let process: (Option<u32>, Option<String>) = core.store()?.db.query_row(
+        "SELECT pid,process_token FROM run WHERE id=?1",
+        [run_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if let Some(pid) = process.0 {
+        ensure!(
+            super::recovery::stop(pid, process.1.as_deref()),
+            "previous worker is still alive and unverified"
+        );
+    }
+    core.store()?
+        .db
+        .execute("UPDATE run SET tries=0 WHERE id=?1", [run_id])?;
+    core.change(run_id, "queued", note)?;
+    core.store()?.owner_start(run_id)?;
+    Ok(())
+}
+
+/// Send line comments back to the worker: cancel the queued review and requeue the build.
+pub fn request_changes(core: &Foreman, id: i64, note: &str, expected_diff: &str) -> Result<()> {
+    ensure!(!note.trim().is_empty(), "review note required");
+    let parent = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == id)
+        .context("run missing")?;
+    let lock = core.repo_lock(&parent.project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let repo = core.store()?.project_path(&parent.project)?;
+    let branch = parent.branch.as_deref().context("branch missing")?;
+    let diff = git::git(
+        &repo,
+        &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
+    )?;
+    ensure!(
+        diff == expected_diff,
+        "code diff changed since you opened the review"
+    );
+    let mut store = core.store()?;
+    let runs = store.runs(false)?;
+    ensure!(
+        runs.iter()
+            .any(|r| r.id == id && r.status == "waiting_review"),
+        "build is not waiting for review"
+    );
+    let review = runs
+        .iter()
+        .find(|r| r.project == parent.project && r.item == parent.item && r.stage == "review")
+        .context("review missing")?;
+    ensure!(
+        review.status == "queued",
+        "model review already started; wait for it to finish"
+    );
+    store.change(review.id, "cancelled", "owner requested changes")?;
+    self::note(core, &parent.project, branch, note)?;
+    store.event(Some(&parent.project), "owner_review", note)?;
+    drop(store);
+    requeue(core, id, note)?;
+    core.notify();
+    Ok(())
+}
+
 /// Replan only the failed step; completed work and the item's outcomes remain authoritative.
 pub fn split(core: &Foreman, project: &str, id: &str, step: u32) -> Result<i64> {
     let lock = core.repo_lock(project)?;
@@ -555,6 +621,89 @@ mod tests {
             "cancelled"
         );
         assert!(approve_review(&core, parent, "again", &diff).is_err());
+    }
+    #[test]
+    fn owner_request_changes_requeues_the_build_and_records_line_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git::git(&repo, &["init", "-b", "main"]).unwrap();
+        std::fs::write(repo.join("code"), "before").unwrap();
+        run::commit(&repo, "initial", &["."]).unwrap();
+        git::git(&repo, &["switch", "-c", "change"]).unwrap();
+        std::fs::write(repo.join("code"), "after").unwrap();
+        run::commit(&repo, "code", &["."]).unwrap();
+        git::git(&repo, &["switch", "main"]).unwrap();
+        let core = Foreman::open(&dir.path().join("home")).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path) VALUES('test',?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let parent = core.store().unwrap().enqueue("test", "T-1", 1).unwrap();
+        let review = core
+            .store()
+            .unwrap()
+            .enqueue_stage("test", "T-1", "review")
+            .unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='waiting_review',branch='change' WHERE id=?1",
+                [parent],
+            )
+            .unwrap();
+        let work = core
+            .home
+            .join("worktrees/test/change/.factory/work/change.md");
+        std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+        std::fs::write(&work, "---\nitem: T-1\nstep: 1\n---\n\nDone: started\n").unwrap();
+        let diff = git::git(&repo, &["diff", "main...change", "--", ".", ":!.factory"]).unwrap();
+        let note = "code:1 — keep the old value\ncode:2 (removed) — restore this line";
+
+        let stale = request_changes(&core, parent, note, "stale diff").unwrap_err();
+        assert!(stale
+            .to_string()
+            .contains("code diff changed since you opened the review"));
+        let other = core.store().unwrap().enqueue("test", "T-2", 1).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute("UPDATE run SET branch='change' WHERE id=?1", [other])
+            .unwrap();
+        let not_waiting = request_changes(&core, other, note, &diff).unwrap_err();
+        assert!(not_waiting.to_string().contains("not waiting for review"));
+        let runs = core.store().unwrap().runs(false).unwrap();
+        assert_eq!(
+            runs.iter().find(|r| r.id == review).unwrap().status,
+            "queued"
+        );
+        assert_eq!(
+            runs.iter().find(|r| r.id == parent).unwrap().status,
+            "waiting_review"
+        );
+        assert_eq!(
+            runs.iter().find(|r| r.id == other).unwrap().status,
+            "queued"
+        );
+
+        request_changes(&core, parent, note, &diff).unwrap();
+        let runs = core.store().unwrap().runs(false).unwrap();
+        let build = runs.iter().find(|r| r.id == parent).unwrap();
+        assert_eq!(build.status, "queued");
+        assert_eq!(build.tries, 0);
+        assert!(build.owner_started);
+        assert_eq!(
+            runs.iter().find(|r| r.id == review).unwrap().status,
+            "cancelled"
+        );
+        let text = std::fs::read_to_string(&work).unwrap();
+        assert!(text.ends_with(&format!("Owner: {note}\n")));
+        assert!(request_changes(&core, parent, note, &diff).is_err());
     }
     #[test]
     fn owner_submit_respects_stop_before_background_verification_advances() {
