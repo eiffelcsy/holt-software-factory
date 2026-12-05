@@ -144,11 +144,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         return Ok(());
     }
     if worktree.join(&log).exists() {
-        let text = std::fs::read_to_string(worktree.join(&log))?;
-        let at = crate::state::now();
-        let text = frontmatter::set_field(&text, "updated", &at)?;
-        records::write_atomic(&worktree.join(&log), &text)?;
-        run::commit_at(&worktree, "Refresh work log after rebase", &[&log], &at)?;
+        refresh_work_log(&worktree, &log)?;
     }
     run::check_for(&worktree, "standard", core, id)?;
     let status: String =
@@ -167,6 +163,19 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
     }
     git::git(&repo, &["merge", "--ff-only", &branch])?;
     finish(core, &r, &repo, &branch, Some(&stats))
+}
+/// Re-stamp a step's work log and commit it on its branch.
+pub(crate) fn refresh_work_log(worktree: &std::path::Path, log: &str) -> Result<()> {
+    let file = worktree.join(log);
+    if !file.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&file)?;
+    let at = crate::state::now();
+    let text = frontmatter::set_field(&text, "updated", &at)?;
+    records::write_atomic(&file, &text)?;
+    run::commit_at(worktree, "Refresh work log after rebase", &[log], &at)?;
+    Ok(())
 }
 pub(super) fn finish(
     core: &Foreman,

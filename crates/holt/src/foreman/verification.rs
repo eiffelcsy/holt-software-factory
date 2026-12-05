@@ -33,6 +33,14 @@ pub fn evidence(worktree: &Path) -> Result<Value> {
     Ok(data)
 }
 pub fn retry(core: &Arc<Foreman>, source: i64) -> Result<i64> {
+    retry_with(core, source, |_| Ok(()))
+}
+/// Reverify a stopped build, running `before_checks` once all guards pass but before any change.
+pub fn retry_with(
+    core: &Arc<Foreman>,
+    source: i64,
+    before_checks: impl FnOnce(&Path) -> Result<()>,
+) -> Result<i64> {
     let previous = core
         .store()?
         .runs(false)?
@@ -150,6 +158,7 @@ pub fn retry(core: &Arc<Foreman>, source: i64) -> Result<i64> {
         super::resource::available(&*core.store()?, &resources, source)?,
         "required verification device is busy"
     );
+    before_checks(&worktree)?;
     if previous.status == "needs_owner" {
         core.change(
             source,

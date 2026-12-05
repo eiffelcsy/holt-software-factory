@@ -102,7 +102,33 @@ fn repo(path: &Path) {
 }
 fn setup_worker(dir: &Path) -> PathBuf {
     let agent = dir.join("worker.sh");
-    std::fs::write(&agent,"#!/bin/sh\ncat >/dev/null\nprintf 'built\\n' > result.txt\nbranch=$(git branch --show-current | tr / -)\ncat > .factory/work/\"$branch\".md <<'LOG'\n---\nitem: T-1\nstep: 1\nagent: fake\nupdated: 2099-01-01T00:00Z\n---\nDone: wrote result.txt\nNext: merge\nOpen: none\nLOG\ngit add .\ngit -c user.name=worker -c user.email=worker@local commit -qm 'Build result' >/dev/null\nprintf '%s\\n' '{\"t\":\"usage\",\"input\":12,\"output\":3,\"unit\":\"tokens\"}' '{\"t\":\"done\",\"ok\":true,\"summary\":\"Built result\"}'\n").unwrap();
+    std::fs::write(
+        &agent,
+        r#"#!/bin/sh
+cat >/dev/null
+printf 'built\n' > result.txt
+full=$(git branch --show-current)
+item=$(printf '%s' "$full" | cut -d/ -f1 | tr '[:lower:]' '[:upper:]')
+rest=${full#*/}
+step=${rest%%-*}
+branch=$(printf '%s' "$full" | tr / -)
+cat > .factory/work/"$branch".md <<LOG
+---
+item: $item
+step: $step
+agent: fake
+updated: 2099-01-01T00:00Z
+---
+Done: wrote result.txt
+Next: merge
+Open: none
+LOG
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Build result' >/dev/null
+printf '%s\n' '{"t":"usage","input":12,"output":3,"unit":"tokens"}' '{"t":"done","ok":true,"summary":"Built result"}'
+"#,
+    )
+    .unwrap();
     let body = std::fs::read_to_string(&agent).unwrap();
     let review = r#"prompt=$(cat)
 case "$(git branch --show-current)" in
@@ -813,6 +839,311 @@ fn wait_stage(home: &Path, id: &Value) -> Value {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+fn diagnosis_config(dir: &Path, diagnosis: Value) -> Value {
+    json!({
+        "agents": {
+            "worker": {"adapter": setup_worker(dir), "accounts": ["test"], "stages": ["build", "review"]},
+            "diagnoser": {"adapter": stage_adapter(&dir.join("diagnose"), diagnosis), "accounts": ["test"], "stages": ["diagnose"]}
+        },
+        "accounts": {"test": {"windows": ["5h"], "guess": {"5h": 2000000}}},
+        "limits": {"max_parallel_runs": 1, "verify_tries": 1}
+    })
+}
+fn inject_failed_run(home: &Path, branch: &str) -> (i64, i64) {
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute(
+        "INSERT INTO run(project,item,step,stage,status,branch,agent) VALUES('trial','T-1',1,'build','needs_owner',?1,'worker')",
+        [branch],
+    )
+    .unwrap();
+    let run = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES('trial','failed','T-1',1,?1,?2,?2)",
+        rusqlite::params![
+            json!({"run":run,"report":"injected failure"}).to_string(),
+            holt::state::now()
+        ],
+    )
+    .unwrap();
+    (run, db.last_insert_rowid())
+}
+fn building_item(home: &Path) {
+    api(
+        home,
+        "new_item",
+        json!({"project":"trial","title":"Broken step","kind":"plan"}),
+    );
+    let text = "---\nid: T-1\ntitle: Broken step\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - {n: 1, title: Write result, effort: S, status: building}\n---\nCreate result.txt.\n";
+    api(
+        home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+}
+fn diagnosed(home: &Path, need: i64) -> Value {
+    let queued = api(home, "diagnose", json!({"need":need}));
+    wait_stage(home, &queued["run"]);
+    api(home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == need)
+        .unwrap()
+        .clone()
+}
+fn start_diagnosis_trial(dir: &Path, diagnosis: Value) -> (PathBuf, PathBuf, Daemon) {
+    let home = dir.join("home");
+    let project = dir.join("trial");
+    repo(&project);
+    let daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        diagnosis_config(dir, diagnosis),
+    );
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    building_item(&home);
+    api(&home, "resume", json!({"project":"trial"}));
+    (home, project, daemon)
+}
+
+#[test]
+fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, project, _daemon) = start_diagnosis_trial(
+        dir.path(),
+        json!({"cause":"main_bug","explanation":"Shared config is broken outside the step","action":"file a bug"}),
+    );
+    let (run, need) = inject_failed_run(&home, "t-1/1-write-result");
+    let question = diagnosed(&home, need);
+    assert_eq!(question["payload"]["diagnosis"]["cause"], "main_bug");
+    api(&home, "answer", json!({"id":need,"answer":"bug"}));
+    let held = api(&home, "runs", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run)
+        .unwrap()
+        .clone();
+    assert_eq!(held["status"], "queued", "{held}");
+    assert_eq!(held["tries"], 0);
+    let bug = held["hold"].as_str().unwrap().to_string();
+    let items = api(&home, "items", json!({"project":"trial"}));
+    let record = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == bug)
+        .unwrap();
+    assert_eq!(record["bug"], true, "{record}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let runs = api(&home, "runs", json!({}));
+        if runs.as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["id"] == run && r["status"] == "merged")
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the bug was not built or the held run did not dispatch: {runs}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let bug_run: i64 = db
+        .query_row(
+            "SELECT id FROM run WHERE item=?1 AND stage='build'",
+            [&bug],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let built: i64 = db
+        .query_row(
+            "SELECT max(id) FROM event WHERE run=?1 AND to_status='merged'",
+            [bug_run],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let started: Option<i64> = db
+        .query_row(
+            "SELECT min(id) FROM event WHERE run=?1 AND to_status IN ('starting','running')",
+            [run],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        started.is_some_and(|event| event > built),
+        "the held run started before its bug was built"
+    );
+    let record = api(&home, "item", json!({"project":"trial","id":bug}));
+    assert!(
+        matches!(
+            record["record"]["status"].as_str(),
+            Some("built" | "shipped")
+        ),
+        "{record}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("result.txt")).unwrap(),
+        "built\n"
+    );
+}
+
+#[test]
+fn a_bookkeeping_diagnosis_reruns_checks_without_a_build_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [], standard: [{extends: quick}]}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Bookkeeping fixture",
+        ],
+    );
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        diagnosis_config(
+            dir.path(),
+            json!({"cause":"bookkeeping","explanation":"The work log timestamp is stale","action":"fix the log"}),
+        ),
+    );
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    building_item(&home);
+    api(&home, "resume", json!({"project":"trial"}));
+    let branch = "t-1/1-write-result";
+    let worktree = home.join("worktrees/trial/t-1-1-write-result");
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(worktree.join("result.txt"), "built\n").unwrap();
+    std::fs::write(
+        worktree.join(".factory/work/t-1-1-write-result.md"),
+        "---\nitem: T-1\nstep: 1\nagent: worker\nupdated: 2000-01-01T00:00:00Z\n---\nDone: built\nNext: review\nOpen: none\n",
+    )
+    .unwrap();
+    git(&worktree, &["add", "."]);
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=worker",
+            "-c",
+            "user.email=worker@local",
+            "commit",
+            "-qm",
+            "Stale work log",
+        ],
+    );
+    let (source, need) = inject_failed_run(&home, branch);
+    let question = diagnosed(&home, need);
+    assert_eq!(question["payload"]["diagnosis"]["cause"], "bookkeeping");
+    api(&home, "answer", json!({"id":need,"answer":"reverify"}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let runs = loop {
+        let runs = api(&home, "runs", json!({}));
+        if runs.as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["agent"] == "verification" && r["status"] == "merged")
+        }) {
+            break runs;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "verification did not finish: {runs}; log: {}",
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        runs.as_array().unwrap().iter().all(|r| {
+            r["id"].as_i64() <= Some(source) || r["stage"] != "build" || r["agent"] != "worker"
+        }),
+        "a build agent ran after a bookkeeping diagnosis: {runs}"
+    );
+}
+
+#[test]
+fn a_step_diagnosis_retries_with_the_explanation_as_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, _project, _daemon) = start_diagnosis_trial(
+        dir.path(),
+        json!({"cause":"step","explanation":"Keep the existing public API stable","action":"retry"}),
+    );
+    let (run, need) = inject_failed_run(&home, "t-1/1-write-result");
+    let question = diagnosed(&home, need);
+    assert_eq!(question["payload"]["diagnosis"]["cause"], "step");
+    api(&home, "answer", json!({"id":need,"answer":"retry"}));
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let note: String = db
+        .query_row("SELECT retry_note FROM run WHERE id=?1", [run], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(note, "Keep the existing public API stable");
+}
+
+#[test]
+fn a_plain_retry_keeps_the_failure_detail_as_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, _project, _daemon) = start_diagnosis_trial(
+        dir.path(),
+        json!({"cause":"step","explanation":"unused","action":"retry"}),
+    );
+    let (run, need) = inject_failed_run(&home, "t-1/1-write-result");
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute(
+        "UPDATE run SET retry_note='checks failed outside your change' WHERE id=?1",
+        [run],
+    )
+    .unwrap();
+    api(&home, "answer", json!({"id":need,"answer":"retry"}));
+    let note: String = db
+        .query_row("SELECT retry_note FROM run WHERE id=?1", [run], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(note, "checks failed outside your change");
+}
+
 #[test]
 fn planning_requires_owner_approval_and_validates_before_publishing() {
     let d = tempfile::tempdir().unwrap();
