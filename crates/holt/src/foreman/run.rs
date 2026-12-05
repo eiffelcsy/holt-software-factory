@@ -88,8 +88,27 @@ pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
     let Some(files) = rebase_onto_main(worktree)? else {
         return Ok(None);
     };
-    // A conflicted merge exits non-zero; the markers it leaves are the point.
-    let _ = git::git(worktree, &["merge", "--no-edit", "main"]);
+    // A conflicted merge exits non-zero; the markers it leaves are the point. Any other failure is not.
+    let merge = git::git(
+        worktree,
+        &[
+            "-c",
+            "user.name=Holt",
+            "-c",
+            "user.email=holt@localhost",
+            "merge",
+            "--no-edit",
+            "main",
+        ],
+    );
+    if let Err(e) = merge {
+        ensure!(
+            !git::git(worktree, &["diff", "--name-only", "--diff-filter=U"])?
+                .trim()
+                .is_empty(),
+            "catching up with main failed: {e}"
+        );
+    }
     commit(worktree, "Merge main with conflicts", &["."])?;
     git::git(worktree, &["reset", "--soft", "main"])?;
     commit(
