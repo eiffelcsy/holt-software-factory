@@ -104,6 +104,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                     "Waiting for the project checkout to be clean and on main",
                 )?;
             }
+            wait = wait.min(Duration::from_secs(1));
             continue;
         }
         for run in queued.into_iter().rev() {
