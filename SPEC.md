@@ -330,6 +330,8 @@ slot or a test account. A project names its own resources the same way.
 - Each run is in its own worktree, with a narrow permission allowlist, no access outside the worktree but the
   devices it holds, and caps on steps and tokens.
 - A run ends with: commits, work log updated, `holt check quick` green, or a stated reason it can't be.
+- Bookkeeping is the foreman's, so it never fails a step: before checks it restores `.factory` files other than the
+  step's work log to main, regenerates agent files, and stamps the work log (also on a verification-only rerun).
 - Interrupted (limit, crash, sleep): the next worker resumes from the work log.
 
 ### 7.6 Merge queue
@@ -495,8 +497,10 @@ foreman's socket (§12) and reads and writes nothing itself:
   Usage, Models, Settings for the machine. Labels name the control; explanations live in the `?` guide.
 - **Welcome** (first launch, while there is no project): start the foreman, connect a model, add a project.
 - **Settings:** foreman, workers and `autonomy`, runners and devices, projects. Writes `~/.holt/config.yaml`.
-- **Models:** connections (each CLI's sign-in opens its own login; API keys stay in Keychain), accounts with
-  billing, owner hours, reserve and cap, limit estimates, live routing and route groups.
+- **Models:** **Brain and muscle** first: pick the brain (direction, research, prioritise, plan; runs on your
+  clicks), the muscle (build, repair; runs on its own) and which of them does per-step reviews. Then connections
+  (each CLI's sign-in opens its own login; API keys stay in Keychain). Accounts, limit estimates, live routing and
+  per-stage route groups sit under **Advanced**.
 - **Add project:** pick a folder, `holt init`, review the detected config, write a brief and approve the drafted
   direction.md, run `sync-agents` and `check` until green, set the share, then **Start**.
 - **Board:** items by status, sorted by value per effort, an "unblocked" filter, a **Shipped** switch, **New idea**
@@ -505,8 +509,12 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Debug:** one thread per bug, newest first. Sending a description creates an idea with `bug: true`
   (`source: owner`) and starts its plan stage as an owner action; the thread then shows its runs, plan and
   done_when, outcome, and its Needs you cards, answered in place.
-- **Bridge:** the live engine and instruments, then Needs you, recorded decisions and recent work (queued runs show
-  **Start now**).
+- **Bridge** answers three questions, in this order: what needs me, how far along the project is, and what the
+  models cost. **Needs you** holds the cards, every build waiting for review (**Start review** or **Review
+  yourself**) and one **Run all** for runs that wait only for an owner click. **Progress** lists open items with
+  steps built. **Usage** shows each account as brain or muscle, its window and a week's tokens and cost. Below:
+  Report a bug, Change direction, the live engine, decisions and recent work. Fixing what goes wrong (Debug,
+  Diagnose, Direction) is offered from there, never in the way of the three.
 - **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
 - **Needs you:** the queue, answered in place.
 - **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,
@@ -576,6 +584,10 @@ and prune only measured zero-yield normal reviews. Preserve retry diagnostics in
 H-11 implementation: migrate every milestone and its acceptance notes into typed `.factory/items/` records,
 retain unverified acceptance as owner-held steps, and exercise a contained remaining task in an isolated local
 self-hosting clone before applying its verified patch to this development branch.
+
+Owner-first UX: Bridge leads with Needs you (incl. waiting reviews and one Run all for click-only runs), then
+Progress and Usage; Models leads with a brain/muscle picker over route groups; the foreman tidies step bookkeeping
+before checks instead of failing the step.
 
 H-29 implementation: one Needs you keydown listener moves the selection with j/k, approves with a, rejects with a typed reason with r, picks options with 1–9, opens the item with o and shows the keys with ?; every key calls the existing act() path with no new API or gate.
 

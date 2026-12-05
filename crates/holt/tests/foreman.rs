@@ -1575,30 +1575,36 @@ fn a_dirty_owner_checkout_makes_work_wait_not_fail() {
     build_run(&home, |r| r["status"] == "merged");
 }
 #[test]
-fn a_worker_that_edits_factory_checks_never_merges() {
+fn the_foreman_undoes_factory_edits_and_stamps_a_stale_log_before_checking() {
     let d = tempfile::tempdir().unwrap();
     let adapter = setup_worker(d.path());
     let agent = d.path().join("worker.sh");
-    let script = std::fs::read_to_string(&agent).unwrap().replacen(
-        "git add .",
-        "printf 'checks: {quick: [], standard: []}\\n' > .factory/config.yaml\ngit add .",
-        1,
-    );
+    let script = std::fs::read_to_string(&agent)
+        .unwrap()
+        .replacen(
+            "git add .",
+            "printf 'checks: {quick: [], standard: []}\\n' > .factory/config.yaml\ngit add .",
+            1,
+        )
+        .replace("updated: 2099-01-01T00:00Z", "updated: 2000-01-01T00:00Z");
     std::fs::write(&agent, script).unwrap();
     let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    let config = std::fs::read_to_string(project.join(".factory/config.yaml")).unwrap();
     api(&home, "resume", json!({"project":"trial"}));
     let run = build_run(&home, |r| {
-        assert_ne!(r["status"], "merged", "worker config edit merged: {r}");
-        r["status"] == "needs_owner"
+        assert_ne!(
+            r["status"], "needs_owner",
+            "bookkeeping failed the step: {r}"
+        );
+        r["status"] == "merged"
     });
-    assert!(
-        run["summary"]
-            .as_str()
-            .unwrap()
-            .contains(".factory/config.yaml"),
-        "{run}"
+    assert_eq!(run["tries"], 0, "{run}");
+    assert!(project.join("result.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join(".factory/config.yaml")).unwrap(),
+        config,
+        "a worker's check edit reached main"
     );
-    assert!(!project.join("result.txt").exists());
 }
 
 fn stage_project(d: &Path, agents: Value) -> (PathBuf, PathBuf, Daemon) {

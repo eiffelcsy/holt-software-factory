@@ -253,3 +253,12 @@ select{-webkit-appearance:none;appearance:none;border-radius:0;padding-right:28p
 .direction-questions{margin:8px 0 12px;padding-left:20px;color:var(--amber)}
 .connection-form{display:grid;gap:12px;padding:4px 0 18px 50px;border-bottom:1px solid var(--rule)}.connection-form fieldset{border:0;padding:0;margin:0}.connection-form p{margin:0}.stage-checks,.price-fields{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:8px}.stage-checks label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink)}.stage-checks input{width:auto;margin:0}.price-fields label{display:grid;gap:4px}.price-fields input{width:140px;margin:0}.connection-form .actions{justify-content:flex-end}
 #bug-text{min-height:70px;margin:0;flex:1}
+/* Bridge: needs you, progress, usage */
+.brain-queue{display:flex;align-items:center;justify-content:space-between;gap:16px;border-color:var(--amber);margin-bottom:20px}.brain-queue p{margin:4px 0 0}
+.review-wait .run-actions,.progress-row>span{white-space:nowrap}.review-wait p,.progress-row p{margin:2px 0}
+.progress{padding:6px 18px;margin-bottom:30px}.progress-row{align-items:center;gap:14px}.progress-row .linear-meter{max-width:320px}
+.usage-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-bottom:30px}
+.usage-card{display:flex;align-items:center;gap:14px;text-align:left;margin:0;cursor:pointer}.usage-card p{margin:4px 0 0}
+.roles{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px}.roles label{display:grid;gap:6px}.roles fieldset{border:0;padding:0;margin:0;display:grid;gap:6px}.roles fieldset label{display:flex;gap:8px;align-items:center}
+.models-advanced>summary{cursor:pointer;color:var(--quiet);padding-block:14px}
+@media(max-width:900px){.roles{grid-template-columns:1fr}}

@@ -179,6 +179,7 @@ pub fn retry(core: &Arc<Foreman>, source: i64) -> Result<i64> {
             {
                 let lock = background.repo_lock(&previous.project)?;
                 let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                run::tidy(&worktree, &branch)?;
                 run::check_for(&worktree, "quick", &background, id)?;
                 let checks = run::check_for(&worktree, "standard", &background, id)?;
                 ensure!(

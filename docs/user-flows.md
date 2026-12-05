@@ -25,7 +25,8 @@ read the digest, and answer a few items in **Needs you**.
 On first launch the app opens **Welcome**, three steps in order (or use the CLI):
 
 1. **Foreman.** One button (`holt foreman install`) starts it as a launchd or systemd service.
-2. **Models.** Add a coding CLI (`claude`, `codex`, `gemini`, `agy`); sign in through its own login, which Holt
+2. **Models.** Pick the **brain** (your frontier subscription: plans, direction, research) and the **muscle**
+   (a cheap API model: builds and repairs), and who reviews each step. Add a coding CLI (`claude`, `codex`, `gemini`, `agy`); sign in through its own login, which Holt
    never sees. Or **Add API provider**: an OpenAI-compatible endpoint run through `opencode`, its key kept in
    Keychain, with an optional price per million tokens for dollar cost.
 3. **Project.** Opens Add project (flow 2).
@@ -58,13 +59,16 @@ Existing records from another process come in through an importer, as Otty's wil
 
 ## 3. Daily loop
 
-Your daily loop is **Bridge** and **Board**:
+Your daily loop is **Bridge** and **Board**. Bridge shows, top to bottom, what needs you, the project's progress
+and model usage; everything else is a click away.
 
 1. **Needs you** on Bridge. Answer what waits (flows 5 to 8, 11): ideas to approve, plans, failures, reviews, releases.
+   Builds waiting for review are listed there with **Start review** (on your subscription) and **Review yourself**.
+   **Run all** starts every run that waits only for your click, as one owner action.
 2. **Find ideas → Prioritise** on the Board when it runs low. Each is one click and an owner action (§7.9).
    **Check status** after work done outside Holt: a model proposes which steps main already proves, with
    evidence; tick the right ones and **Mark built**.
-3. **Queued.** Runs waiting for a click show **Start now** in Bridge's recent work and in **Runs**.
+3. **Queued.** Runs waiting for a click are counted in Needs you (**Run all**) and show **Start now** in **Runs**.
 4. Glance at the live engine; open **Runs** for traces, the merge queue and recorded decisions.
 
 **With subscriptions** (`autonomy: split`, the default): subscriptions run only on your clicks, so steps 2 and 3

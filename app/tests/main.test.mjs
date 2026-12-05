@@ -587,3 +587,31 @@ test('Debug sends a bug straight to planning and threads its progress and decisi
  assert.ok(html.indexOf('#5')<html.indexOf('Build and verify')&&html.indexOf('Build and verify')<html.indexOf('#6'),'plan shows after its run, before the build');
  assert.match(html,/data-action="answer"/);assert.doesNotMatch(html,/Add an About section/,'only bugs are threads');
 });
+
+test('Bridge lists builds waiting for review and runs every click-only run in one action',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.start_run=true;hooks.state.projects=[{name:'demo',paused:false}];
+ hooks.state.runs=[{id:5,item:'D-1',step:1,stage:'build',status:'waiting_review',project:'demo',agent:'deepseek'},{id:6,item:'D-1',step:0,stage:'review',status:'queued',project:'demo',summary:'Waiting for account capacity or an account reset'},{id:7,item:'@research',step:0,stage:'research',status:'queued',project:'demo',summary:'Split mode runs this on your click; press Start now'},{id:8,item:'D-2',step:0,stage:'plan',status:'queued',project:'demo',owner_started:true,summary:'Starting now (owner override)'}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Builds waiting for review · 1/);assert.match(html,/data-action="start-run" data-id="6"/);assert.match(html,/data-action="review-run" data-id="5"/);
+ assert.match(html,/2 runs wait for your click/);assert.match(html,/Needs you <span class="amber-text mono">2</);
+ assert.ok(html.indexOf('Needs you')<html.indexOf('>Progress<')&&html.indexOf('>Progress<')<html.indexOf('>Usage<'));
+ await hooks.act('start-brain',{});
+ assert.deepEqual(calls.filter(([,a])=>a?.method==='start_run').map(([,a])=>a.params.id),[6,7]);
+});
+
+test('Brain and muscle roles save only changed first choices and widen a build-only connection',async()=>{
+ const {node,hooks,calls,responses}=await app();
+ const config={agents:{claude:{adapter:'holt-agent-claude',accounts:['claude-sub'],enabled:true},deepseek:{adapter:'holt-agent-opencode',accounts:['ds'],enabled:true,secret_ref:'k',stages:['build'],price:{input:0.3,output:1.2}}},accounts:{'claude-sub':{},ds:{billing:'api'}},runners:{},devices:{}};
+ responses.machine_config=config;responses.update_connection=config;responses.set_project_route={};responses.route_snapshot={plan:['claude'],build:['deepseek:v4-flash']};
+ hooks.state.config=config;hooks.state.routes=structuredClone(responses.route_snapshot);
+ await hooks.act('view',{dataset:{view:'models'}});const html=node('#content').innerHTML;
+ assert.match(html,/Brain and muscle/);assert.match(html,/<summary>Advanced/);
+ node('#role-brain').value='claude';node('#role-muscle').value='deepseek';
+ const radio=node('input[name="role-reviews"]:checked');radio.value='muscle';
+ hooks.state.routes=structuredClone(responses.route_snapshot);
+ await hooks.act('save-roles',{});
+ const widen=calls.find(([,a])=>a?.method==='update_connection')[1].params;
+ assert.deepEqual(widen.stages,['build','review']);assert.equal(widen.price_input,0.3);
+ const routes=calls.filter(([,a])=>a?.method==='set_project_route').map(([,a])=>[a.params.stage,a.params.workers]);
+ assert.deepEqual(routes,[['direction',['claude']],['research',['claude']],['prioritise',['claude']],['repair',['deepseek']],['review',['deepseek']]]);
+});
