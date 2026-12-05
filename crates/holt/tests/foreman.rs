@@ -1665,8 +1665,9 @@ fn a_dirty_owner_checkout_makes_work_wait_not_fail() {
     });
     assert_eq!(run["status"], "queued", "{run}");
     assert_eq!(run["tries"], 0, "{run}");
+    // The project is already resumed; clearing the owner's file lets the scheduler start the build. Calling
+    // resume again would run its git check while the build dispatches and collide on the git index.
     std::fs::remove_file(project.join("scratch.txt")).unwrap();
-    api(&home, "resume", json!({"project":"trial"}));
     build_run(&home, |r| r["status"] == "merged");
 }
 #[test]
