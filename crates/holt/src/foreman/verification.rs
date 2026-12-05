@@ -102,12 +102,24 @@ pub fn retry(core: &Arc<Foreman>, source: i64) -> Result<i64> {
             .is_empty(),
         "commit owner changes on the implementation branch before verification"
     );
-    // Checking or reviewing a branch that cannot merge wastes the run.
+    // Checking or reviewing a branch that cannot merge wastes the run: a worker resolves the conflict first.
     if let Some(files) = run::rebase_onto_main(&worktree)? {
-        anyhow::bail!(
-            "branch conflicts with main in {}; choose Retry so a worker resolves it",
-            files.join(", ")
-        );
+        let note = format!("branch conflicts with main in {}", files.join(", "));
+        if previous.status == "needs_owner" {
+            core.change(source, "cancelled", &note)?;
+        }
+        let id = {
+            let store = core.store()?;
+            let id = store.enqueue(&previous.project, &previous.item, previous.step)?;
+            store.db.execute(
+                "UPDATE run SET branch=?2,retry_note=?3 WHERE id=?1",
+                params![id, branch, note],
+            )?;
+            store.owner_start(id)?;
+            id
+        };
+        core.store()?.db.execute("UPDATE needs_you SET answer='retry',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",params![source,crate::state::now()])?;
+        return Ok(id);
     }
     let machine = MachineConfig::load(&core.home)?;
     let builder = if previous.agent.as_deref() == Some("verification") {

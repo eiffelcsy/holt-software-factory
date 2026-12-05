@@ -1376,6 +1376,92 @@ fn existing_implementation_gets_evidence_and_review_without_a_build_agent() {
 fn failed_existing_verification_never_requeues_a_coding_agent() {
     existing_review_trial(true);
 }
+#[test]
+fn a_conflicting_reverify_goes_to_a_worker_before_any_check_or_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let path = dir.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(&home, "answer", json!({"id":direction,"answer":"approve"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Existing result","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Existing result\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [Result exists]\nsteps:\n  - {n: 1, title: Existing result, effort: S, status: building}\n---\nReview existing code.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    let branch = "existing-result";
+    let worktree = home.join("worktrees/trial").join(branch);
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(worktree.join("README.md"), "branch\n").unwrap();
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "Branch",
+        ],
+    );
+    std::fs::write(path.join("README.md"), "main\n").unwrap();
+    git(
+        &path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "Main",
+        ],
+    );
+    let head = holt::git::git(&worktree, &["rev-parse", "HEAD"]).unwrap();
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',1,'cancelled',?1,'builder')",[branch]).unwrap();
+    let source = db.last_insert_rowid();
+    let queued = api(&home, "retry_review", json!({"id":source}));
+    let runs = api(&home, "runs", json!({}));
+    let run = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == queued["run"])
+        .unwrap();
+    assert_eq!(run["status"], "queued", "{run}");
+    assert_eq!(run["branch"], branch);
+    assert_ne!(run["agent"], "verification");
+    assert!(!runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["stage"] == "review"));
+    assert_eq!(
+        holt::git::git(&worktree, &["rev-parse", "HEAD"]).unwrap(),
+        head
+    );
+}
 fn existing_review_trial(failing: bool) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
