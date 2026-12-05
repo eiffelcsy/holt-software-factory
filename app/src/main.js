@@ -667,7 +667,7 @@ document.addEventListener('input',e=>{
   if(node.id==='model-search'){const pos=node.selectionStart;state.modelSearch=node.value;state.modelProvider='';Promise.resolve(state.view==='models'?models($('#content')):welcome($('#content'))).then(()=>{const next=$('#model-search');next?.focus();next?.setSelectionRange?.(pos,pos);});return;}
  if(node.id==='model-stage'){state.modelStage=node.value;models($('#content'));return;}
  if(node.id==='board-search'){const pos=node.selectionStart;state.search=node.value;board($('#content'));$('#board-search').focus();$('#board-search').setSelectionRange(pos,pos);return;}
- if(node.dataset.directionSection){const key=state.project+':direction',text=state.drafts[key]??state.telemetry.direction,s=sections(text);s[node.dataset.directionSection]=node.value+'\n';state.drafts[key]=(s.preamble || '# Direction\n')+Object.entries(s).filter(([k])=>k!=='preamble').map(([k,v])=>'## '+k+'\n'+v).join('\n');$('#direction-text').value=state.drafts[key];$('#draft-status').textContent='Unsaved direction draft';}
+ if(node.dataset?.directionSection){const key=state.project+':direction',text=state.drafts[key]??state.telemetry.direction,s=sections(text);s[node.dataset.directionSection]=node.value+'\n';state.drafts[key]=(s.preamble || '# Direction\n')+Object.entries(s).filter(([k])=>k!=='preamble').map(([k,v])=>'## '+k+'\n'+v).join('\n');$('#direction-text').value=state.drafts[key];$('#draft-status').textContent='Unsaved direction draft';}
  if(node.id==='review-note')state.reviewNote=node.value;
  if(node.id==='bug-text')state.drafts[state.project+':bug']=node.value;
  if(node.id==='direction-text'){state.drafts[state.project+':direction']=node.value;$('#draft-status').textContent='Unsaved direction draft';}
