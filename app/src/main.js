@@ -55,7 +55,7 @@ function guide() {
  const illustration=state.view==='usage'?`<svg class="guide-dial" viewBox="0 0 240 240" role="img" aria-label="Dial legend diagram; not live usage"><circle cx="120" cy="110" r="80" fill="none" stroke="#302f2d" stroke-width="20"/><circle cx="120" cy="110" r="80" fill="none" stroke="#9f9d96" stroke-width="5"/><path d="M120 110L166 45M120 18V40" stroke="#66a0c8"/><text x="120" y="147" text-anchor="middle" class="svg-label">WINDOW USED</text><path d="M30 215H210" stroke="#cecdc3" stroke-width="5"/>${[[1,39,83],[2,151,32],[3,166,70],[4,120,163],[5,213,215]].map(([n,x,y])=>`<circle cx="${x}" cy="${y}" r="9" fill="#cecdc3"/><text x="${x}" y="${y+3}" text-anchor="middle" fill="#1c1b1a" style="font:11px 'Geist Mono',monospace">${n}</text>`).join('')}</svg>`:'';
  return `<aside class="guide-popover" aria-label="How to read this page"><div class="section-heading"><h2>Reading ${esc(state.view)}</h2>${button('×','help','','icon-button')}</div>${illustration}<dl>${(entries[state.view] || [['Live data','Everything shown comes from your local records, configuration or foreman history.'],['Controls','Changes use the same checks and approvals as the CLI.']]).map(([t,d])=>`<div><dt>${esc(t)}</dt><dd>${esc(d)}</dd></div>`).join('')}</dl></aside>`;
 }
-function diffView(text) {
+function diffView(text,comments) {
  const files=[];let file=null,hunk=null;
  for(const line of String(text || '').split('\n')){
   if(line.startsWith('diff --git ')){
@@ -75,7 +75,7 @@ function diffView(text) {
  }
  if(!files.length)return `<pre class="diff-raw">${esc(text || '')}</pre>`;
  const plus=files.reduce((n,f)=>n+f.plus,0),minus=files.reduce((n,f)=>n+f.minus,0);
- return `<p class="diff-total">${files.length} file${files.length===1?'':'s'} · <span class="diff-add">+${plus}</span> <span class="diff-del">−${minus}</span></p>`+files.map(f=>`<details class="diff-file" open><summary>${esc(f.path)} <span class="diff-add">+${f.plus}</span> <span class="diff-del">−${f.minus}</span></summary>${f.hunks.map(h=>`<div class="diff-hunk">${esc(h.header)}</div><table class="diff-rows">${h.rows.map(r=>`<tr class="diff-line ${r.kind}"><td class="diff-old">${r.oldNo ?? ''}</td><td class="diff-new">${r.newNo ?? ''}</td><td class="diff-body">${esc(r.body)}</td></tr>`).join('')}</table>`).join('')}</details>`).join('');
+ return `<p class="diff-total">${files.length} file${files.length===1?'':'s'} · <span class="diff-add">+${plus}</span> <span class="diff-del">−${minus}</span></p>`+files.map(f=>`<details class="diff-file" open><summary>${esc(f.path)} <span class="diff-add">+${f.plus}</span> <span class="diff-del">−${f.minus}</span></summary>${f.hunks.map(h=>`<div class="diff-hunk">${esc(h.header)}</div><table class="diff-rows">${h.rows.map(r=>{const key=`${f.path}:${r.kind==='del'?r.oldNo:r.newNo}${r.kind==='del'?' (removed)':''}`,comment=comments?.[key],row=comments?` data-action="comment-line" data-key="${esc(key)}"`:'',under=comment===undefined?'':`<tr class="diff-comment"><td colspan="3"><p>${esc(comment)}</p>${button('Remove','remove-review-comment',`data-key="${esc(key)}"`)}</td></tr>`;return `<tr class="diff-line ${r.kind}"${row}><td class="diff-old">${r.oldNo ?? ''}</td><td class="diff-new">${r.newNo ?? ''}</td><td class="diff-body">${esc(r.body)}</td></tr>${under}`;}).join('')}</table>`).join('')}</details>`).join('');
 }
 async function renderView() {
  const version=++renderVersion;nav();const el=$('#content');
@@ -97,7 +97,7 @@ async function renderView() {
  if(state.view==='item')return renderItem(el);
  if(state.view==='run')return renderRun(el,version);
  if(state.view==='docs')return docs(el,version);
- if(state.view==='review'){const data=await api('run_diff',{id:state.reviewRunId});if(version!==renderVersion)return;state.reviewDiff=data.diff;el.innerHTML=frame('Inspect the code diff',`${diffView(data.diff)}<label for="review-note">Your review note</label><textarea id="review-note" aria-label="Review note"></textarea>`+button('Approve this review','approve-review','','primary'));}
+ if(state.view==='review'){const data=await api('run_diff',{id:state.reviewRunId});if(version!==renderVersion)return;state.reviewDiff=data.diff;const comments=state.reviewComments,has=!!Object.keys(comments).length;el.innerHTML=frame('Inspect the code diff',`${diffView(data.diff,comments)}<p class="hint">Click any line to add a review comment.</p><label for="review-note">Your review note</label><textarea id="review-note" aria-label="Review note"></textarea><div class="actions wrap">${button('Approve this review','approve-review','','primary')}${button('Request changes','request-changes',has?'':'disabled','primary')}</div>`);}
 }
 function renderPopover(el) {
  const needs=state.needs,accounts=state.telemetry.accounts || [];
@@ -644,8 +644,11 @@ case 'add-account':{const model=$('#new-account-model')?.value||el.dataset.model
  case 'submit-owner':{const i=state.currentItem.record;const step=await ask('Step number to submit',String(i.steps.find(s=>s.owner&&['planned','building'].includes(s.status)).n));if(!step)return;const branch=await ask('Committed local branch to verify and merge');if(!branch)return;await api('merge_owner',{project:state.project,id:i.id,step:Number(step),branch});state.view='now';await refresh();break;}
  case 'split-failed':{const n=state.needs.find(n=>String(n.id)===el.dataset.id);await api('split',{project:n.project,id:n.item,step:n.step});await refresh();break;}
  case 'retry-review':await api('retry_review',{id:Number(el.dataset.id)});state.view='now';await refresh();break;
- case 'review-run':state.reviewRunId=Number(el.dataset.id);state.view='review';await renderView();break;
+ case 'review-run':state.reviewRunId=Number(el.dataset.id);state.reviewComments={};state.view='review';await renderView();break;
+ case 'comment-line':{const key=el.dataset.key,note=await ask(`Comment on ${key}`,state.reviewComments[key] || '');if(note===null)return;if(note.trim())state.reviewComments[key]=note.trim();else delete state.reviewComments[key];await renderView();break;}
+ case 'remove-review-comment':delete state.reviewComments[el.dataset.key];await renderView();break;
  case 'approve-review':await api('approve_review',{id:state.reviewRunId,note:$('#review-note').value,diff:state.reviewDiff});state.view='now';await refresh();break;
+ case 'request-changes':{const note=Object.entries(state.reviewComments).map(([key,text])=>`${key} — ${text}`).join('\n');await api('request_changes',{id:state.reviewRunId,note,diff:state.reviewDiff});state.view='now';await refresh();break;}
  case 'start-run':await api('start_run',{id:Number(el.dataset.id)});await refresh();break;
  // One owner click starts every run that waits only for one; each stays an owner start (SPEC §7.9).
  case 'start-brain':{for(const r of clickRuns())await api('start_run',{id:r.id});await refresh();break;}
