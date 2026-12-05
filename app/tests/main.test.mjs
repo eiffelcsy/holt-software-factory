@@ -594,7 +594,7 @@ test('Bridge lists builds waiting for review and runs every click-only run in on
  await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
  assert.match(html,/Builds waiting for review · 1/);assert.match(html,/data-action="start-run" data-id="6"/);assert.match(html,/data-action="review-run" data-id="5"/);
  assert.match(html,/2 runs wait for your click/);assert.match(html,/Needs you <span class="amber-text mono">2</);
- assert.ok(html.indexOf('Needs you')<html.indexOf('>Progress<')&&html.indexOf('>Progress<')<html.indexOf('>Usage<'));
+ assert.ok(html.indexOf('engine-frame')<html.indexOf('Needs you')&&html.indexOf('Needs you')<html.indexOf('>Progress<')&&html.indexOf('>Progress<')<html.indexOf('>Usage<'));
  await hooks.act('start-brain',{});
  assert.deepEqual(calls.filter(([,a])=>a?.method==='start_run').map(([,a])=>a.params.id),[6,7]);
 });
