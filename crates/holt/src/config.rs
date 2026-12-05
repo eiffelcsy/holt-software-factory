@@ -34,6 +34,9 @@ pub struct ProjectConfig {
     /// Check levels by name, plus `default: <level>`.
     #[serde(default)]
     pub checks: BTreeMap<String, Level>,
+    /// Formatter commands the foreman runs on a step branch before its checks, e.g. `cargo fmt --all`.
+    #[serde(default)]
+    pub format: Vec<String>,
     #[serde(default)]
     pub risk: Risk,
     #[serde(default)]
