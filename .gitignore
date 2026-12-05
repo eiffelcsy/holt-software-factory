@@ -8,3 +8,4 @@ node_modules/
 /trial/
 
 __pycache__/
+/.claude/worktrees/

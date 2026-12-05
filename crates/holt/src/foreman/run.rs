@@ -253,6 +253,68 @@ fn slug(text: &str) -> String {
         .take(48)
         .collect()
 }
+/// Bookkeeping is the foreman's job, not the worker's, so it never fails a step (SPEC §7.5):
+/// undo `.factory` edits other than the step's work log (checks always run on main's records),
+/// regenerate agent files, then stamp a work log that is older than the last commit.
+pub(super) fn tidy(worktree: &Path, branch: &str) -> Result<()> {
+    let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
+    let changed = git::git(worktree, &["diff", "--name-only", "main", "--", ".factory"])?;
+    let added = git::git(
+        worktree,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".factory",
+        ],
+    )?;
+    let stray: Vec<&str> = changed
+        .lines()
+        .chain(added.lines())
+        .filter(|p| *p != log)
+        .collect();
+    for path in &stray {
+        if git::git(worktree, &["cat-file", "-e", &format!("main:{path}")]).is_ok() {
+            git::git(worktree, &["checkout", "main", "--", path])?;
+        } else {
+            let _ = std::fs::remove_file(worktree.join(path));
+        }
+    }
+    commit(
+        worktree,
+        "Holt: restore .factory records workers may not change",
+        &stray,
+    )?;
+    if crate::sync_agents::run(worktree, true).is_err() {
+        let before = source_status(worktree)?;
+        crate::sync_agents::run(worktree, false)?;
+        let after = source_status(worktree)?;
+        let generated: Vec<&str> = after
+            .lines()
+            .filter(|l| !before.lines().any(|b| b == *l))
+            .filter_map(|l| l.get(3..))
+            .collect();
+        commit(worktree, "Holt: regenerate agent files", &generated)?;
+    }
+    let path = worktree.join(&log);
+    if path.exists() {
+        let text = std::fs::read_to_string(&path)?;
+        let last: i64 = git::git(worktree, &["log", "-1", "--format=%ct"])?
+            .trim()
+            .parse()?;
+        let stale = frontmatter::parse::<records::worklog::WorkLog>(&text)
+            .ok()
+            .and_then(|h| h.updated.parse::<jiff::Timestamp>().ok())
+            .map_or(true, |t| t.as_second() < last);
+        if stale {
+            let at = now();
+            records::write_atomic(&path, &frontmatter::set_field(&text, "updated", &at)?)?;
+            commit_at(worktree, "Holt: stamp the work log", &[&log], &at)?;
+        }
+    }
+    Ok(())
+}
 pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
     let run = core
         .store()?
@@ -472,6 +534,9 @@ pub fn execute(
         std::fs::read_to_string(&log_path)? != starting_log,
         "worker did not update its work log"
     );
+    let worked = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?.trim() != "0"
+        || !source_status(&worktree)?.trim().is_empty();
+    tidy(&worktree, &branch)?;
     check_for(&worktree, "quick", core, id)?;
     let checks = check_for(&worktree, "standard", core, id)?;
     let status: String =
@@ -487,8 +552,7 @@ pub fn execute(
             &["."],
         )?;
     }
-    let count = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?;
-    ensure!(count.trim() != "0", "worker made no commits");
+    ensure!(worked, "worker made no commits");
     records::write_atomic(
         &PathBuf::from(gitdir.trim()).join("holt-checks.txt"),
         &checks,
