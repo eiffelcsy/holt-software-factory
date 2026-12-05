@@ -279,3 +279,7 @@ select{-webkit-appearance:none;appearance:none;border-radius:0;padding-right:28p
 .diff-add{color:var(--blue)}
 .diff-del{color:var(--amber)}
 .todo{margin:-6px 0 14px;color:var(--ink)}.findings{margin:0 0 16px;padding-left:18px;font-size:12px;color:var(--quiet)}.findings li{margin:4px 0}
+.diff-line[data-action]{cursor:pointer}
+.diff-line[data-action]:hover{background:var(--raised)}
+.diff-comment td{padding:6px 12px;background:var(--raised);border-block:1px solid var(--rule)}
+.diff-comment p{margin:0 0 6px;white-space:pre-wrap}

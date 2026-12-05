@@ -142,6 +142,8 @@ When: an item failed verification N times and came to you.
    and what to do. Details holds the report; the item holds the check results and the work log.
 2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next worker; **split** the step,
    which goes back to planning for that step only; **park** it with a reason; or **take** it yourself (flow 10).
+3. On a build waiting for review, **Review yourself** opens its diff; click any line to comment, then **Request
+   changes** sends those line comments to the work log for the next worker.
 
 ## 8. Approve a release
 
@@ -193,7 +195,9 @@ app and CLI reach the foreman only through its local socket, so Holt has nothing
 ### Review recovery
 
 A completed review job has a separate verdict: **approved** or **changes requested**. Changes requested keeps
-an approved item in its implementation lifecycle; it does not reject the idea. Failed reviews offer **Retry
+an approved item in its implementation lifecycle; it does not reject the idea. In **Review yourself**, a click on
+any diff line adds a comment; **Request changes** cancels the queued model review and sends the line comments to the
+work log before returning the build to the queue. Failed reviews offer **Retry
 review · keep code**, which rechecks the existing branch and requests a new model review without a coding
 agent. Deterministic check output is attached to the reviewed commit. Returning an owner step to workers
 preserves its branch and restores its planned/queued state. Individual idea approvals remove the corresponding

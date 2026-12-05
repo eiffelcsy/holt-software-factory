@@ -92,6 +92,33 @@ test('Review yourself renders files, hunks, stats and new-side line numbers with
  assert.equal((item.match(/class="diff-hunk"/g)||[]).length,3);
  assert.match(item,/class="diff-new">12<\/td>/);
 });
+test('Review yourself collects line comments and sends them as request_changes',async()=>{
+ const {node,hooks,responses,calls}=await app();
+ const diff=[
+  'diff --git a/src/app.js b/src/app.js',
+  '--- a/src/app.js',
+  '+++ b/src/app.js',
+  '@@ -10,2 +11,2 @@',
+  ' context line',
+  '-removed line',
+  '+added line'
+ ].join('\n');
+ responses.run_diff={run:{id:4},diff};responses.request_changes=true;
+ await hooks.act('review-run',{dataset:{id:'4'}});
+ assert.match(node('#content').innerHTML,/data-action="request-changes" disabled/);
+ let pending=hooks.act('comment-line',{dataset:{key:'src/app.js:12'}});
+ node('#question-input').value='rename this';node('#question').close('ok');await pending;
+ pending=hooks.act('comment-line',{dataset:{key:'src/app.js:11 (removed)'}});
+ node('#question-input').value='restore this';node('#question').close('ok');await pending;
+ const review=node('#content').innerHTML;
+ assert.match(review,/rename this/);assert.match(review,/restore this/);
+ assert.doesNotMatch(review,/data-action="request-changes" disabled/);
+ assert.match(review,/data-action="remove-review-comment" data-key="src\/app\.js:12"/);
+ await hooks.act('request-changes',{});
+ const request=calls.find(([,a])=>a?.method==='request_changes')[1].params;
+ assert.equal(request.id,4);assert.equal(request.diff,diff);
+ assert.equal(request.note,'src/app.js:12 — rename this\nsrc/app.js:11 (removed) — restore this');
+});
 test('a queued review shows its blocking reason instead of claiming no worker exists',async()=>{
  const {node,hooks}=await app();hooks.state.runs=[{id:8,item:'D-3',stage:'review',status:'queued',project:'demo',summary:'Waiting for account capacity or an account reset'}];
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Waiting for account capacity/);assert.doesNotMatch(node('#content').innerHTML,/Waiting for a worker/);
