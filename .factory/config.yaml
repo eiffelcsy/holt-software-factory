@@ -1,5 +1,7 @@
 base: main
 id_prefix: H
+format:
+- cargo fmt --all
 checks:
   default: standard
   quick:
