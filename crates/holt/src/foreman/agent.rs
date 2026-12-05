@@ -38,7 +38,87 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
+/// Every worktree shares the project's git config, and a worker once set `core.bare` there, which stopped
+/// all git work. Any change an agent makes outside branch tracking is undone and fails its run.
 pub fn execute(
+    core: &Arc<Foreman>,
+    machine: &MachineConfig,
+    id: i64,
+    adapter_name: &str,
+    request: CommandRequest,
+    effort: &str,
+    logdir: &Path,
+) -> Result<Option<String>> {
+    let config = config_baseline(core, &request.worktree)?;
+    let result = run_agent(core, machine, id, adapter_name, request, effort, logdir);
+    if let Some(config) = config {
+        config_check(core, &config)?;
+    }
+    result
+}
+fn config_baseline(core: &Foreman, worktree: &Path) -> Result<Option<PathBuf>> {
+    let Ok(dir) = crate::git::git(
+        worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(dir.trim()).join("config");
+    let mut configs = core
+        .git_configs
+        .lock()
+        .map_err(|_| anyhow::anyhow!("git config lock"))?;
+    let entry = configs.entry(path.clone()).or_default();
+    // A baseline taken while another agent runs could already hold its change.
+    if entry.1 == 0 {
+        entry.0 = std::fs::read_to_string(&path)?;
+    }
+    entry.1 += 1;
+    Ok(Some(path))
+}
+fn config_check(core: &Foreman, path: &Path) -> Result<()> {
+    let mut configs = core
+        .git_configs
+        .lock()
+        .map_err(|_| anyhow::anyhow!("git config lock"))?;
+    let entry = configs
+        .get_mut(path)
+        .context("git config baseline missing")?;
+    entry.1 -= 1;
+    let current = std::fs::read_to_string(path)?;
+    let (before, after) = (settings(&entry.0), settings(&current));
+    if before == after {
+        return Ok(());
+    }
+    crate::records::write_atomic(path, &entry.0)?;
+    let changed: Vec<_> = after
+        .iter()
+        .filter(|s| !before.contains(s))
+        .cloned()
+        .collect();
+    anyhow::bail!(
+        "workers may not change the project's git config; restored it (changed: {})",
+        changed.join(", ")
+    )
+}
+/// `section.key = value` lines, ignoring branch tracking that pushes record.
+fn settings(text: &str) -> Vec<String> {
+    let mut section = String::new();
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.trim_matches(['[', ']']).to_string();
+        } else if !line.is_empty()
+            && !line.starts_with(['#', ';'])
+            && !section.starts_with("branch ")
+        {
+            out.push(format!("{section}.{line}"));
+        }
+    }
+    out.sort();
+    out
+}
+fn run_agent(
     core: &Arc<Foreman>,
     machine: &MachineConfig,
     id: i64,
@@ -341,6 +421,38 @@ pub fn worker() -> Result<()> {
 #[cfg(test)]
 mod limit_tests {
     use super::*;
+    #[test]
+    fn an_agent_change_to_shared_git_config_is_undone_and_fails_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::git::git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        let core = Foreman::open(&dir.path().join("home")).unwrap();
+        let original = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+
+        // Branch tracking from a push is not a violation.
+        let a = config_baseline(&core, &repo).unwrap().unwrap();
+        crate::git::git(&repo, &["config", "branch.main.remote", "origin"]).unwrap();
+        config_check(&core, &a).unwrap();
+
+        // A second agent starting after the first broke the config keeps the first baseline.
+        let tracked = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+        let a = config_baseline(&core, &repo).unwrap().unwrap();
+        crate::git::git(&repo, &["config", "core.bare", "true"]).unwrap();
+        crate::git::git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+        let b = config_baseline(&core, &repo).unwrap().unwrap();
+        let err = config_check(&core, &a).unwrap_err().to_string();
+        assert!(
+            err.contains("core.bare = true") && err.contains("user.email"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join(".git/config")).unwrap(),
+            tracked
+        );
+        config_check(&core, &b).unwrap();
+        assert_ne!(tracked, original);
+    }
     #[test]
     fn provider_reset_uses_absolute_then_relative_then_legacy_fallback() {
         let now: jiff::Timestamp = "2026-12-01T16:35:07Z".parse().unwrap();

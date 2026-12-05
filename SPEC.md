@@ -333,6 +333,8 @@ slot or a test account. A project names its own resources the same way.
 - Bookkeeping is the foreman's, so it never fails a step: before checks it restores `.factory` files other than the
   step's work log to main, regenerates agent files, runs the project's `format` commands (`config.yaml`), and
   stamps the work log (also on a verification-only rerun).
+- Worktrees share the project's git config. An agent that changes it outside branch tracking has the change undone
+  and its run failed.
 - Interrupted (limit, crash, sleep): the next worker resumes from the work log.
 
 ### 7.6 Merge queue

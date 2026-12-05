@@ -38,6 +38,8 @@ pub struct Foreman {
     pub wake: (Mutex<bool>, Condvar),
     pub stopping: AtomicBool,
     repo_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    /// Shared git config per repo: the baseline taken when its first agent started, and how many run now.
+    git_configs: Mutex<BTreeMap<PathBuf, (String, usize)>>,
 }
 impl Foreman {
     pub fn open(home: &Path) -> Result<Arc<Self>> {
@@ -52,6 +54,7 @@ impl Foreman {
             wake: (Mutex::new(false), Condvar::new()),
             stopping: AtomicBool::new(false),
             repo_locks: Mutex::new(BTreeMap::new()),
+            git_configs: Mutex::new(BTreeMap::new()),
         }))
     }
     pub fn store(&self) -> Result<MutexGuard<'_, Store>> {
