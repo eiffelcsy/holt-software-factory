@@ -1204,12 +1204,16 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
     config["limits"]["verify_tries"] = json!(3);
     api(&home, "write_machine_config", config);
     // Only building the filed bug repairs the shared file; the first build leaves it broken.
+    // The held step is dispatched again after the bug is built, so its work log must change each run.
     let worker = dir.path().join("worker.sh");
-    let script = std::fs::read_to_string(&worker).unwrap().replacen(
-        "step=${rest%%-*}",
-        "step=${rest%%-*}\nif [ \"$item\" = T-2 ]; then printf 'healthy\\n' > src/shared.rs; fi",
-        1,
-    );
+    let script = std::fs::read_to_string(&worker)
+        .unwrap()
+        .replacen(
+            "step=${rest%%-*}",
+            "step=${rest%%-*}\nif [ \"$item\" = T-2 ]; then printf 'healthy\\n' > src/shared.rs; rm -f result.txt; fi",
+            1,
+        )
+        .replacen("Done: wrote result.txt", "Done: wrote result.txt run-$$", 1);
     std::fs::write(&worker, script).unwrap();
     api(&home, "add_project", json!({"path":project,"name":"trial"}));
     let needs = api(&home, "needs_you", json!({}));
