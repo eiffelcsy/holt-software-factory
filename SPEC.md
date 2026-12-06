@@ -182,6 +182,14 @@ review). It is the owner's only gate before building: the plan written after it 
 scheduled without a second approval; anything irreversible in it still waits for the owner (§6). That approval is
 also the barrier between untrusted research and what gets built.
 
+An idea the owner writes is answered at once: a read-only `take` stage (on the `ask` route, else `build`, so the
+cheap model) returns its fit with the direction, overlapping items, effort, risks and a sharper rewrite, shown on
+the item. It changes no record. **Build** on the idea is its approval: it starts stage 3 as an owner action, with no
+idea review. A read-only `ask` stage answers the owner's question about a run, Needs you card, item or doc from a
+context bundle built and capped in code (§13); **Ask frontier** puts the same question on the `plan` route.
+Brain stages see the board as one short entry per item (id, title, kind, status, size, pillar, depends_on), never
+every record's full header.
+
 Stage 0 runs when a project is added and whenever the owner asks for a redraft. The brief is whatever the owner
 has: the main idea, and any vision, pillars, priorities or no-gos, in a few lines. The worker reads it and the repo
 (README, manifests, layout), fills every section of direction.md, marks what it inferred rather than took from the
@@ -374,7 +382,8 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
 - **Merge own work:** the owner's branches go through the same queue, `holt merge <branch>`: same checks, same
   detection, but the owner's irreversible changes count as approved. So the foreman stays sole writer of `main`.
 - **Failed items** (§9) offer: retry with a note (added to the work log), split the step (back to stage 3 for
-  that step only), park with a reason, or take it.
+  that step only), park with a reason, or take it. **Escalate** is a retry that runs the step on the `plan`
+  route (the brain) as an owner action; the run's request file keeps that route for its later tries.
 
 ### 7.9 Brain and muscle
 
@@ -402,7 +411,8 @@ accounts:
   Needs you (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner
   action. A mid-run limit hit falls through only to accounts the same trigger allows.
 - **Brain stages**: direction, research, prioritise, plan, status and owner-requested review. **Muscle**: build, the
-  automatic per-step review in verify (§8), and the format repair of any stage answer (`route.repair`).
+  automatic per-step review in verify (§8), the format repair of any stage answer (`route.repair`), and the
+  owner's `take` and `ask` (on the `ask` route, else `build`). Ask frontier and Escalate run on the `plan` route.
 - **`split`** (default): brain stages run on owner action, on any account, typically the subscriptions. Muscle runs
   automatically on `api` accounts only. Research and prioritise lose their timer and become buttons. A step whose
   route has no `api` account waits with that reason and a **Start now** button (an owner action, so a subscription
@@ -451,8 +461,9 @@ level is switched off for that level; a rise in missed bugs (§10) switches it b
 - **Notify** only when a batch reaches Needs you at a sitting (§7.2). Notifiers are adapters: the app's native
   notification first, opening the batch; then a phone push (ntfy or similar).
 - **Release:** the foreman assembles the release's reports and the irreversible decisions in it; the owner approves; the
-  changelog is generated from item summaries.
-- **Audit:** a random sample (`audit.rate`, start 1 in 10) joins Needs you for a deep look. The owner records
+  changelog is generated from item summaries. `release: false` in a project's config asks no release question, so
+  merge is the end of the loop; `holt init` writes it for new projects.
+- **Audit:** a random sample (`audit.rate`: 1 in 10 when unset, 0 in new projects from `holt init`) joins Needs you for a deep look. The owner records
   `ok` or `missed` with a note; `missed` tightens that risk level.
 - **Phone push is read-only by design.** Answers go through the socket (§12), so Holt has no remote surface.
 
@@ -518,8 +529,11 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Add project:** pick a folder, `holt init`, review the detected config, write a brief and approve the drafted
   direction.md, run `sync-agents` and `check` until green, set the share, then **Start**.
 - **Board:** items by status, sorted by value per effort, an "unblocked" filter, a **Shipped** switch, **New idea**
-  (`source: owner`), and **Find ideas**, **Prioritise** and **Check status**.
-- **Item:** spec, steps, done_when with evidence, decisions, report.
+  (`source: owner`, which opens the item with **Holt's take** and **Build / Keep as idea / Drop**), and **Find
+  ideas**, **Prioritise** and **Check status**.
+- **Item:** spec, steps, done_when with evidence, decisions, report, Holt's take, and **Build** on an idea.
+- **Ask** and **Ask frontier** on every Needs you card, run, item and doc; answers show in place, newest first.
+  Failed build cards also offer **Escalate**.
 - **Debug:** one thread per bug, newest first. Sending a description creates an idea with `bug: true`
   (`source: owner`) and starts its plan stage as an owner action; the thread then shows its runs, plan and
   done_when, outcome, and its Needs you cards, answered in place.
@@ -532,11 +546,11 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
 - **Needs you:** the queue, answered in place.
 - **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,
-  **Plan**, **Review**, each with a model picker that offers subscriptions; and a chat box per project for
-  brainstorming that may create ideas (`source: owner`). Settings holds the `autonomy` toggle.
+  **Plan**, **Review**, each with a model picker that offers subscriptions. Settings holds the `autonomy` toggle.
 - **Usage:** each account's estimated use against its pace line, reserve, each project's share, what's scheduled
   into which window, and any capacity left unused because nothing was ready.
-- **Health:** §10's metrics.
+- **Health:** §10's metrics, and a **Routes** table: runs, merged, first-pass rate, tokens and cost per stage and
+  agent.
 - **Direction:** edit direction.md, or redraft it from a new brief.
 - **Docs:** `docs/` by kind: edit any doc in place, see which areas a reference governs, how many actions a
   review has left, and which docs are stale. Saving commits at once (§7.7).
@@ -570,32 +584,31 @@ The canonical milestone plans, implementation detail and acceptance evidence liv
 [.factory/items/](.factory/items/). See the [generated roadmap](.factory/views/roadmap.md),
 [build conventions](docs/building.md) and [code layout](docs/architecture.md).
 
-### Next: the loop as buttons (direction of 2026-12-07)
+### The loop as buttons (direction of 2026-12-07)
 
 Holt replaces the owner's prompting loop (implement, review, find ideas, fix) with four one-click verbs, and makes it
-cheaper by routing each step to the cheapest model that can do it. Each milestone below also updates the sections
-it changes (§5, §7.9, §13, `docs/user-flows.md`). Finish H-32, H-34 and H-26 first; H-28 waits.
+cheaper by routing each step to the cheapest model that can do it. The built parts below are described in §5,
+§7.8, §7.9, §9 and §13 and in `docs/user-flows.md`. H-32, H-34 and H-26 finish on their own records; H-28 waits.
 
-- **H-35 Cheap muscle, daily (M).** Route build and per-step review to an `api` connection through
-  `holt-agent-opencode` by default when one exists. Record first-pass verified rate and cost per route, and offer
-  **Escalate** (an owner action on the frontier) for a step that keeps failing. Done when a real step of this repo
-  builds, passes review and merges on the API model with no subscription run.
-- **H-36 Instant idea response (S–M).** `new_item` from the owner queues a read-only `take` stage on the cheapest
-  routed model. Its input is the idea, the direction and the titles and statuses of open items (titles only). It
-  answers `{fit, overlaps:[id], effort, risks, rewrite}`, shown in place with **Build**, **Keep** and **Drop**.
-  The owner's ideas skip the idea-review batch; research ideas keep it.
-- **H-37 Ask anywhere (M).** An **Ask** box on Needs you cards, runs, items and docs. Each surface has a fixed
-  context bundle built in code (for a run: report, check output, diff stat, work-log tail) under a token cap. The
-  answer runs on a cheap model and is shown in place and kept on the record; **Ask frontier** is a second owner
-  click. H-32's diagnose is one fixed question on the same path.
-- **H-38 One-click Build (M).** **Build** on an idea runs plan, build, checks, review and merge. Steps on `api`
-  accounts continue with no further click. The chain stops at the first failure with **Fix** (diagnose, then the
-  matching action). Plans name exact files, functions and the check for each step, with no prose done_when beyond
-  what a check can test.
-- **H-39 Stage context contracts (S–M).** Each stage declares its inputs and a token cap in code. Brain-stage
-  prompts drop the dump of every item header (`stage.rs`). Done when tokens per stage are recorded before and after.
-- **H-40 Lean defaults (S).** New projects: sittings off (ask at once), release approval optional (merged counts as
-  shipped when off), `audit.rate: 0`, and cross-vendor guarded review and health auto-actions opt-in.
+- **H-35 Cheap muscle, daily (M).** Built: **Escalate** on a failed build retries it on the `plan` route as an
+  owner action, and Health's **Routes** table shows runs, merged, first-pass rate, tokens and cost per stage and
+  agent. Routing build and review to an `api` connection stays a project `route` setting. Left: an Escalate offer
+  driven by a route's measured first-pass rate.
+- **H-36 Instant idea response (S–M).** Built: **New idea** sends `take: true`; a read-only `take` stage answers
+  `{fit, overlaps, effort, risks, rewrite}` on the `ask` route, else `build`, from the direction, the compact board
+  and the idea. The item shows it with **Build**, **Keep as idea** and **Drop**.
+- **H-37 Ask anywhere (M).** Built: `ask {project, target, question, frontier}` for `run:`, `need:`, `item:` and
+  `doc:` targets. Code builds each context bundle with per-part caps; the answer is kept in the run's request file
+  and listed by `answers {project}`. **Ask frontier** uses the `plan` route.
+- **H-38 One-click Build (M).** Built: the idea's primary button is **Build** (plan, then build, checks, review and
+  merge with no further click on `api` routes; a failure stops at Needs you with Retry, Escalate, Diagnose and
+  Ask). The plan skill asks for the fewest steps, each naming files, functions and its check. Left: H-32 step 4's
+  Diagnose button and its one action per cause.
+- **H-39 Stage context contracts (S–M).** Built: brain-stage prompts get the compact board, not every item's full
+  header; take and ask have their own short prompts and a 6-turn cap. Left: a token cap per stage beyond the run cap.
+- **H-40 Lean defaults (S).** Built: `release: false` skips the release question; `holt init` writes it and
+  `audit: {rate: 0}` for new projects. Sittings were already off by default. Left: cross-vendor guarded review and
+  health auto-actions stay as configured.
 - **H-41 Attended chain (S, owner decision pending).** One click runs one item's whole chain on a subscription
   while the owner is present, stopping at the first failure. This needs §1.10 and §7.9 changed; until the owner
   decides, it is not built.
