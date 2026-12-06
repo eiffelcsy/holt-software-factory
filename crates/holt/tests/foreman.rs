@@ -1179,7 +1179,7 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
     std::fs::create_dir_all(project.join(".factory")).unwrap();
     std::fs::write(
         project.join(".factory/config.yaml"),
-        "checks:\n  quick:\n    - name: shared check\n      run: \"grep -q healthy src/shared.rs || { echo 'src/shared.rs:1: shared config is broken'; exit 1; }\"\n  standard:\n    - extends: quick\n",
+        "checks:\n  quick:\n    - name: shared check\n      run: \"grep -q healthy src/shared.rs || { echo 'src/shared.rs:1: shared config is broken'; exit 1; }\"\n  standard: []\n",
     )
     .unwrap();
     git(&project, &["add", "."]);
