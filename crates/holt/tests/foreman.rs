@@ -2542,3 +2542,109 @@ fn asking_again_replaces_a_stopped_owner_stage() {
     assert_eq!(status(&first["run"]), "cancelled", "{runs}");
     assert_ne!(status(&second["run"]), "cancelled", "{runs}");
 }
+
+#[test]
+fn an_owner_idea_gets_a_take_and_any_record_can_be_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    let machine = |dir: &Path, output: Value| {
+        std::fs::create_dir_all(dir).unwrap();
+        json!({"agents":{"cheap":{"adapter":setup_stage(dir,output),"accounts":["test"],"stages":["build"]}},
+            "accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}})
+    };
+    let take = json!({"fit":"Fits the direction","overlaps":[],"effort":"S","risks":["None"],"rewrite":"Add a result file."});
+    api(&home, "write_machine_config", machine(&d.path().join("take"), take));
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(&home, "answer", json!({"id":needs[0]["id"],"answer":"approve"}));
+    api(&home, "resume", json!({"project":"trial"}));
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Result file","body":"Write it.","take":true}),
+    );
+    let runs = api(&home, "runs", json!({}));
+    let queued = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["stage"] == "take")
+        .expect("a take is queued for an owner idea")["id"]
+        .clone();
+    // The take runs on the build route: the cheap model, never a frontier default.
+    let run = wait_stage(&home, &queued);
+    assert_eq!(run["status"], "merged", "{run}");
+    assert_eq!(run["agent"], "cheap");
+    let answers = api(&home, "answers", json!({"project":"trial"}));
+    assert_eq!(answers[0]["target"], "item:T-1");
+    assert_eq!(answers[0]["answer"]["rewrite"], "Add a result file.");
+    let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(item["record"]["status"], "idea", "a take changes no record");
+
+    let answer = json!({"answer":"It waits for your Build click."});
+    api(&home, "write_machine_config", machine(&d.path().join("ask"), answer));
+    let asked = api(
+        &home,
+        "ask",
+        json!({"project":"trial","target":"item:T-1","question":"Why is nothing running?"}),
+    );
+    assert_eq!(wait_stage(&home, &asked["run"])["status"], "merged");
+    let answers = api(&home, "answers", json!({"project":"trial"}));
+    let row = answers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["stage"] == "ask")
+        .unwrap();
+    assert_eq!(row["question"], "Why is nothing running?");
+    assert_eq!(row["answer"]["answer"], "It waits for your Build click.");
+    assert_eq!(row["frontier"], false);
+    // Only known surfaces can be asked about, and doc paths stay inside docs/.
+    for target in ["item:T-9", "doc:../secret.md", "elsewhere:1"] {
+        let reply = request(
+            &home,
+            "ask",
+            json!({"project":"trial","target":target,"question":"?"}),
+        );
+        assert!(reply.get("error").is_some(), "{target}: {reply}");
+    }
+}
+
+#[test]
+fn escalating_a_failed_step_retries_it_on_the_plan_route_as_an_owner_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, _project, _daemon) = start_diagnosis_trial(
+        dir.path(),
+        json!({"cause":"step","explanation":"unused","action":"retry"}),
+    );
+    let (run, need) = inject_failed_run(&home, "t-1/1-write-result");
+    api(
+        &home,
+        "answer",
+        json!({"id":need,"answer":"retry","escalate":true,"note":"Escalated"}),
+    );
+    let request: Value = serde_json::from_str(
+        &std::fs::read_to_string(home.join("requests").join(format!("{run}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(request["route"], "plan");
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let (force, status): (bool, String) = db
+        .query_row(
+            "SELECT force_start,status FROM run WHERE id=?1",
+            [run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(force, "escalation is an owner action");
+    // No agent in this trial may run the plan route, so the step waits rather than falling back to build.
+    assert_ne!(status, "running");
+    std::thread::sleep(Duration::from_millis(200));
+    let agent: Option<String> = db
+        .query_row("SELECT agent FROM run WHERE id=?1", [run], |r| r.get(0))
+        .unwrap();
+    assert_eq!(agent.as_deref(), Some("worker"), "not re-dispatched to the build worker");
+}
