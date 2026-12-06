@@ -2578,10 +2578,18 @@ fn an_owner_idea_gets_a_take_and_any_record_can_be_asked_about() {
             "accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}})
     };
     let take = json!({"fit":"Fits the direction","overlaps":[],"effort":"S","risks":["None"],"rewrite":"Add a result file."});
-    api(&home, "write_machine_config", machine(&d.path().join("take"), take));
+    api(
+        &home,
+        "write_machine_config",
+        machine(&d.path().join("take"), take),
+    );
     api(&home, "add_project", json!({"path":path,"name":"trial"}));
     let needs = api(&home, "needs_you", json!({}));
-    api(&home, "answer", json!({"id":needs[0]["id"],"answer":"approve"}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
     api(&home, "resume", json!({"project":"trial"}));
     api(
         &home,
@@ -2607,7 +2615,11 @@ fn an_owner_idea_gets_a_take_and_any_record_can_be_asked_about() {
     assert_eq!(item["record"]["status"], "idea", "a take changes no record");
 
     let answer = json!({"answer":"It waits for your Build click."});
-    api(&home, "write_machine_config", machine(&d.path().join("ask"), answer));
+    api(
+        &home,
+        "write_machine_config",
+        machine(&d.path().join("ask"), answer),
+    );
     let asked = api(
         &home,
         "ask",
@@ -2668,5 +2680,9 @@ fn escalating_a_failed_step_retries_it_on_the_plan_route_as_an_owner_action() {
     let agent: Option<String> = db
         .query_row("SELECT agent FROM run WHERE id=?1", [run], |r| r.get(0))
         .unwrap();
-    assert_eq!(agent.as_deref(), Some("worker"), "not re-dispatched to the build worker");
+    assert_eq!(
+        agent.as_deref(),
+        Some("worker"),
+        "not re-dispatched to the build worker"
+    );
 }
