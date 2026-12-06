@@ -181,7 +181,10 @@ pub fn diagnose_request(
     run: &Run,
     report: Value,
 ) -> Result<Value> {
-    let branch = run.branch.as_deref().context("failed build has no branch")?;
+    let branch = run
+        .branch
+        .as_deref()
+        .context("failed build has no branch")?;
     let mut q = store.db.prepare(
         "SELECT at,kind,from_status,to_status,detail FROM event WHERE run=?1 ORDER BY id",
     )?;
@@ -210,7 +213,9 @@ pub fn diagnose_request(
     )
     .unwrap_or_default();
     let main = git::git(repo, &["rev-parse", "main"])?.trim().to_string();
-    Ok(json!({"need":need,"run":run.id,"report":report,"events":events,"diff":diff,"work_log":work_log,"main":main}))
+    Ok(
+        json!({"need":need,"run":run.id,"report":report,"events":events,"diff":diff,"work_log":work_log,"main":main}),
+    )
 }
 fn json_result(text: &str) -> Result<Value> {
     // Models fence the answer or add a note after it: read the first JSON object and ignore the rest.

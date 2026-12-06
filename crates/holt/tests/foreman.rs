@@ -1205,13 +1205,11 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
     api(&home, "write_machine_config", config);
     // Only building the filed bug repairs the shared file; the first build leaves it broken.
     let worker = dir.path().join("worker.sh");
-    let script = std::fs::read_to_string(&worker)
-        .unwrap()
-        .replacen(
-            "step=${rest%%-*}",
-            "step=${rest%%-*}\nif [ \"$item\" = T-2 ]; then printf 'healthy\\n' > src/shared.rs; fi",
-            1,
-        );
+    let script = std::fs::read_to_string(&worker).unwrap().replacen(
+        "step=${rest%%-*}",
+        "step=${rest%%-*}\nif [ \"$item\" = T-2 ]; then printf 'healthy\\n' > src/shared.rs; fi",
+        1,
+    );
     std::fs::write(&worker, script).unwrap();
     api(&home, "add_project", json!({"path":project,"name":"trial"}));
     let needs = api(&home, "needs_you", json!({}));
@@ -1273,9 +1271,12 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
     );
     let question = loop {
         let needs = api(&home, "needs_you", json!({}));
-        if let Some(n) = needs.as_array().unwrap().iter().find(|n| {
-            n["id"] == need && n["payload"]["diagnosis"].is_object()
-        }) {
+        if let Some(n) = needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == need && n["payload"]["diagnosis"].is_object())
+        {
             break n.clone();
         }
         assert!(

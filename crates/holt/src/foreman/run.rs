@@ -540,10 +540,7 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
         } else {
             Path::new(path)
         };
-        let rel = rel
-            .to_string_lossy()
-            .trim_start_matches("./")
-            .to_string();
+        let rel = rel.to_string_lossy().trim_start_matches("./").to_string();
         if rel.is_empty() || files.contains(&rel) {
             continue;
         }
