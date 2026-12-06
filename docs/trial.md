@@ -17,17 +17,18 @@ registers a small website in `trial/demo`, and leaves it paused. Nothing is push
 3. Back in Bridge, Start project. This uses your signed-in Codex CLI and consumes its normal usage.
 4. Watch Now for the worker and verification results. The worker uses a separate worktree.
 5. Once merged, inspect `trial/demo/index.html` and its Git history. The item becomes built.
-6. Approve its release in Bridge to create an explicit local version tag, or leave it waiting.
+6. A fresh trial asks no release question (`holt init` writes `release: false`). To try the release gate, set
+   `release: true` in `trial/demo/.factory/config.yaml`; Bridge then offers the release, which creates a local tag.
 
-New idea accepts a title and context. Select it on Board, then **Approve and plan** to request a read-only model
-plan; the foreman validates and applies its typed output before scheduling the build. Plan manually remains
+New idea accepts a title and context, opens the item and shows Holt's take when the cheap model answers. **Build**
+requests a read-only model plan; the foreman validates and applies its typed output before scheduling the build. Plan manually remains
 available. Direction can be drafted from a brief and still requires approval. Board also offers research and
 prioritisation; only approved ideas become work. Health displays measured history.
 
 Automatic research is opt-in per project by adding `research: {every_seconds: N, idea_floor: N}` to
 `.factory/config.yaml`. When fewer than `idea_floor` ideas are waiting and the interval has elapsed,
 the research route proposes up to ten ideas; issue import also adds ideas. Every generated idea goes to
-**Needs you** with **Approve and plan** / reject controls. Approval alone starts read-only planning;
+**Needs you** with approve / reject controls. Approval alone starts read-only planning;
 the validated plan then enters the normal build, review, merge and optional release queue.
 
 Set **Settings → Workers & autonomy → Maximum active workers** from 1 to 32. This is a global cap across

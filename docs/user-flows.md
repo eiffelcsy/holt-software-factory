@@ -7,8 +7,9 @@ paths: [app/**, crates/holt/src/api/**]
 How the owner uses Holt day to day, through the app (§13), the CLI and notifications. The spec is the source of
 truth; this shows how its parts fit together from the owner's side.
 
-The shape of it: Holt works on its own and comes to you only for decisions. Most days you glance at the menu bar,
-read the digest, and answer a few items in **Needs you**.
+The shape of it: your prompting loop (implement, review, find ideas, fix) as buttons. **New idea** gets Holt's take
+at once, **Build** takes it to a merge, a failure comes back with **Retry**, **Escalate** and **Ask**, and **Ask** on
+any card, run, item or doc answers "why?" in place. Cheap models do the work; the frontier only when you ask.
 
 ## Surfaces
 
@@ -70,6 +71,7 @@ progress and model usage; everything else is a click away.
    evidence; tick the right ones and **Mark built**.
 3. **Queued.** Runs waiting for a click are counted in Needs you (**Run all**) and show **Start now** in **Runs**.
 4. Glance at the live engine; open **Runs** for traces, the merge queue and recorded decisions.
+5. Not sure what something means or what to do? **Ask** on that card, run, item or doc (flow 12).
 
 **With subscriptions** (`autonomy: split`, the default): subscriptions run only on your clicks, so steps 2 and 3
 are the loop. Builds and their reviews run on their own only if an API connection is routed to them; otherwise each
@@ -106,7 +108,15 @@ In **Needs you**, `j`/`k` move the selection, `a` approves, `r` rejects with a r
 ## 4. Add an idea
 
 **New idea** on the Board, or `holt new`. Your ideas are `source: owner` and trusted, unlike research's or
-issues'. Give it a title and a few lines; the prioritise stage scores it against direction.md and sizes it.
+issues'. Give it a title and a few lines. The app opens the item and Holt answers at once with **Holt's take**:
+how it fits the direction, which items it overlaps, its effort, its risks and a sharper wording. A cheap model writes
+it (the `ask` route, else `build`) and it changes nothing.
+
+- **Build** approves it: Holt plans it, then builds, checks, reviews and merges each step. On an `api` route nothing
+  else needs your click; you hear back only on a failure or an irreversible step.
+- **Keep as idea** leaves it on the Board for later; **Drop** rejects it.
+
+`holt new` and the API create the idea without a take unless asked (`take: true`).
 
 ### Report a bug
 
@@ -140,12 +150,17 @@ When: an item failed verification N times and came to you.
 
 1. The card says what happened (checks failed, review asked for changes, a conflict with main, a temporary error)
    and what to do. Details holds the report; the item holds the check results and the work log.
-2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next worker; **split** the step,
-   which goes back to planning for that step only; **park** it with a reason; or **take** it yourself (flow 10).
+2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next worker; **Escalate**, which
+   retries it on the `plan` route (your frontier model) as your action; **split** the step, which goes back to
+   planning for that step only; **park** it with a reason; or **take** it yourself (flow 10). Unsure which? **Ask**
+   on the card first.
 3. On a build waiting for review, **Review yourself** opens its diff; click any line to comment, then **Request
    changes** sends those line comments to the work log for the next worker.
 
 ## 8. Approve a release
+
+Only when the project's config has `release: true` (the default for projects made before `release` existed).
+`holt init` writes `release: false`, so a new project ends the loop at merge and never asks.
 
 1. The release shows its items' reports and every irreversible decision it contains.
 2. Approve, and the foreman tags `vX.Y.Z`, publishes the generated changelog and closes the linked issues. Or hold
@@ -183,7 +198,7 @@ doesn't drain the limits you need.
 
 ## 11. Audit a sample
 
-About one item in ten (`audit.rate`) comes to Needs you for a deep look. Read its diff against its report and
+When `audit.rate` is above 0 (1 in 10 if unset; `holt init` writes 0), that share of merged items comes to Needs you for a deep look. Read its diff against its report and
 record `ok`, or `missed` with a note. `missed` tightens review for that risk level.
 
 ## From the phone
@@ -202,3 +217,14 @@ review · keep code**, which rechecks the existing branch and requests a new mod
 agent. Deterministic check output is attached to the reviewed commit. Returning an owner step to workers
 preserves its branch and restores its planned/queued state. Individual idea approvals remove the corresponding
 entry from any pending batch while leaving other ideas available.
+
+## 12. Ask
+
+**Ask** sits on every Needs you card, run, item and doc. Type the question; the answer appears there, newest first.
+
+- Holt builds the context in code, each part capped: for a run, its status, last events, diff stat and work-log
+  tail; for a card, its payload and run; for an item, its record and recent runs; for a doc, its text.
+- **Ask** runs on the cheap model (the `ask` route, else `build`). **Ask frontier** puts the same question to the
+  `plan` route, your frontier model, as your action.
+- Answers change nothing. To act, use the card's buttons.
+- Docs don't refresh on their own (that protects your draft), so reopen the doc to see its answer.
