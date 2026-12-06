@@ -94,6 +94,10 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let mut q=store.db.prepare("SELECT build_run,review_run,risk,mode,passed,caught FROM review WHERE project=?1 ORDER BY id DESC")?;
     let reviews=q.query_map([project],|r|Ok(json!({"build_run":r.get::<_,i64>(0)?,"review_run":r.get::<_,i64>(1)?,"risk":r.get::<_,String>(2)?,"mode":r.get::<_,String>(3)?,"passed":r.get::<_,bool>(4)?,"caught":r.get::<_,bool>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
+    // First-pass verified rate, tokens and cost per stage and agent (H-35).
+    let mut q=store.db.prepare("SELECT r.stage,r.agent,count(*),sum(r.status='merged'),sum(r.status='merged' AND r.tries=0),coalesce(sum(u.input),0),coalesce(sum(u.output),0),sum(u.cost) FROM run r LEFT JOIN (SELECT run,sum(input) input,sum(output) output,sum(cost_usd) cost FROM usage GROUP BY run) u ON u.run=r.id WHERE r.project=?1 AND r.agent IS NOT NULL AND r.agent NOT IN ('owner','verification') GROUP BY r.stage,r.agent ORDER BY r.stage,r.agent")?;
+    let route_stats=q.query_map([project],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"agent":r.get::<_,String>(1)?,"runs":r.get::<_,i64>(2)?,"merged":r.get::<_,i64>(3)?,"first_pass":r.get::<_,i64>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"cost_usd":r.get::<_,Option<f64>>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
     let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND julianday(coalesce(ended,?1))>=julianday('now','-1 day') ORDER BY id DESC LIMIT 1000")?;
     let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
@@ -176,7 +180,7 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     drop(store);
     Ok(
         json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"stages":stages,"projects_usage":projects_usage,"events":events,"run_details":details,"account_sessions":sessions,"routing_log":route_log,
-        "reviews":reviews,"health":foreman::health::view(core,project)?,"ready":records::ready::list(&path)?,
+        "reviews":reviews,"route_stats":route_stats,"health":foreman::health::view(core,project)?,"ready":records::ready::list(&path)?,
         "direction":std::fs::read_to_string(path.join(".factory/direction.md"))?,
         "decisions":foreman::report::decisions(&path)?,"budget_overhead":config.budget.overhead,
         "audit_rate":config.audit.rate,"limits":machine.limits,"sittings":machine.owner,
