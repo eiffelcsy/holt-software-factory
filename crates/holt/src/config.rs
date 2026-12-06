@@ -44,10 +44,17 @@ pub struct ProjectConfig {
     pub coverage: Option<Coverage>,
     #[serde(default)]
     pub findings: Vec<Findings>,
+    /// Ask the owner to approve a release once items are built; `false` makes merge the end of the loop.
+    #[serde(default = "default_release")]
+    pub release: bool,
 }
 
 fn default_base() -> String {
     "origin/main".into()
+}
+
+fn default_release() -> bool {
+    true
 }
 
 /// One entry under `checks`: a level's commands, or the `default` level's name.
@@ -218,6 +225,16 @@ impl ProjectConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_question_is_on_unless_turned_off() {
+        assert!(ProjectConfig::parse("checks: {quick: []}").unwrap().release);
+        assert!(
+            !ProjectConfig::parse("checks: {quick: []}\nrelease: false")
+                .unwrap()
+                .release
+        );
+    }
 
     #[test]
     fn otty_config_parses_and_extends_inline() {

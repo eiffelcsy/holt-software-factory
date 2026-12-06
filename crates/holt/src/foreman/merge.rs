@@ -219,7 +219,9 @@ pub(super) fn finish(
         .join(&r.project)
         .join(format!("{}.md", r.item));
     records::write_atomic(&out, &reports)?;
-    super::release::queue(core, &r.project)?;
+    if ProjectConfig::load(repo)?.release {
+        super::release::queue(core, &r.project)?;
+    }
     if ProjectConfig::load(repo)?.audit.sample(&r.item) {
         core.store()?.ask(
             &r.project,
