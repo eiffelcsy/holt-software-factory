@@ -300,7 +300,9 @@ route:
   prioritise: [claude:haiku, codex:mini]
   plan:       [claude:opus, codex]
   build:      [claude:opus, codex, gemini]
-  review:     { vendor: different_from_builder }
+  prereview:  [deepseek]         # optional cheap first pass; the frontier reviewer sees only what it passes
+  review:     [claude:sonnet]    # normal risk; or { vendor: different_from_builder }
+  review_guarded: [claude:opus]  # guarded or irreversible; falls back to `review`
 needs:                            # per stage or check level: labels a runner must have
   smoke: [macos]
   hil:   [device:nrf52-dk]
@@ -428,8 +430,13 @@ Agent review, by risk only:
 | Risk | Review |
 | --- | --- |
 | low | none beyond checks |
-| normal | one cheap model: the diff and done_when only |
-| guarded or irreversible | strong model from another vendor, plus a security pass |
+| normal | `route.prereview` (cheap) first, then `route.review`: the diff, done_when and steps only, a few turns |
+| guarded or irreversible | the same cheap pass, then `route.review_guarded` from another vendor, free to read the repo, plus a security pass |
+
+A review gets the diff, the item's outcomes and steps and a one-line check result, never the whole backlog or the
+check log. Every finding carries a `fix` the cheap builder can apply. A re-review of the same step gets the diff
+since the last failed review and those findings, and checks only that they are fixed and nothing new broke. Two
+failed frontier reviews of one step go to the owner instead of a third.
 
 Every review records what it caught. A review that catches nothing real in `review.prune_after` runs at a risk
 level is switched off for that level; a rise in missed bugs (§10) switches it back on.
@@ -794,6 +801,10 @@ Research proposes at least half new capabilities toward the Vision, looked up ag
 one test, evidence or review-hygiene idea per batch.
 Asking for a brain stage again replaces a run the owner stopped (`interrupted`); a queued or working one still
 refuses the second request.
+
+Review cost (S–M): reviews were 82% of frontier spend (Opus, ~100 KB each, ~4 per merged step). Trim the packet,
+cap normal-risk turns, route review by risk (`prereview`, `review`, `review_guarded`), require a `fix` per finding,
+re-review only the delta, and send a step's second failed frontier review to the owner.
 
 Debug tab (S): the owner describes a bug like chatting with an agent. A bug is an idea marked `bug: true`, not a new
 `kind` (kind changes to `plan` when planned; the mark stays). `new_item` takes `bug` and returns the new id; the app

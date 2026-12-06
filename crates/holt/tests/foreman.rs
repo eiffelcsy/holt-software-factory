@@ -1597,10 +1597,9 @@ fn existing_review_trial(failing: bool) {
             request["later_steps"][0]["title"],
             "Document the result in README"
         );
-        assert!(request["verification"]["output"]
-            .as_str()
-            .unwrap()
-            .contains("VERIFIED"));
+        // The reviewer gets the verdict bound to the commit, not the check log.
+        assert_eq!(request["verification"]["passed"], true);
+        assert!(request["verification"]["output"].is_null());
         let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
         assert_eq!(item["record"]["status"], "building");
         assert_eq!(item["record"]["steps"][0]["status"], "built");

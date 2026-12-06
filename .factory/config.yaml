@@ -38,6 +38,12 @@ irreversible:
 route:
   build:
   - deepseek
+  prereview:
+  - deepseek
+  review:
+  - claude:sonnet
+  review_guarded:
+  - claude:opus
 git:
   merge: pr
   adapter: holt-host-github
