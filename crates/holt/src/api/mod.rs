@@ -1063,6 +1063,28 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 ],
             )?;
             core.store()?.event(Some(&name), method, "owner edit")?;
+            // The owner's own idea gets an immediate response (H-36); the app asks for it with `take: true`.
+            if let Some(id) = created.as_ref().filter(|_| {
+                p["take"] == true
+                    && !p["bug"].as_bool().unwrap_or(false)
+                    && p.get("kind").map_or(true, |k| k == "idea")
+            }) {
+                let route = if config::ProjectConfig::load(&path)?
+                    .route
+                    .contains_key("ask")
+                {
+                    "ask"
+                } else {
+                    "build"
+                };
+                foreman::stage::enqueue_owner(
+                    core,
+                    &name,
+                    &format!("@take:item:{id}"),
+                    "take",
+                    &json!({"target":format!("item:{id}"),"idea":{"title":p["title"],"body":p["body"]},"route":route}),
+                )?;
+            }
             core.notify();
             Ok(created.map_or(json!(true), |id| json!({"id": id})))
         }
@@ -1441,6 +1463,59 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             )?;
             Ok(json!(true))
         }
+        "ask" => {
+            let (name, path) = project(core, p)?;
+            let target = required(p, "target")?;
+            let question = required(p, "question")?.trim();
+            ensure!(
+                !question.is_empty() && question.chars().count() <= 2000,
+                "ask a question of at most 2000 characters"
+            );
+            let frontier = p["frontier"] == true;
+            let context = ask_context(core, &name, &path, target)?;
+            // Cheap by default; Ask frontier runs on the plan route, the brain (H-37).
+            let route = if frontier {
+                "plan"
+            } else if config::ProjectConfig::load(&path)?
+                .route
+                .contains_key("ask")
+            {
+                "ask"
+            } else {
+                "build"
+            };
+            let id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                &format!("@ask:{target}"),
+                "ask",
+                &json!({"target":target,"question":question,"context":context,"route":route,"frontier":frontier}),
+            )?;
+            core.store()?.event(Some(&name), "ask", target)?;
+            Ok(json!({"run":id}))
+        }
+        "answers" => {
+            let (name, _) = project(core, p)?;
+            let rows: Vec<Value> = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .filter(|r| r.project == name && matches!(r.stage.as_str(), "take" | "ask"))
+                .take(100)
+                .map(|r| {
+                    let request: Value = std::fs::read_to_string(
+                        core.home.join("requests").join(format!("{}.json", r.id)),
+                    )
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(Value::Null);
+                    json!({"run":r.id,"stage":r.stage,"status":r.status,"summary":r.summary,"agent":r.agent,
+                        "target":request["target"],"question":request["question"],
+                        "frontier":request["frontier"],"answer":request["answer"]})
+                })
+                .collect();
+            Ok(json!(rows))
+        }
         "answer" => answer(core, p),
         "import_issues" => {
             let (name, _) = project(core, p)?;
@@ -1461,6 +1536,103 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         _ => anyhow::bail!("unknown method {method}"),
     }
+}
+fn head(text: &str, chars: usize) -> String {
+    text.chars().take(chars).collect()
+}
+fn tail(text: &str, chars: usize) -> String {
+    let all: Vec<char> = text.chars().collect();
+    all[all.len().saturating_sub(chars)..].iter().collect()
+}
+/// What an Ask may see about one surface: built in code, each part capped, never the whole board (H-37).
+fn ask_context(core: &Foreman, name: &str, path: &Path, target: &str) -> Result<Value> {
+    let (kind, id) = target
+        .split_once(':')
+        .context("target is kind:id, e.g. run:12")?;
+    let store = core.store()?;
+    let run_context = |run_id: i64| -> Result<Value> {
+        let run = store
+            .runs(false)?
+            .into_iter()
+            .find(|r| r.id == run_id && r.project == name)
+            .context("unknown run")?;
+        let mut q = store.db.prepare(
+            "SELECT at,kind,to_status,detail FROM event WHERE run=?1 ORDER BY id DESC LIMIT 30",
+        )?;
+        let events: Vec<Value> = q
+            .query_map([run_id], |r| {
+                Ok(
+                    json!({"at":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,
+                    "to":r.get::<_,Option<String>>(2)?,
+                    "detail":r.get::<_,Option<String>>(3)?.map(|d| tail(&d, 2000))}),
+                )
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let (diffstat, work_log) = match run.branch.as_deref() {
+            Some(branch) if run.stage == "build" => (
+                git::git(
+                    path,
+                    &[
+                        "diff",
+                        "--stat",
+                        &format!("main...{branch}"),
+                        "--",
+                        ".",
+                        ":!.factory",
+                    ],
+                )
+                .unwrap_or_default(),
+                git::git(
+                    path,
+                    &[
+                        "show",
+                        &format!("{branch}:.factory/work/{}.md", branch.replace('/', "-")),
+                    ],
+                )
+                .unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        Ok(
+            json!({"run":run,"events":events,"diffstat":tail(&diffstat, 4000),"work_log":tail(&work_log, 6000)}),
+        )
+    };
+    Ok(match kind {
+        "run" => run_context(id.parse().context("run id")?)?,
+        "need" => {
+            let (need, item, step, payload): (String, Option<String>, Option<u32>, String) =
+                store.db.query_row(
+                    "SELECT kind,item,step,payload FROM needs_you WHERE id=?1 AND project=?2",
+                    params![id.parse::<i64>().context("need id")?, name],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+            let payload: Value = serde_json::from_str(&payload)?;
+            let run = payload["run"].as_i64().map(run_context).transpose()?;
+            json!({"need":need,"item":item,"step":step,"payload":tail(&payload.to_string(), 12000),"run":run})
+        }
+        "item" => {
+            let (file, item) = records::item::load(path)?
+                .into_iter()
+                .find(|(_, i)| i.id == id)
+                .context("unknown item")?;
+            let runs: Vec<Value> = store
+                .runs(false)?
+                .into_iter()
+                .filter(|r| r.project == name && r.item == item.id)
+                .take(10)
+                .map(|r| json!({"id":r.id,"step":r.step,"stage":r.stage,"status":r.status,"summary":r.summary,"agent":r.agent,"tries":r.tries}))
+                .collect();
+            json!({"record":head(&std::fs::read_to_string(file)?, 12000),"runs":runs})
+        }
+        "doc" => {
+            ensure!(
+                id.starts_with("docs/") && id.ends_with(".md") && !id.contains(".."),
+                "unknown doc"
+            );
+            json!({"path":id,"text":head(&std::fs::read_to_string(path.join(id))?, 16000)})
+        }
+        _ => anyhow::bail!("ask about a run, need, item or doc"),
+    })
 }
 fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
     let id = p["id"].as_i64().context("answer id")?;
@@ -1819,6 +1991,18 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     "UPDATE run SET retry_note=?2 WHERE id=?1",
                     params![run_id, retry_note],
                 )?;
+            }
+            if p["escalate"] == true {
+                // The owner sends this step to the frontier: the plan route, started as an owner action (§7.9).
+                let file = core.home.join("requests").join(format!("{run_id}.json"));
+                let mut request: Value = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                request["route"] = json!("plan");
+                records::write_atomic(&file, &request.to_string())?;
+                core.store()?.owner_start(run_id)?;
             }
         }
     }
