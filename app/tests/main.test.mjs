@@ -9,7 +9,7 @@ async function app({search=''}={}) {
  const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',value:'',hidden:false,disabled:false,open:false,returnValue:'',dataset:{},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},removeEventListener(type){delete this.listeners[type];},setAttribute(){},querySelector(){return null;},showModal(){this.open=true;},close(value){this.open=false;if(value!==undefined)this.returnValue=value;this.listeners.close?.({target:this});},focus(){}});return nodes.get(selector);};
  const record={id:'D-1',title:'Add an About section <img src=x>',kind:'plan',status:'planned',source:'owner',impact:'H',effort:'S',done_when:['Tests pass'],steps:[{n:1,title:'Build and verify',effort:'S',status:'planned'}]};
  const calls=[];
- const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
+ const responses={status:{projects:[{name:'demo',paused:true}],runs:[]},runs:[],needs_you:[],usage:[],pending_needs:0,items:[record],answers:[],item:{record,text:'---\nid: D-1\n---\nUser context'},machine_config:{agents:{},accounts:{},runners:{},devices:{}},ui_snapshot:{at:"2026-12-01T10:00Z",accounts:[],samples:[],run_details:[],events:[],health:{history:[]},ready:[],reviews:[],direction:"# Direction\n\n## Vision\nTest\n## Pillars\n- **Clarity**: test\n## Now\nTest\n## Never\nNone\n"},ui_item:{evidence:[],history:"",report:""},docs:[],agents_status:{},route_snapshot:{},adapter_status:{installed:true,signed_in:true,version:"1.2.3"},resume:true};
  const context=vm.createContext({console,setTimeout,clearTimeout,URLSearchParams,location:{search},document:{body:{classList:{add(){}}},querySelector:node,querySelectorAll:selector=>{const all=[...nodes.values()];if(selector==='[data-action]')return all.filter(n=>n.dataset?.action);const core=selector.replace('[data-account=','').split(']')[0].replaceAll('"','');if(selector==='[data-account]')return all.filter(n=>n.dataset?.account);const m=selector.match(/\[data-account="?([^\]"=]+)\"?\]\[data-field="?([^\]"=]+)\"?\]/);if(m)return all.filter(n=>n.dataset?.account===m[1]&&n.dataset?.field===m[2]);return all.filter(n=>n.dataset?.account===core);},addEventListener(type,fn){listeners.set(type,fn);}},window:{__TAURI__:{core:{invoke:async(command,args)=>{
   calls.push([command,structuredClone(args)]);if(command!=='api')return;
   if(args.method==='set_agent_enabled'){
@@ -712,4 +712,34 @@ test('failed cards say what happened and what to do, and a conflict retry carrie
  const pending=hooks.act('answer',{dataset:{id:'1',answer:'approve',note:'true',noteValue:'Rebase this branch onto main'}});
  assert.equal(node('#question-input').value,'Rebase this branch onto main');node('#question').close('ok');await pending;
  const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.equal(sent.answer,'retry');assert.equal(sent.note,'Rebase this branch onto main');
+});
+test('a new idea asks for Holt\'s take and opens it with Build, Keep and Drop',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.new_item={id:'D-1'};responses.move_item=true;
+ node('#new-idea').onclick();node('#editor-text').value='Faster reviews\nCut review cost';await node('#editor-save').onclick();
+ const created=calls.find(([,a])=>a?.method==='new_item')[1].params;assert.equal(created.take,true);assert.equal(created.title,'Faster reviews');
+ assert.equal(hooks.state.view,'item');
+ hooks.state.answers=[{run:9,stage:'take',status:'merged',target:'item:D-1',agent:'deepseek',answer:{fit:'Fits <b>leverage</b>',overlaps:['D-1'],effort:'S',risks:['Touches review'],rewrite:'Route reviews to the cheap model'}}];
+ responses.item.record.status='idea';await hooks.openItem('D-1');
+ const html=node('#content').innerHTML;assert.match(html,/Holt's take/);assert.match(html,/Fits &lt;b&gt;leverage/);assert.match(html,/Route reviews to the cheap model/);assert.match(html,/data-action="approve-idea"/);assert.match(html,/>Build</);assert.match(html,/data-action="drop-idea"/);
+ await hooks.act('drop-idea',{});const drop=calls.find(([,a])=>a?.method==='move_item')[1].params;assert.equal(drop.status,'rejected');assert.equal(drop.id,'D-1');
+});
+test('Ask sends the target and question, and shows the answer in place',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.ask={run:11};
+ await hooks.openItem('D-1');assert.match(node('#content').innerHTML,/data-action="ask"/);
+ const pending=hooks.act('ask',{dataset:{target:'item:D-1',frontier:'true'}});node('#question-input').value='Why is this blocked?';node('#question').close('ok');await pending;
+ const sent=calls.find(([,a])=>a?.method==='ask')[1].params;assert.deepEqual([sent.target,sent.question,sent.frontier],['item:D-1','Why is this blocked?',true]);
+ hooks.state.answers=[{run:11,stage:'ask',status:'merged',target:'item:D-1',question:'Why is this blocked?',agent:'claude',frontier:true,answer:{answer:'It waits on <D-2>.'}}];
+ await hooks.openItem('D-1');const html=node('#content').innerHTML;assert.match(html,/It waits on &lt;D-2&gt;\./);assert.match(html,/frontier/);
+});
+test('a failed step offers Escalate, which retries it on the frontier route',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.answer=true;
+ const need={id:3,project:'demo',kind:'failed',item:'D-1',step:1,payload:{run:8,report:'standard failed'},created:'2026-12-01T10:00:00Z'};
+ responses.needs_you=[need];hooks.state.needs=[need];await hooks.act('go-bridge',{});
+ assert.match(node('#content').innerHTML,/data-action="escalate"/);assert.match(node('#content').innerHTML,/data-target="need:3"/);
+ await hooks.act('escalate',{dataset:{id:'3'}});
+ const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual([sent.id,sent.answer,sent.escalate],[3,'retry',true]);
+});
+test('Health shows first-pass rate and cost per route',async()=>{
+ const {node,hooks}=await app();hooks.state.telemetry.route_stats=[{stage:'build',agent:'deepseek',runs:4,merged:2,first_pass:1,input:1000,output:500,cost_usd:0.0123}];
+ await hooks.act('view',{dataset:{view:'health'}});const html=node('#content').innerHTML;assert.match(html,/deepseek/);assert.match(html,/50%/);assert.match(html,/\$0\.01/);
 });
