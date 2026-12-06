@@ -1338,7 +1338,7 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
         .unwrap();
     let started: Option<i64> = db
         .query_row(
-            "SELECT min(id) FROM event WHERE run=?1 AND to_status IN ('starting','running')",
+            "SELECT max(id) FROM event WHERE run=?1 AND to_status IN ('starting','running')",
             [run],
             |r| r.get(0),
         )
