@@ -2,25 +2,61 @@
 
 ## Vision
 
-A lean, fully local software factory, one developer per machine, where a frontier model on the owner's own subscription (Claude, GPT or Gemini through its harness/CLI) does the thinking, and cheap, small models (an API flash model through OpenCode now, a local model later) do the building. Each plan, decision and check is shaped so a small model can carry it out right the first time. The developer's attention stays on the highest-level ideas and design decisions.
+Holt is the owner's coding-agent loop (implement, review, find the next idea, fix what broke) driven by buttons
+instead of prompts. It is cheaper than prompting a frontier model directly because each step goes to the cheapest
+model that can do it. A frontier model on the owner's own subscription (Claude, GPT or Gemini through its CLI)
+plans, finds ideas and handles escalations. Cheap models (an API flash model through OpenCode now, a local model
+later) build, review and answer questions. One developer per machine, fully local. The owner never has to chat
+with an agent to get work done. Every surface still answers "why?" and "what now?" in place, and every idea the
+owner writes gets an immediate response.
 
 ## Pillars
 
-- **trust**: Deterministic checks, explicit owner gates and inspectable evidence, so cheaper models and higher throughput never trade away correctness. A small model's output is accepted on checks and evidence, never on its own claim.
-- **leverage**: Get the most out of cheap and small models by giving them frontier-made plans and decisions. Planning, direction, research, prioritisation and failure diagnosis are brain work for the frontier model. Builds and per-step reviews are muscle work for the cheap model. Choose every change by useful verified output per unit of cost and usage. (Owner-directed. Replaces 'throughput' and keeps its efficiency rule: always focus on useful output per unit of usage.)
-- **lean**: Small changes, bounded model work, portable adapters, and no process without a token budget. Vendor and model differences stay in adapters and generated files, never in the core. Holt runs locally, one developer per machine, with no hosted dependency. (Owner-directed invariant.)
-- **usable**: Best-in-class ease of use of the whole platform (app, CLI and foreman), with functionality and flexibility kept at their peak. That includes making the brain/muscle routing easy to see and steer. (Owner-directed. Inferred that it now ranks just below leverage.)
+- **usable**: The owner's daily loop is four verbs: Build, Review, Ideas, Fix. Each is one click from where the owner
+  is looking, and each shows its result where the click was made. Anything that adds a step, a view or a wait
+  between the owner and a merged change has to justify itself against the plain prompting loop it replaces.
+  (Owner-directed, 2026-12-07: usable now means the loop.)
+- **leverage**: Frontier tokens go only where a cheap model fails or where judgment pays: plans, ideas, escalations.
+  Builds, per-step reviews, answers and idea responses run on cheap models by default. Choose every change by
+  useful verified output per unit of cost and usage. (Owner-directed.)
+- **trust**: Deterministic checks, the irreversible-change gate and inspectable evidence. A cheap model's work is
+  accepted on checks and evidence, never on its own claim. Trust comes from checks, not from extra approvals.
+- **lean**: Each stage loads a small, fixed context with a token cap, never the whole board. Plans are short: exact
+  files, functions and the check, enough for a small model to finish in one try. Structure exists only for work
+  that repeats. Process with no measured payoff is off by default or cut. Vendor and model differences stay in
+  adapters and generated files. (Owner-directed invariant.)
 
 ## Now
 
-Already in place: H-15's brain/muscle split has shipped. That covers account billing (subscription or api), split autonomy, owner and auto run triggers, and the rule that no auto run lands on a subscription. H-31 (Needs you details stay open or closed) and H-33 (unique sandbox temp folders) are built. H-18 and H-19 are built as the deterministic agent-switch and bounded soak evidence. The Tauri app exists, and H-10 only needs its owner-held verification and signing. Do not rebuild it. H-20 to H-24, H-27 and H-30 are rejected and stay closed.
+Finish first, because they serve the loop: H-32 (Diagnose failed runs: the seed of Fix and Ask), H-34 (a stop
+holds only that step) and H-26 (steer a running worker). H-28 (Undo merge) waits behind the list below: it is not on the loop.
 
-Finish first: these items are part-built, each with step 1 building and its later steps planned. H-25 (line-comment review, 1 of 3 steps), H-26 (Redirect a running worker, 1 of 2), H-28 (Undo merge, 1 of 2), H-29 (keyboard triage and ⌘K, 1 of 2) and H-32 (Diagnose failed runs, 1 of 4). H-32 matters most for leverage: it is the frontier brain's way into a cheap model's failures. Its auto-queued diagnose already respects H-15. H-34 (a stop holds only that step) is still an unplanned idea.
+Next, in this order (SPEC §15):
+1. **H-35 Cheap muscle, daily.** Builds and per-step reviews run on an API model through OpenCode by default, with
+   first-pass verified rate and cost per route recorded. Until this works daily, Holt costs more than prompting.
+2. **H-36 Instant idea response.** New idea answers at once, in place: fit with the direction, overlap with named
+   items, rough size, risks, sharper wording. Buttons: Build, Keep, Drop. The owner's ideas skip the batch review.
+3. **H-37 Ask anywhere.** Every card, run, item and doc has Ask. The answer comes from a fixed context bundle on a
+   cheap model, with Ask frontier as a second click.
+4. **H-38 One-click Build.** One click takes an idea through plan, build, checks, review and merge. On API
+   accounts it flows without further clicks; it stops at the first failure, with Fix.
+5. **H-39 Stage context contracts.** Each stage gets a fixed input list and a token cap. Measure tokens per stage
+   before and after.
+6. **H-40 Lean defaults.** Sittings off (ask at once), release approval optional, audit sampling off,
+   cross-vendor guarded review and health auto-actions opt-in.
 
-Not yet built, next in order: (1) An OpenCode agent adapter, so that an API flash model (for example deepseek v4.1 flash, account `billing: api`) can run build and per-step review. The repo has no OpenCode code yet (checked by search). Keep it endpoint-agnostic, so a later local model is a config change and not new core code. (2) Tighter plan-stage output, so each step names exact files, functions and checks, sized for a small model to finish in one try. (3) First-pass verified rate and cost per route. Inferred: H-9 health records only project-wide `revert_rate` and `tokens_per_shipped_item` today, nothing per route. Use that data to offer escalation of a step that keeps failing. Under H-15 that escalation is a Diagnose or Start now button for the frontier subscription, never an automatic run.
+Owner decision pending: **H-41 Attended chain.** One click runs one item's whole chain on the subscription while
+the owner is at the machine, stopping at the first failure. Today's rule (§1.10, §7.9) forbids chaining
+subscription runs. It stays until the owner decides.
 
-Keep self-hosting Holt as the proving ground, with Claude Code on the owner's subscription as the brain. Owner-held, inferred from the item records: H-17 step 3 (the live Claude fixture capture), H-10 signing and notarisation, H-13 physical-device HIL, the H-4/H-5/H-7 milestone verifications, and live-model calibration.
+Keep self-hosting Holt as the proving ground. Owner-held acceptance stays in the item records: H-17 step 3, H-10
+signing, H-13 physical devices, the H-4/H-5/H-7 verifications, and live-model calibration.
 
 ## Never
 
-Never expose credentials in prompts, bypass an owner gate, or claim unverified acceptance. Never spend subscription accounts on unattended work. Escalation from a cheap model to a frontier subscription is always an owner action. Never make Holt depend on a hosted service beyond the model APIs the owner configures, or share one machine across developers. Never hard-code a vendor or model in the core. Never sacrifice functionality and flexibility for ease of use, or correctness for cheaper tokens.
+Never expose credentials in prompts, bypass the irreversible-change gate, or claim unverified acceptance. Never
+spend subscription accounts on unattended work. Escalation from a cheap model to a frontier subscription is always
+an owner action. Never make Holt depend on a hosted service beyond the model APIs the owner configures, or share
+one machine across developers. Never hard-code a vendor or model in the core. Never trade correctness for cheaper
+tokens. Never add a gate, view or record kind that the plain prompting loop would not need, unless a measured
+failure calls for it.

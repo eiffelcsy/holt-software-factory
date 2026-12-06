@@ -570,6 +570,38 @@ The canonical milestone plans, implementation detail and acceptance evidence liv
 [.factory/items/](.factory/items/). See the [generated roadmap](.factory/views/roadmap.md),
 [build conventions](docs/building.md) and [code layout](docs/architecture.md).
 
+### Next: the loop as buttons (direction of 2026-12-07)
+
+Holt replaces the owner's prompting loop (implement, review, find ideas, fix) with four one-click verbs, and makes it
+cheaper by routing each step to the cheapest model that can do it. Each milestone below also updates the sections
+it changes (§5, §7.9, §13, `docs/user-flows.md`). Finish H-32, H-34 and H-26 first; H-28 waits.
+
+- **H-35 Cheap muscle, daily (M).** Route build and per-step review to an `api` connection through
+  `holt-agent-opencode` by default when one exists. Record first-pass verified rate and cost per route, and offer
+  **Escalate** (an owner action on the frontier) for a step that keeps failing. Done when a real step of this repo
+  builds, passes review and merges on the API model with no subscription run.
+- **H-36 Instant idea response (S–M).** `new_item` from the owner queues a read-only `take` stage on the cheapest
+  routed model. Its input is the idea, the direction and the titles and statuses of open items (titles only). It
+  answers `{fit, overlaps:[id], effort, risks, rewrite}`, shown in place with **Build**, **Keep** and **Drop**.
+  The owner's ideas skip the idea-review batch; research ideas keep it.
+- **H-37 Ask anywhere (M).** An **Ask** box on Needs you cards, runs, items and docs. Each surface has a fixed
+  context bundle built in code (for a run: report, check output, diff stat, work-log tail) under a token cap. The
+  answer runs on a cheap model and is shown in place and kept on the record; **Ask frontier** is a second owner
+  click. H-32's diagnose is one fixed question on the same path.
+- **H-38 One-click Build (M).** **Build** on an idea runs plan, build, checks, review and merge. Steps on `api`
+  accounts continue with no further click. The chain stops at the first failure with **Fix** (diagnose, then the
+  matching action). Plans name exact files, functions and the check for each step, with no prose done_when beyond
+  what a check can test.
+- **H-39 Stage context contracts (S–M).** Each stage declares its inputs and a token cap in code. Brain-stage
+  prompts drop the dump of every item header (`stage.rs`). Done when tokens per stage are recorded before and after.
+- **H-40 Lean defaults (S).** New projects: sittings off (ask at once), release approval optional (merged counts as
+  shipped when off), `audit.rate: 0`, and cross-vendor guarded review and health auto-actions opt-in.
+- **H-41 Attended chain (S, owner decision pending).** One click runs one item's whole chain on a subscription
+  while the owner is present, stopping at the first failure. This needs §1.10 and §7.9 changed; until the owner
+  decides, it is not built.
+
+### Log of built slices
+
 H-1–H-3 are built. H-4–H-13 have implemented slices with remaining acceptance held explicitly in their records.
 Real Codex demo planning, builds, checks, local merges and owner release tagging passed on 2026-12-01.
 External account setup, physical devices and signed distribution still need their corresponding environment.
