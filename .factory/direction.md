@@ -28,22 +28,14 @@ owner writes gets an immediate response.
 
 ## Now
 
-Finish first, because they serve the loop: H-32 (Diagnose failed runs: the seed of Fix and Ask), H-34 (a stop
-holds only that step) and H-26 (steer a running worker). H-28 (Undo merge) waits behind the list below: it is not on the loop.
+Built on 2026-12-07 (SPEC §15): Holt's take on every new owner idea with Build, Keep and Drop (H-36); Ask and Ask
+frontier on every card, run, item and doc (H-37); Build as the idea's one click (H-38); Escalate on a failed build
+and a Routes table of first-pass rate and cost per stage and agent (H-35); the compact board in brain prompts
+(H-39); `release: false` and `audit.rate: 0` for new projects (H-40).
 
-Next, in this order (SPEC §15):
-1. **H-35 Cheap muscle, daily.** Builds and per-step reviews run on an API model through OpenCode by default, with
-   first-pass verified rate and cost per route recorded. Until this works daily, Holt costs more than prompting.
-2. **H-36 Instant idea response.** New idea answers at once, in place: fit with the direction, overlap with named
-   items, rough size, risks, sharper wording. Buttons: Build, Keep, Drop. The owner's ideas skip the batch review.
-3. **H-37 Ask anywhere.** Every card, run, item and doc has Ask. The answer comes from a fixed context bundle on a
-   cheap model, with Ask frontier as a second click.
-4. **H-38 One-click Build.** One click takes an idea through plan, build, checks, review and merge. On API
-   accounts it flows without further clicks; it stops at the first failure, with Fix.
-5. **H-39 Stage context contracts.** Each stage gets a fixed input list and a token cap. Measure tokens per stage
-   before and after.
-6. **H-40 Lean defaults.** Sittings off (ask at once), release approval optional, audit sampling off,
-   cross-vendor guarded review and health auto-actions opt-in.
+Finish next: H-32 step 4 (the Diagnose button and one action per cause), H-34 and H-26. Then what H-35 to H-40 left:
+an Escalate offer driven by a route's measured first-pass rate, a token cap per stage, and turning this project's
+own release and audit off if they cost more than they catch. H-28 (Undo merge) waits: it is not on the loop.
 
 Owner decision pending: **H-41 Attended chain.** One click runs one item's whole chain on the subscription while
 the owner is at the machine, stopping at the first failure. Today's rule (§1.10, §7.9) forbids chaining
