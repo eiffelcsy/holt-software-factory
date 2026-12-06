@@ -533,6 +533,28 @@ fn build_trial(gated: bool, hosted: bool, park: bool) {
     let home = d.path().join("home");
     let project = d.path().join("trial");
     repo(&project);
+    if !gated && !hosted {
+        // `holt init` asks no release question in new projects; this trial exercises the release gate.
+        std::fs::create_dir_all(project.join(".factory")).unwrap();
+        std::fs::write(
+            project.join(".factory/config.yaml"),
+            "checks: {quick: [], standard: [{extends: quick}]}\nrelease: true\n",
+        )
+        .unwrap();
+        git(&project, &["add", "."]);
+        git(
+            &project,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "release fixture",
+            ],
+        );
+    }
     if gated {
         std::fs::create_dir_all(project.join(".factory")).unwrap();
         std::fs::write(project.join(".factory/config.yaml"),"checks: {quick: [], standard: [{extends: quick}]}\nrisk: {guarded: [result.txt]}\nirreversible: {paths: [result.txt]}\n").unwrap();

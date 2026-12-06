@@ -187,20 +187,22 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 [run.id],
                 |r| r.get(0),
             )?;
+            let route = build_route(&core.home, run.id);
             let (selected, due) =
-                select_with_pace(core, &machine, &config, "build", &effort, None, force_start)?;
+                select_with_pace(core, &machine, &config, &route, &effort, None, force_start)?;
             wait = wait.min(due);
             let Some(selected) = selected else {
-                let eligible = match config.route.get("build") {
+                let eligible = match config.route.get(route.as_str()) {
                     Some(crate::config::AgentRoute::Agents(names)) => names.iter().any(|n| {
                         machine
                             .agents
                             .get(n.split(':').next().unwrap_or(n))
                             .is_some_and(|agent| {
                                 agent.enabled
-                                    && agent.stages.as_ref().map_or(true, |stages| {
-                                        stages.iter().any(|stage| stage == "build")
-                                    })
+                                    && agent
+                                        .stages
+                                        .as_ref()
+                                        .map_or(true, |stages| stages.contains(&route))
                             })
                     }),
                     _ => machine.agents.values().any(|agent| {
@@ -208,12 +210,12 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                             && agent
                                 .stages
                                 .as_ref()
-                                .map_or(true, |stages| stages.iter().any(|stage| stage == "build"))
+                                .map_or(true, |stages| stages.contains(&route))
                     }),
                 };
                 core.waiting(
                     run.id,
-                    &if eligible && !force_start && !api_route(&machine, &config, "build", None) {
+                    &if eligible && !force_start && !api_route(&machine, &config, &route, None) {
                         "No api account in the build route; press Start now to run it on your subscription".into()
                     } else if eligible {
                         format!(
@@ -267,6 +269,15 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
         }
     }
     Ok(wait)
+}
+
+/// The route a build run uses: `build`, or the one an owner escalation stored in its request file (§7.8).
+pub fn build_route(home: &std::path::Path, run: i64) -> String {
+    std::fs::read_to_string(home.join("requests").join(format!("{run}.json")))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value["route"].as_str().map(String::from))
+        .unwrap_or_else(|| "build".into())
 }
 
 /// True when some enabled account in the stage's route may run automatically.
@@ -659,5 +670,24 @@ mod tests {
             "review",
             None
         ));
+    }
+
+    #[test]
+    fn build_route_defaults_to_build_and_follows_an_escalation() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(build_route(dir.path(), 7), "build");
+        std::fs::create_dir_all(dir.path().join("requests")).unwrap();
+        std::fs::write(
+            dir.path().join("requests/7.json"),
+            r#"{"builder_adapter":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(build_route(dir.path(), 7), "build");
+        std::fs::write(
+            dir.path().join("requests/7.json"),
+            r#"{"builder_adapter":"x","route":"plan"}"#,
+        )
+        .unwrap();
+        assert_eq!(build_route(dir.path(), 7), "plan");
     }
 }
