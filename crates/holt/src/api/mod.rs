@@ -257,7 +257,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         | "prioritise"
                         | "plan"
                         | "build"
+                        | "prereview"
                         | "review"
+                        | "review_guarded"
                         | "repair"
                 ),
                 "unknown routing stage"
