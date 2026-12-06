@@ -446,7 +446,10 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         .account
         .as_deref()
         .is_some_and(|a| machine.billing(a) == crate::config::Billing::Subscription);
-    if attempt < tries && !budget_stop && !subscription {
+    // A check that fails only in files outside this branch is likely main's bug, not the worker's:
+    // diagnose it instead of spending another blind retry.
+    let diagnose = check_outside_diff(core, &run, detail);
+    if attempt < tries && !budget_stop && !subscription && !diagnose {
         core.store()?.db.execute(
             "UPDATE run SET force_start=0,owner_at=NULL WHERE id=?1",
             [id],
@@ -468,8 +471,110 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
                 params![need, crate::state::now()],
             )?;
         }
+        if diagnose {
+            let _ = queue_diagnose(core, &run, need, detail);
+        }
     }
     Ok(())
+}
+/// Queue the read-only diagnose stage as auto work; H-15 keeps it off subscriptions, so it either
+/// runs on an api account or waits for the owner's Diagnose button.
+fn queue_diagnose(core: &Foreman, run: &crate::state::Run, need: i64, report: &str) -> Result<()> {
+    let request = {
+        let store = core.store()?;
+        let repo = store.project_path(&run.project)?;
+        super::stage::diagnose_request(&repo, &store, need, run, serde_json::json!(report))?
+    };
+    super::stage::enqueue(core, &run.project, &run.item, "diagnose", &request)?;
+    Ok(())
+}
+/// The failing files named by a `holt check` report, preferring the first failing check's output.
+fn failing_files(worktree: &Path, report: &str) -> Vec<String> {
+    let Some(section) = first_failing_section(report) else {
+        return Vec::new();
+    };
+    let files = named_files(worktree, section);
+    if files.is_empty() {
+        named_files(worktree, report)
+    } else {
+        files
+    }
+}
+/// The output printed between the first failing check's header and the next check or the summary.
+fn first_failing_section(report: &str) -> Option<&str> {
+    let name = report.lines().find_map(|line| {
+        let rest = line.strip_prefix("✗ ")?;
+        let (name, _) = rest.rsplit_once(" (")?;
+        Some(name.trim())
+    })?;
+    let header = format!("▶ {name}:");
+    let start = report.find(header.as_str())?;
+    let after = &report[start + header.len()..];
+    let after = after.split_once('\n').map_or(after, |(_, rest)| rest);
+    let end = after
+        .find("\n▶ ")
+        .into_iter()
+        .chain(after.find("\n── check ──"))
+        .min()
+        .unwrap_or(after.len());
+    Some(&after[..end])
+}
+/// Existing repo files named in a chunk of check output, with `file://`, absolute paths and line
+/// and column suffixes reduced to a repo-relative path.
+fn named_files(worktree: &Path, text: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for token in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\'' | '`' | '<' | '>'
+            )
+    }) {
+        let token = token.trim_start_matches("file://");
+        let path = token.split(':').next().unwrap_or("");
+        let rel = if Path::new(path).is_absolute() {
+            match Path::new(path).strip_prefix(worktree) {
+                Ok(rel) => rel,
+                Err(_) => continue,
+            }
+        } else {
+            Path::new(path)
+        };
+        let rel = rel
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .to_string();
+        if rel.is_empty() || files.contains(&rel) {
+            continue;
+        }
+        if worktree.join(&rel).is_file() {
+            files.push(rel);
+        }
+    }
+    files
+}
+/// True when a build fails a check naming only files outside this branch's diff against main.
+fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> bool {
+    if run.stage != "build" || run.agent.as_deref() == Some("verification") {
+        return false;
+    }
+    let Some(branch) = run.branch.as_deref() else {
+        return false;
+    };
+    let worktree = core
+        .home
+        .join("worktrees")
+        .join(&run.project)
+        .join(branch.replace('/', "-"));
+    if !worktree.is_dir() {
+        return false;
+    }
+    let files = failing_files(&worktree, detail);
+    if files.is_empty() {
+        return false;
+    }
+    let changed = git::changed_files(&worktree, "main");
+    files.iter().all(|file| !changed.contains(file))
 }
 pub fn execute(
     core: &Arc<Foreman>,

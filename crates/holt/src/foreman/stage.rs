@@ -172,6 +172,46 @@ pub fn enqueue_owner(
     core.store()?.owner_start(id)?;
     Ok(id)
 }
+/// The request a diagnose stage reads: the failure report, the run's events, the step diff against
+/// main, its work log and main's commit.
+pub fn diagnose_request(
+    repo: &Path,
+    store: &crate::state::Store,
+    need: i64,
+    run: &Run,
+    report: Value,
+) -> Result<Value> {
+    let branch = run.branch.as_deref().context("failed build has no branch")?;
+    let mut q = store.db.prepare(
+        "SELECT at,kind,from_status,to_status,detail FROM event WHERE run=?1 ORDER BY id",
+    )?;
+    let events: Vec<Value> = q
+        .query_map([run.id], |r| {
+            Ok(json!({
+                "at": r.get::<_, String>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "from": r.get::<_, Option<String>>(2)?,
+                "to": r.get::<_, Option<String>>(3)?,
+                "detail": r.get::<_, Option<String>>(4)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let diff = git::git(
+        repo,
+        &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
+    )
+    .unwrap_or_default();
+    let work_log = git::git(
+        repo,
+        &[
+            "show",
+            &format!("{branch}:.factory/work/{}.md", branch.replace('/', "-")),
+        ],
+    )
+    .unwrap_or_default();
+    let main = git::git(repo, &["rev-parse", "main"])?.trim().to_string();
+    Ok(json!({"need":need,"run":run.id,"report":report,"events":events,"diff":diff,"work_log":work_log,"main":main}))
+}
 fn json_result(text: &str) -> Result<Value> {
     // Models fence the answer or add a note after it: read the first JSON object and ignore the rest.
     let text = text.split_once("```json").map_or(text, |(_, rest)| rest);

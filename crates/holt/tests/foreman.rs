@@ -1171,12 +1171,121 @@ fn start_diagnosis_trial(dir: &Path, diagnosis: Value) -> (PathBuf, PathBuf, Dae
 #[test]
 fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
     let dir = tempfile::tempdir().unwrap();
-    let (home, project, _daemon) = start_diagnosis_trial(
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/shared.rs"), "broken\n").unwrap();
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks:\n  quick:\n    - name: shared check\n      run: \"grep -q healthy src/shared.rs || { echo 'src/shared.rs:1: shared config is broken'; exit 1; }\"\n  standard:\n    - extends: quick\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Shared bug fixture",
+        ],
+    );
+    let _daemon = start(&home);
+    let mut config = diagnosis_config(
         dir.path(),
         json!({"cause":"main_bug","explanation":"Shared config is broken outside the step","action":"file a bug"}),
     );
-    let (run, need) = inject_failed_run(&home, "t-1/1-write-result");
-    let question = diagnosed(&home, need);
+    // More than one try proves the outside-diff failure is diagnosed instead of blindly retried.
+    config["limits"]["verify_tries"] = json!(3);
+    api(&home, "write_machine_config", config);
+    // Only building the filed bug repairs the shared file; the first build leaves it broken.
+    let worker = dir.path().join("worker.sh");
+    let script = std::fs::read_to_string(&worker)
+        .unwrap()
+        .replacen(
+            "step=${rest%%-*}",
+            "step=${rest%%-*}\nif [ \"$item\" = T-2 ]; then printf 'healthy\\n' > src/shared.rs; fi",
+            1,
+        );
+    std::fs::write(&worker, script).unwrap();
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Broken step","kind":"plan"}),
+    );
+    let text = "---\nid: T-1\ntitle: Broken step\nkind: plan\nstatus: building\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - {n: 1, title: Write result, effort: S, status: planned}\n---\nCreate result.txt.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let need = loop {
+        let needs = api(&home, "needs_you", json!({}));
+        if let Some(n) = needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["kind"] == "failed")
+        {
+            break n["id"].as_i64().unwrap();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no failed need: {}; log: {}",
+            api(&home, "runs", json!({})),
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let run = api(&home, "needs_you", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == need)
+        .unwrap()["payload"]["run"]
+        .as_i64()
+        .unwrap();
+    let held = api(&home, "runs", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run)
+        .unwrap()
+        .clone();
+    assert_eq!(held["status"], "needs_owner", "{held}");
+    assert!(
+        held["tries"].as_u64().unwrap_or(0) <= 1,
+        "the outside-diff check was blindly retried: {held}"
+    );
+    let question = loop {
+        let needs = api(&home, "needs_you", json!({}));
+        if let Some(n) = needs.as_array().unwrap().iter().find(|n| {
+            n["id"] == need && n["payload"]["diagnosis"].is_object()
+        }) {
+            break n.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no diagnosis was stored: {}; log: {}",
+            api(&home, "runs", json!({})),
+            std::fs::read_to_string(home.join("test.log")).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
     assert_eq!(question["payload"]["diagnosis"]["cause"], "main_bug");
     api(&home, "answer", json!({"id":need,"answer":"bug"}));
     let held = api(&home, "runs", json!({}))
