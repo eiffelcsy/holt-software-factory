@@ -746,6 +746,14 @@ test('a failed card diagnoses its run and each cause shows exactly one action',a
   assert.deepEqual(calls.filter(([,a])=>a?.method==='answer').pop()[1].params,{id:20,answer:action});
  }
 });
+test('a failed owner card keeps its Open owner task action even with a stored diagnosis',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.needs=[{id:30,project:'demo',kind:'failed',item:'D-1',step:1,payload:{run:5,owner:true,report:'quick failed',diagnosis:{cause:'main_bug',explanation:'main broke',action:'file a bug'}}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Open owner task/);
+ assert.match(html,/data-answer="approve"/);
+ assert.doesNotMatch(html,/data-answer="bug"/);
+});
 test('a new idea asks for Holt\'s take and opens it with Build, Keep and Drop',async()=>{
  const {node,hooks,calls,responses}=await app();responses.new_item={id:'D-1'};responses.move_item=true;
  node('#new-idea').onclick();node('#editor-text').value='Faster reviews\nCut review cost';await node('#editor-save').onclick();
