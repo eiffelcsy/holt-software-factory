@@ -31,7 +31,9 @@ owner writes gets an immediate response.
 Built on 2026-12-07 (SPEC §15): Holt's take on every new owner idea with Build, Keep and Drop (H-36); Ask and Ask
 frontier on every card, run, item and doc (H-37); Build as the idea's one click (H-38); Escalate on a failed build
 and a Routes table of first-pass rate and cost per stage and agent (H-35); the compact board in brain prompts
-(H-39); `release: false` and `audit.rate: 0` for new projects (H-40).
+(H-39); `release: false` and `audit.rate: 0` for new projects (H-40). Then Next as the landing screen: why
+nothing runs, Needs you, Up next with Start these and one-click reject, Find next work, Since you were last here,
+Ask about the project, Build now, and a six-entry menu (H-42).
 
 Finish next: H-32 step 4 (the Diagnose button and one action per cause), H-34 and H-26. Then what H-35 to H-40 left:
 an Escalate offer driven by a route's measured first-pass rate, a token cap per stage, and turning this project's

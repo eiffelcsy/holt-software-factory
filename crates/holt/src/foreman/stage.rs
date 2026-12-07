@@ -252,7 +252,7 @@ fn schema(stage: &str) -> &'static str {
     }
 }
 /// The board as a stage sees it: one short entry per item, never every record's full header.
-fn board(repo: &Path) -> Result<Vec<Value>> {
+pub(crate) fn board(repo: &Path) -> Result<Vec<Value>> {
     Ok(records::item::load(repo)?
         .into_iter()
         .map(|(_, i)| {
@@ -808,7 +808,8 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             [&r.project],
             |r| r.get(0),
         )?;
-        if paused && r.stage != "direction" {
+        // Questions change no records, so the owner gets an answer even while paused.
+        if paused && !matches!(r.stage.as_str(), "direction" | "take" | "ask" | "diagnose") {
             core.waiting(r.id, "Waiting: project is paused")?;
             continue;
         }

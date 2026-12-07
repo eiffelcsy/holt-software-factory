@@ -283,3 +283,5 @@ select{-webkit-appearance:none;appearance:none;border-radius:0;padding-right:28p
 .diff-line[data-action]:hover{background:var(--raised)}
 .diff-comment td{padding:6px 12px;background:var(--raised);border-block:1px solid var(--rule)}
 .diff-comment p{margin:0 0 6px;white-space:pre-wrap}
+.nav-more{color:var(--muted)}
+.stopped{display:flex;align-items:center;gap:16px;border-left:3px solid var(--amber)}.stopped h2{margin:0 0 4px}

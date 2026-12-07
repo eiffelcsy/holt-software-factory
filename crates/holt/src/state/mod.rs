@@ -192,7 +192,12 @@ PRAGMA user_version=1;COMMIT;")?;
         let mut q = self.db.prepare(
             "SELECT name,path,paused,paused_until,approved_direction FROM project ORDER BY name",
         )?;
-        let rows=q.query_map([],|r|Ok(json!({"name":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"paused":r.get::<_,bool>(2)?,"paused_until":r.get::<_,Option<String>>(3)?,"direction_approved":r.get::<_,Option<String>>(4)?.is_some()})))?;
+        // Scheduling stops when direction.md differs from the approved text, so approval means they match.
+        let rows=q.query_map([],|r|{
+            let path=r.get::<_,String>(1)?;
+            let approved=r.get::<_,Option<String>>(4)?.is_some_and(|text|std::fs::read_to_string(Path::new(&path).join(".factory/direction.md")).is_ok_and(|current|current==text));
+            Ok(json!({"name":r.get::<_,String>(0)?,"path":path,"paused":r.get::<_,bool>(2)?,"paused_until":r.get::<_,Option<String>>(3)?,"direction_approved":approved}))
+        })?;
         Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
     pub fn project_path(&self, name: &str) -> Result<std::path::PathBuf> {

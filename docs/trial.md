@@ -12,13 +12,13 @@ registers a small website in `trial/demo`, and leaves it paused. Nothing is push
 
 ## Try the prepared task
 
-1. Open Bridge. Read the pending direction, then Approve.
+1. Open Next. Read the pending direction, then Approve.
 2. Open Board and select D-1. Read its outcomes and one-step plan.
-3. Back in Bridge, Start project. This uses your signed-in Codex CLI and consumes its normal usage.
+3. Back in Next, Start project. This uses your signed-in Codex CLI and consumes its normal usage.
 4. Watch Now for the worker and verification results. The worker uses a separate worktree.
 5. Once merged, inspect `trial/demo/index.html` and its Git history. The item becomes built.
 6. A fresh trial asks no release question (`holt init` writes `release: false`). To try the release gate, set
-   `release: true` in `trial/demo/.factory/config.yaml`; Bridge then offers the release, which creates a local tag.
+   `release: true` in `trial/demo/.factory/config.yaml`; Next then offers the release, which creates a local tag.
 
 New idea accepts a title and context, opens the item and shows Holt's take when the cheap model answers. **Build**
 requests a read-only model plan; the foreman validates and applies its typed output before scheduling the build. Plan manually remains
