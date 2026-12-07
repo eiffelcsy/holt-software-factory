@@ -2004,6 +2004,16 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 .query_row("SELECT status FROM run WHERE id=?1", [run_id], |r| r.get(0))?;
         if status == "waiting_owner" && answer == "park" {
             core.change(run_id, "cancelled", "owner parked")?;
+        } else if status == "waiting_owner"
+            && payload["report"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Host operation failed"))
+        {
+            // Approving a host error retries the host step: its PR may already have merged.
+            core.store()?.db.execute("UPDATE run SET host_state=json_remove(json_set(host_state,'$.errors',0),'$.last_check') WHERE id=?1",[run_id])?;
+            core.change(run_id, "passed", "owner retried the host operation")?;
+            core.change(run_id, "merging", "owner retried the host operation")?;
+            core.notify();
         } else if status == "waiting_owner" {
             core.change(run_id, "passed", "owner approved")?;
             let core = core.clone();

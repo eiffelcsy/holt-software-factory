@@ -26,8 +26,9 @@ A holt is an otter's den.
 9. **Stack-agnostic.** Any project with code in git, from web apps to firmware to trading systems. Holt knows no
    language, build tool or platform; `config.yaml` names the commands, manifests and resources a project needs.
 10. **Brain and muscle.** Subscription accounts never run unattended (vendor terms): they run only when the owner
-   acts, and nothing they start is retried or chained without another owner action. Autonomous runs use API-key
-   accounts only (§7.9).
+   acts. One action may run one item's whole chain (plan, build steps, review), like one prompt in the owner's
+   own session; nothing it starts is retried or carried past that item or a failure without another owner action.
+   Autonomous runs use API-key accounts only (§7.9).
 
 ## 2. Roles
 
@@ -361,8 +362,8 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
 ### 7.7 Git host
 
 - **Branches:** one per step, `h-12/2-usage-log`, cut from `main`; every run of that step uses it. Its work
-  log is `work/h-12-2-usage-log.md`. Each step merges on its own, so diffs,
-  reviews and reverts stay small; a whole item is read at its release (§9).
+  log is `work/h-12-2-usage-log.md`. Each step merges on its own, so diffs
+  and reverts stay small; a whole item is read at its release (§9).
 - **Merging**, set by `git.merge` in `config.yaml`:
   - `local`: no host. The foreman rebases, fast-forwards `main` and pushes if a remote exists.
   - `pr`: the foreman pushes the branch and opens a PR with the step's report as its body. It merges by rebase
@@ -408,12 +409,14 @@ accounts:
   Runs started on approving an idea batch, a direction or a release are that click's runs, including the
   direction prune and the prioritise that follows a research click; a project paused at that moment runs them
   on its Start click instead.
-- **Subscription runs** start only from an owner action. They are never retried, repaired, reviewed or continued
-  automatically: a failure, a malformed answer or a follow-up stage on a subscription account comes straight to
-  Needs you (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner
-  action. A mid-run limit hit falls through only to accounts the same trigger allows.
+- **Subscription runs** start only from an owner action. **Build** on an idea is one action for that item's
+  chain: plan, each step in order, checks, the one item review (§8) and merges, each run started only as the one
+  before it passes. They are never retried, repaired or carried past the item automatically: a failure, a
+  malformed answer or a follow-up stage outside that chain on a subscription account comes straight to Needs you
+  (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner action.
+  A mid-run limit hit falls through only to accounts the same trigger allows.
 - **Brain stages**: direction, research, prioritise, plan, status and owner-requested review. **Muscle**: build, the
-  automatic per-step review in verify (§8), the format repair of any stage answer (`route.repair`), and the
+  automatic item review (§8), the format repair of any stage answer (`route.repair`), and the
   owner's `take` and `ask` (on the `ask` route, else `build`). Ask frontier and Escalate run on the `plan` route.
 - **`split`** (default): brain stages run on owner action, on any account, typically the subscriptions. Muscle runs
   automatically on `api` accounts only. Research and prioritise lose their timer and become buttons. A step whose
@@ -437,7 +440,10 @@ Code first, costing no tokens:
 - stale docs: a reference doc unchanged while its `paths` changed in `limits.stale_merges` merges
 - risk level from paths (`low | normal | guarded`); irreversible-change detection (§6)
 
-Agent review, by risk only:
+Agent review runs once per item, on its last step before that step merges, over the whole item's diff: each
+earlier step's recorded merge plus this branch. Earlier normal-risk steps merge on their checks; a guarded or
+irreversible step keeps its own review. Findings go back to the last step's builder, and the re-review sees only
+the fix. By risk only:
 
 | Risk | Review |
 | --- | --- |
@@ -446,9 +452,9 @@ Agent review, by risk only:
 | guarded or irreversible | the same cheap pass, then `route.review_guarded` from another vendor, free to read the repo, plus a security pass |
 
 A review gets the diff, the item's outcomes and steps and a one-line check result, never the whole backlog or the
-check log. Every finding carries a `fix` the cheap builder can apply. A re-review of the same step gets the diff
-since the last failed review and those findings, and checks only that they are fixed and nothing new broke. Two
-failed frontier reviews of one step go to the owner instead of a third.
+check log. Every finding carries a `fix` the cheap builder can apply. A re-review gets the diff since the last
+failed review and those findings, and checks only that they are fixed and nothing new broke. Two failed frontier
+reviews of one item go to the owner instead of a third.
 
 Every review records what it caught. A review that catches nothing real in `review.prune_after` runs at a risk
 level is switched off for that level; a rise in missed bugs (§10) switches it back on.
@@ -621,9 +627,12 @@ cheaper by routing each step to the cheapest model that can do it. The built par
   per-idea Start and reject in place of the batched idea review, Find next work with a focus note, Since you were
   last here, Ask about the project (`project:` target), Build now on New idea, and a six-entry nav with More.
   `direction_approved` in `status` is true only when the approved text equals direction.md.
-- **H-41 Attended chain (S, owner decision pending).** One click runs one item's whole chain on a subscription
-  while the owner is present, stopping at the first failure. This needs §1.10 and §7.9 changed; until the owner
-  decides, it is not built.
+- **H-41 Attended chain (S–M, owner approved 2026-12-07).** Built: **Build** on an idea runs its whole chain on a
+  subscription as that one click (§1.10, §7.9): plan, steps in order, checks, one item review, merges. It stops at
+  the first failure in Needs you with the existing Retry and Escalate, and never starts another item. A step is
+  part of the click when its item's last merged plan or build run was; its review inherits the same.
+- **H-43 One review per item (M).** Built: normal-risk review runs once, on the item's last step, over the whole
+  item's diff (§8). Earlier steps merge on their checks; guarded or irreversible steps keep their own review.
 
 ### Log of built slices
 

@@ -3548,3 +3548,87 @@ fn the_project_can_be_asked_about_and_a_changed_direction_is_reported_and_approv
     api(&home, "approve_direction", json!({"project":"trial"}));
     assert_eq!(approved(&home), true);
 }
+#[test]
+fn one_click_runs_an_items_chain_with_one_review_of_the_whole_item() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let project = d.path().join("trial");
+    repo(&project);
+    let worker = setup_worker(d.path());
+    // Each step writes its own file, so the single review must see both.
+    let script = d.path().join("worker.sh");
+    let body = std::fs::read_to_string(&script)
+        .unwrap()
+        .replacen("printf 'built\\n' > result.txt\n", "", 1)
+        .replacen(
+            "branch=$(printf '%s' \"$full\" | tr / -)\n",
+            "branch=$(printf '%s' \"$full\" | tr / -)\nprintf 'built\\n' > result-$step.txt\n",
+            1,
+        );
+    assert!(body.contains("result-$step.txt"), "{body}");
+    std::fs::write(&script, body).unwrap();
+    let _daemon = start(&home);
+    // Subscription only, split autonomy: nothing runs without the owner's click (SPEC §7.9).
+    api(
+        &home,
+        "write_machine_config",
+        json!({"autonomy":"split","agents":{"fake":{"adapter":worker,"accounts":["test"]}},"accounts":{"test":{"billing":"subscription","windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}}),
+    );
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project":"trial","title":"Two steps","kind":"plan"}),
+    );
+    let text="---\nid: T-1\ntitle: Two steps\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [both results exist]\nsteps:\n  - { n: 1, title: First, effort: S, status: planned }\n  - { n: 2, title: Second, effort: S, status: planned }\n---\nWrite both.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project":"trial","id":"T-1","text":text}),
+    );
+    api(&home, "resume", json!({"project":"trial"}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let first = loop {
+        let runs = api(&home, "runs", json!({}));
+        if let Some(r) = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["status"] == "queued")
+        {
+            break r["id"].clone();
+        }
+        assert!(Instant::now() < deadline, "{runs}");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    api(&home, "start_run", json!({"id":first}));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let runs = loop {
+        let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+        let runs = api(&home, "runs", json!({}));
+        if item["record"]["status"] == "built" {
+            break runs;
+        }
+        assert!(Instant::now() < deadline, "{runs}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let runs = runs.as_array().unwrap();
+    assert!(runs.iter().all(|r| r["owner_started"] == true), "{runs:?}");
+    let reviews: Vec<_> = runs.iter().filter(|r| r["stage"] == "review").collect();
+    assert_eq!(reviews.len(), 1, "{runs:?}");
+    let request: Value = serde_json::from_str(
+        &std::fs::read_to_string(home.join(format!("requests/{}.json", reviews[0]["id"]))).unwrap(),
+    )
+    .unwrap();
+    let diff = request["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("result-1.txt") && diff.contains("result-2.txt"),
+        "{diff}"
+    );
+}

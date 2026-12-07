@@ -86,7 +86,13 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             // A merged run neither blocks a reopened step nor means the step is still ready.
             let existing:i64=store.db.query_row("SELECT count(*) FROM run WHERE project=?1 AND item=?2 AND step=?3 AND status NOT IN ('cancelled','merged')",params![name,step.item,step.step],|r|r.get(0))?;
             if existing == 0 {
-                store.enqueue(name, &step.item, step.step)?;
+                let id = store.enqueue(name, &step.item, step.step)?;
+                // One Build click runs its item's chain (SPEC §7.9): a step whose item's last merged run was
+                // owner-started is part of that click. A failure ends it, since its retry needs another click.
+                let chained: bool = store.db.query_row("SELECT coalesce((SELECT force_start FROM run WHERE project=?1 AND item=?2 AND status='merged' AND stage IN ('plan','build') ORDER BY id DESC LIMIT 1),0)",params![name,step.item],|r|r.get(0))?;
+                if chained {
+                    store.owner_start(id)?;
+                }
             }
         }
         let queued: Vec<_> = core
