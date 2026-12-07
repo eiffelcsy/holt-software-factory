@@ -85,7 +85,17 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
                 );
                 metered["cost_usd"] = v["total_cost_usd"].clone();
                 out.push(metered);
-                out.push(json!({"t":"done","ok":!v["is_error"].as_bool().unwrap_or(false),"summary":v["result"].as_str().unwrap_or("")}));
+                // An error result (e.g. max turns) has no text; its reason is in `errors`.
+                let summary = v["result"].as_str().map(String::from).unwrap_or_else(|| {
+                    v["errors"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                });
+                out.push(json!({"t":"done","ok":!v["is_error"].as_bool().unwrap_or(false),"summary":summary}));
             }
             _ => {}
         },
@@ -462,6 +472,11 @@ mod tests {
             &json!({"type":"result","result":"done","usage":{"input_tokens":4,"output_tokens":8},"is_error":false}),
         );
         assert_eq!(events[1]["ok"], true);
+        let events = parse(
+            "claude",
+            &json!({"type":"result","subtype":"error_max_turns","is_error":true,"errors":["Reached maximum number of turns (4)"]}),
+        );
+        assert_eq!(events[1]["summary"], "Reached maximum number of turns (4)");
         let events = parse(
             "gemini",
             &json!({"response":"done","stats":{"models":{"test":{"tokens":{"prompt":5,"candidates":9}}}}}),
