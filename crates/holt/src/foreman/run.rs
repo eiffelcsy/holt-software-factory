@@ -18,7 +18,8 @@ fn binary() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
 pub(super) fn source_status(repo: &Path) -> Result<String> {
-    git::git(
+    // Polls run in the background; never take the index lock and race an owner's git command.
+    git::git_env(
         repo,
         &[
             "-c",
@@ -33,6 +34,7 @@ pub(super) fn source_status(repo: &Path) -> Result<String> {
             ":(exclude)Icon\r",
             ":(exclude)**/Icon\r",
         ],
+        &[("GIT_OPTIONAL_LOCKS", "0")],
     )
 }
 #[cfg(test)]
