@@ -8,16 +8,22 @@ use std::{
     time::{Duration, Instant},
 };
 fn git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // The daemon commits and polls the same repo, so it may briefly hold the index.
+    let mut wait = Duration::from_millis(20);
+    for attempt in 0..20 {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return;
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(attempt < 19 && stderr.contains("index.lock"), "{stderr}");
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_millis(200));
+    }
 }
 struct Daemon {
     child: Child,
