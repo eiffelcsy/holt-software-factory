@@ -127,6 +127,7 @@ pub fn retry_with(
             id
         };
         core.store()?.db.execute("UPDATE needs_you SET answer='retry',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",params![source,crate::state::now()])?;
+        super::owner::cancel_queued_diagnoses(core, &previous.project, Some(&previous.item))?;
         return Ok(id);
     }
     let machine = MachineConfig::load(&core.home)?;
@@ -197,6 +198,7 @@ pub fn retry_with(
         id
     };
     core.store()?.db.execute("UPDATE needs_you SET answer='reverify',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",params![source,crate::state::now()])?;
+    super::owner::cancel_queued_diagnoses(core, &previous.project, Some(&previous.item))?;
     let background = core.clone();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {

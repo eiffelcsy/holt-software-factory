@@ -542,6 +542,16 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
     }
     files
 }
+/// Keep only the files git tracks; ignored build output can never be in the diff.
+fn tracked_files(worktree: &Path, files: Vec<String>) -> Option<Vec<String>> {
+    let tracked = git::git(worktree, &["ls-files"]).ok()?;
+    Some(
+        files
+            .into_iter()
+            .filter(|f| tracked.lines().any(|t| t == f))
+            .collect(),
+    )
+}
 /// True when a build fails a check naming only files outside this branch's diff against main.
 fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> bool {
     if run.stage != "build" || run.agent.as_deref() == Some("verification") {
@@ -558,7 +568,9 @@ fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> 
     if !worktree.is_dir() {
         return false;
     }
-    let files = failing_files(&worktree, detail);
+    let Some(files) = tracked_files(&worktree, failing_files(&worktree, detail)) else {
+        return false;
+    };
     if files.is_empty() {
         return false;
     }
@@ -940,6 +952,27 @@ mod tests {
             "▶ a: test -f untouched.rs\n\n▶ b: run\n\n── check ──\n✗ a (0.1s)\n✓ b (0.1s)\n\n1 failed: a"
         )
         .is_empty());
+    }
+    #[test]
+    fn ignored_build_output_is_not_a_failing_source_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let g = |args: &[&str]| {
+            let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            crate::git::git(repo, &[&id[..], args].concat()).unwrap()
+        };
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(repo.join("target/debug/deps")).unwrap();
+        std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(repo.join("target/debug/deps/x"), "").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "base"]);
+        let files = super::tracked_files(
+            repo,
+            super::failing_files(repo, "▶ a:\nRunning target/debug/deps/x\n✗ a (0.1s)"),
+        )
+        .unwrap();
+        assert!(files.is_empty(), "{files:?}");
     }
     #[test]
     fn check_for_refuses_to_register_or_execute_when_run_was_stopped() {
