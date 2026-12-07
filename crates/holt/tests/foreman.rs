@@ -3632,3 +3632,69 @@ fn one_click_runs_an_items_chain_with_one_review_of_the_whole_item() {
         "{diff}"
     );
 }
+#[test]
+fn start_answers_at_once_and_a_red_check_keeps_the_project_paused_with_a_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let project = d.path().join("trial");
+    repo(&project);
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [{name: slow red, run: 'sleep 1; false'}], standard: [{extends: quick}]}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "red check",
+        ],
+    );
+    let _daemon = start(&home);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    let clicked = Instant::now();
+    api(&home, "resume", json!({"project":"trial"}));
+    api(&home, "resume", json!({"project":"trial"}));
+    assert!(
+        clicked.elapsed() < Duration::from_secs(1),
+        "Start waited for the checks"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let events = loop {
+        let events = api(&home, "events", json!({}));
+        if events
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "start_refused")
+        {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "{events}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let starts = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "starting")
+        .count();
+    assert_eq!(
+        starts, 1,
+        "a second click while checking starts nothing: {events}"
+    );
+    assert_eq!(api(&home, "projects", json!({}))[0]["paused"], true);
+}

@@ -93,6 +93,54 @@ pub fn serve(bound: Bound, core: Arc<Foreman>) -> Result<()> {
     }
     Ok(())
 }
+/// Projects whose Start is running its standard checks.
+static STARTING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// Unpause a project whose checks passed, and requeue what a pause interrupted.
+fn resume_project(core: &Arc<Foreman>, name: &str, until: Option<&str>) -> Result<()> {
+    core.store()?.db.execute(
+        "UPDATE project SET paused=0,paused_until=?2 WHERE name=?1",
+        params![name, until],
+    )?;
+    // Owner starts waiting on a pause count from the resume click.
+    core.store()?.db.execute(
+        "UPDATE run SET owner_at=?2 WHERE project=?1 AND status='queued' AND force_start=1",
+        params![name, crate::state::now()],
+    )?;
+    let interrupted: Vec<_> = core
+        .store()?
+        .runs(true)?
+        .into_iter()
+        .filter(|r| r.project == name && r.status == "interrupted")
+        .map(|r| r.id)
+        .collect();
+    for id in interrupted {
+        let agent: Option<String> =
+            core.store()?
+                .db
+                .query_row("SELECT agent FROM run WHERE id=?1", [id], |r| r.get(0))?;
+        if agent.as_deref() == Some("verification") {
+            core.change(
+                id,
+                "needs_owner",
+                "retry checks and review of the existing implementation",
+            )?;
+            let r = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .find(|r| r.id == id)
+                .context("run missing")?;
+            core.store()?.ask(&r.project,"failed",Some(&r.item),Some(r.step),&json!({"run":id,"verification_only":true,"report":"Verification was interrupted. Retry checks and review; no build agent will run."}))?;
+        } else if agent.as_deref() == Some("owner") {
+            core.change(id, "needs_owner", "resubmit owner branch for verification")?;
+        } else {
+            core.change(id, "queued", "owner resumed")?;
+        }
+    }
+    core.store()?.event(Some(name), "resume", "")?;
+    Ok(())
+}
 fn connection(mut stream: UnixStream, core: Arc<Foreman>) -> Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
     let mut line = String::new();
@@ -1089,78 +1137,64 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(created.map_or(json!(true), |id| json!({"id": id})))
         }
         "pause" | "resume" => {
+            let until = p["until"].as_str().map(String::from);
+            if let Some(t) = &until {
+                let _: jiff::Timestamp = t.parse()?;
+            }
             let projects = core.store()?.projects()?;
             for value in projects.as_array().into_iter().flatten() {
                 let name = value["name"].as_str().context("project name")?;
                 if p["project"].as_str().is_some_and(|s| s != name) {
                     continue;
                 }
-                if method == "resume" {
-                    let path = core.store()?.project_path(name)?;
-                    let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
-                    let approved: Option<String> = core.store()?.db.query_row(
-                        "SELECT approved_direction FROM project WHERE name=?1",
-                        [name],
-                        |r| r.get(0),
-                    )?;
-                    ensure!(
-                        approved.as_deref() == Some(&text),
-                        "approve direction before starting {name}"
-                    );
-                    foreman::run::check(&path, "standard")?;
-                }
-                let until = p["until"].as_str();
-                if let Some(t) = until {
-                    let _: jiff::Timestamp = t.parse()?;
-                }
-                core.store()?.db.execute(
-                    "UPDATE project SET paused=?2,paused_until=?3 WHERE name=?1",
-                    params![name, method == "pause", until],
-                )?;
-                if method == "resume" {
-                    // Owner starts waiting on a pause count from the resume click.
+                if method == "pause" {
                     core.store()?.db.execute(
-                        "UPDATE run SET owner_at=?2 WHERE project=?1 AND status='queued' AND force_start=1",
-                        params![name, crate::state::now()],
+                        "UPDATE project SET paused=1,paused_until=?2 WHERE name=?1",
+                        params![name, until],
                     )?;
-                    let interrupted: Vec<_> = core
-                        .store()?
-                        .runs(true)?
-                        .into_iter()
-                        .filter(|r| r.project == name && r.status == "interrupted")
-                        .map(|r| r.id)
-                        .collect();
-                    for id in interrupted {
-                        let agent: Option<String> = core.store()?.db.query_row(
-                            "SELECT agent FROM run WHERE id=?1",
-                            [id],
-                            |r| r.get(0),
-                        )?;
-                        if agent.as_deref() == Some("verification") {
-                            core.change(
-                                id,
-                                "needs_owner",
-                                "retry checks and review of the existing implementation",
-                            )?;
-                            let r = core
-                                .store()?
-                                .runs(false)?
-                                .into_iter()
-                                .find(|r| r.id == id)
-                                .context("run missing")?;
-                            core.store()?.ask(&r.project,"failed",Some(&r.item),Some(r.step),&json!({"run":id,"verification_only":true,"report":"Verification was interrupted. Retry checks and review; no build agent will run."}))?;
-                        } else if agent.as_deref() == Some("owner") {
-                            core.change(
-                                id,
-                                "needs_owner",
-                                "resubmit owner branch for verification",
-                            )?;
-                        } else {
-                            core.change(id, "queued", "owner resumed")?;
-                        }
-                    }
+                    core.store()?.event(Some(name), method, "")?;
+                    continue;
                 }
-                core.store()?.event(Some(name), method, "")?;
+                let path = core.store()?.project_path(name)?;
+                let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
+                let approved: Option<String> = core.store()?.db.query_row(
+                    "SELECT approved_direction FROM project WHERE name=?1",
+                    [name],
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    approved.as_deref() == Some(&text),
+                    "approve direction before starting {name}"
+                );
+                // The standard checks take minutes, longer than a client waits: Start answers at once,
+                // checks here, and a second click while they run changes nothing.
+                if !STARTING
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("start lock"))?
+                    .insert(name.to_string())
+                {
+                    continue;
+                }
+                core.store()?.event(
+                    Some(name),
+                    "starting",
+                    &format!("Running standard checks before starting {name}"),
+                )?;
+                let (core, name, until) = (core.clone(), name.to_string(), until.clone());
+                std::thread::spawn(move || {
+                    let result = foreman::run::check(&path, "standard")
+                        .and_then(|_| resume_project(&core, &name, until.as_deref()));
+                    if let Ok(mut starting) = STARTING.lock() {
+                        starting.remove(&name);
+                    }
+                    if let Err(e) = result {
+                        let detail = format!("{name} stays paused: {e:#}");
+                        let _ = core
+                            .store()
+                            .and_then(|s| s.event(Some(&name), "start_refused", &detail));
+                    }
+                    core.notify();
+                });
             }
             core.notify();
             Ok(json!(true))
