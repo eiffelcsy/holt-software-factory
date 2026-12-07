@@ -240,7 +240,7 @@ test('Usage and Now expose the routing queue and reported request ledger',async(
  await hooks.act('view',{dataset:{view:'usage'}});
  let html=node('#content').innerHTML;
  assert.match(html,/Routing · live and recent/);assert.match(html,/Requests · reported usage/);assert.match(html,/build #23/);assert.match(html,/Waiting for account pacing/);assert.match(html,/review #24/);assert.doesNotMatch(html,/<safe>/);
- await hooks.act('go-bridge',{});
+ hooks.state.nowMode='list';await hooks.act('view',{dataset:{view:'now'}});
  html=node('#content').innerHTML;
  assert.match(html,/Waiting for account pacing/);assert.match(html,/routing-note/);assert.doesNotMatch(html,/<safe>/);
 });
@@ -286,11 +286,11 @@ test('completed review jobs display the actual verdict instead of a merged appro
  hooks.state.telemetry.reviews[0].passed=true;await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/approved/);assert.doesNotMatch(node('#content').innerHTML,/changes requested/);
 });
 
-test('item cards open records and Bridge instruments link to their measured views',async()=>{
+test('item cards open records and Next shows Up next',async()=>{
  const {node,hooks}=await app();await hooks.act('go-board',{});
  assert.match(node('#content').innerHTML,/class="item-card[^"]*" data-action="item"/);
  await hooks.act('item',{dataset:{id:'D-1'}});assert.match(node('#content').innerHTML,/Done when/);
- await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/class="instrument" data-action="view" data-view="usage"/);
+ await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/Up next/);
 });
 test('run details show the selected run, actual model, verdict and source without generating work',async()=>{
  const {node,hooks,calls}=await app();hooks.state.runs=[{id:5,item:'D-1',project:'demo',stage:'review',status:'merged',agent:'antigravity',summary:'Complete <safe>'},{id:3,item:'D-1',project:'demo',stage:'build',status:'merged'}];
@@ -313,11 +313,10 @@ test('a hard provider cooldown explains the reset and disables Start now',async(
 });
 
 test('idea titles and engine stages expose working record and keyboard targets',async()=>{
- const {node,hooks}=await app();hooks.state.needs=[{id:8,project:'demo',kind:'ideas',payload:{ideas:[{id:'D-1',title:'Inspect this idea',source:'owner',effort:'S',impact:'H'}]}}];
+ const {node,hooks}=await app();hooks.state.items=[{id:'D-4',title:'Inspect this idea',status:'idea',source:'owner',impact:'H',effort:'S',steps:[]}];hooks.state.needs=[];
  await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
- assert.match(html,/data-action="item" data-id="D-1">Inspect this idea →/);
+ assert.match(html,/data-action="up-open" data-id="D-4"/);
  assert.match(html,/role="button" data-action="view" data-view="now"/);
- await hooks.act('go-decisions',{});assert.match(node('#content').innerHTML,/Review ideas/);
 });
 
 test('a previous provider limit does not disable an available fallback route',async()=>{
@@ -443,30 +442,33 @@ test('wizard direction is a conversation: draft, reply to redraft, approve to co
  await hooks.act('wizard-approve',{});assert.ok(calls.some(([,a])=>a?.method==='answer'&&a.params.id===5&&a.params.answer==='approve'));assert.equal(hooks.state.wizard.step,3);
 });
 
-test('idea review shows proposed rejections and sends change notes with approvals',async()=>{
- const {node,hooks,responses,calls}=await app();responses.answer=true;responses.move_item=true;
- const idea=(id,title)=>({id,title,kind:'idea',status:'considering',source:'owner',impact:'M',effort:'S',steps:[],done_when:[]});
- hooks.state.needs=[{id:9,kind:'ideas',project:'demo',payload:{items:['D-2','D-3'],ideas:[idea('D-2','Keep'),idea('D-3','Old')],proposed_reject:{'D-3':'Off the new direction'}}}];
- await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
- assert.match(html,/Off direction: Off the new direction/);assert.match(html,/data-vote="change"/);
- hooks.state.ideaVotes={9:{'D-2':'change','D-3':'reject'}};hooks.state.ideaChanges={9:{'D-2':'Only the CLI'}};
- await hooks.act('submit-ideas',{dataset:{id:'9'}});
- assert.ok(calls.some(([,a])=>a?.method==='move_item'&&a.params.id==='D-3'&&a.params.reason==='Off the new direction'));
- const answer=calls.find(([,a])=>a?.method==='answer')[1].params;assert.deepEqual([...answer.approved],['D-2']);assert.equal(answer.changes['D-2'],'Only the CLI');
+test('Up next starts picked ideas and rejects one in a click',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.approve_idea=true;responses.move_item=true;
+ const idea=(id,title,impact,effort)=>({id,title,kind:'idea',status:'considering',source:'owner',impact,effort,steps:[],done_when:[]});
+ hooks.state.items=[idea('D-2','Keep','H','S'),idea('D-3','Old','M','S')];responses.items=hooks.state.items;
+ responses.needs_you=[{id:9,kind:'ideas',project:'demo',payload:{proposed_reject:{'D-3':'Off the new direction'}}}];
+ responses.status={projects:[{name:'demo',paused:true}],runs:[]};
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Off direction: Off the new direction/);assert.match(html,/Start these \(2\)/);
+ await hooks.act('up-toggle',{dataset:{id:'D-3'}});assert.match(node('#content').innerHTML,/Start these \(1\)/);
+ await hooks.act('start-up',{});
+ assert.ok(calls.some(([,a])=>a?.method==='resume'));
+ assert.deepEqual(calls.filter(([,a])=>a?.method==='approve_idea').map(([,a])=>a.params.id),['D-2']);
+ await hooks.act('up-reject',{dataset:{id:'D-3'}});
+ const move=calls.find(([,a])=>a?.method==='move_item')[1].params;assert.equal(move.status,'rejected');assert.equal(move.reason,'Off the new direction');
 });
 
-test('Needs you keeps each details open state across votes, option picks and toggles',async()=>{
+test('Needs you keeps each details open state across option picks and toggles',async()=>{
  const {node,hooks,emit}=await app();
- const idea={id:'D-2',title:'Keep',kind:'idea',status:'considering',source:'owner',impact:'M',effort:'S',steps:[],done_when:[]};
  const need=(id,kind,payload)=>({id,kind,project:'demo',created:'2026-12-01T00:00:00Z',payload});
- hooks.state.needs=[need('idea-need','ideas',{items:['D-2'],ideas:[idea]}),need('dir-need','direction',{draft:'# Direction'}),need('fail-need','failed',{report:'Failed',options:[{title:'Retry'}]})];
+ hooks.state.needs=[need('dir-need','direction',{draft:'# Direction'}),need('fail-need','failed',{report:'Failed',options:[{title:'Retry'}]})];
  const tag=(html,id)=>html.match(new RegExp(`<details data-need="${id}"[^>]*>`))?.[0] || '';
  const isOpen=(html,id)=>/\bopen\b/.test(tag(html,id));
  await hooks.act('view',{dataset:{view:'bridge'}});let html=node('#content').innerHTML;
  assert.ok(isOpen(html,'dir-need'),'direction defaults open');assert.ok(!isOpen(html,'fail-need'),'failed defaults closed');
  hooks.state.needOpen['dir-need']=false;
- await hooks.act('vote-idea',{dataset:{question:'idea-need',id:'D-2',vote:'approve'}});html=node('#content').innerHTML;
- assert.ok(!isOpen(html,'dir-need'),'vote re-render keeps direction closed');
+ await hooks.act('choose-option',{dataset:{id:'fail-need',index:'0'}});html=node('#content').innerHTML;
+ assert.ok(!isOpen(html,'dir-need'),'option re-render keeps direction closed');
  hooks.state.needOpen['fail-need']=true;
  await hooks.act('choose-option',{dataset:{id:'fail-need',index:'0'}});html=node('#content').innerHTML;
  assert.ok(isOpen(html,'fail-need'),'option re-render keeps failed open');
@@ -505,15 +507,6 @@ test('Needs you r sends no API call when the reason is cancelled',async()=>{
  await hooks.act('refresh',{});await hooks.act('go-bridge',{});calls.length=0;
  const pending=emit('keydown',{key:'r',target:{tagName:'DIV'}});node('#question').close('');await pending;
  assert.ok(!calls.some(([,a])=>a?.method==='answer'));
-});
-
-test('Needs you a on an ideas need submits the review instead of approving the batch',async()=>{
- const {hooks,responses,calls,emit}=await app();
- responses.needs_you=[{id:91,kind:'ideas',project:'demo',item:'D-1',payload:{title:'Ideas',ideas:[{id:'D-7',title:'One'}]}}];responses.answer=true;
- await hooks.act('refresh',{});await hooks.act('go-bridge',{});hooks.state.ideaVotes[91]={'D-7':'approve'};calls.length=0;
- await emit('keydown',{key:'a',target:{tagName:'DIV'}});
- const answer=calls.find(([,a])=>a?.method==='answer')[1].params;
- assert.deepEqual(answer.approved,['D-7']);
 });
 
 test('Needs you r does nothing for a need without a reject action',async()=>{
@@ -677,7 +670,7 @@ test('Bridge lists builds waiting for review and runs every click-only run in on
  await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
  assert.match(html,/Builds waiting for review · 1/);assert.match(html,/data-action="start-run" data-id="6"/);assert.match(html,/data-action="review-run" data-id="5"/);
  assert.match(html,/2 runs wait for your click/);assert.match(html,/Needs you <span class="amber-text mono">2</);
- assert.ok(html.indexOf('engine-frame')<html.indexOf('Needs you')&&html.indexOf('Needs you')<html.indexOf('>Progress<')&&html.indexOf('>Progress<')<html.indexOf('>Usage<'));
+ assert.ok(html.indexOf('engine-frame')<html.indexOf('Needs you')&&html.indexOf('Needs you')<html.indexOf('>Up next')&&html.indexOf('>Up next')<html.indexOf('>In progress<'));
  await hooks.act('start-brain',{});
  assert.deepEqual(calls.filter(([,a])=>a?.method==='start_run').map(([,a])=>a.params.id),[6,7]);
 });
@@ -742,4 +735,41 @@ test('a failed step offers Escalate, which retries it on the frontier route',asy
 test('Health shows first-pass rate and cost per route',async()=>{
  const {node,hooks}=await app();hooks.state.telemetry.route_stats=[{stage:'build',agent:'deepseek',runs:4,merged:2,first_pass:1,input:1000,output:500,cost_usd:0.0123}];
  await hooks.act('view',{dataset:{view:'health'}});const html=node('#content').innerHTML;assert.match(html,/deepseek/);assert.match(html,/50%/);assert.match(html,/\$0\.01/);
+});
+
+test('the menu shows six entries and folds the rest under More',async()=>{
+ const {node,hooks}=await app();
+ assert.doesNotMatch(node('#nav').innerHTML,/Health/);assert.match(node('#nav').innerHTML,/data-action="toggle-more"/);
+ await hooks.act('toggle-more',{});assert.match(node('#nav').innerHTML,/Health/);
+ hooks.state.moreOpen=false;await hooks.act('view',{dataset:{view:'models'}});assert.match(node('#nav').innerHTML,/Health/);
+});
+
+test('Next explains why nothing runs',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.approve_direction=true;
+ responses.status={projects:[{name:'demo',paused:false,direction_approved:false}],runs:[]};
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/Approve direction/);
+ await hooks.act('approve-direction',{});assert.ok(calls.some(([,a])=>a?.method==='approve_direction'&&a.params.project==='demo'));
+ responses.status={projects:[{name:'demo',paused:true,direction_approved:true}],runs:[]};
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});assert.match(node('#content').innerHTML,/Holt is paused/);
+});
+
+test('Find next work sends the focus note',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.research={run:1};responses.resume=true;
+ await hooks.act('go-bridge',{});node('#find-note').value='onboarding';await hooks.act('find-work',{});
+ assert.deepEqual(calls.find(([,a])=>a?.method==='research')[1].params,{project:'demo',note:'onboarding'});
+});
+
+test('Build now creates the idea without a take and starts planning',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.new_item={id:'D-5'};responses.approve_idea=true;responses.resume=true;
+ node('#new-idea').onclick();node('#editor-text').value='Quick thing\nDetails';await node('#editor-alt').onclick();
+ assert.equal(calls.find(([,a])=>a?.method==='new_item')[1].params.take,false);
+ assert.ok(calls.some(([,a])=>a?.method==='approve_idea'&&a.params.id==='D-5'));
+ assert.equal(hooks.state.view,'now');
+});
+
+test('Next asks about the whole project',async()=>{
+ const {node,hooks,responses}=await app();
+ responses.answers=[{run:12,stage:'ask',status:'merged',target:'project:demo',question:'What next?',agent:'claude',answer:{answer:'Start with onboarding.'}}];
+ await hooks.act('refresh',{});await hooks.act('go-bridge',{});
+ assert.match(node('#content').innerHTML,/data-target="project:demo"/);assert.match(node('#content').innerHTML,/Start with onboarding\./);
 });

@@ -2686,3 +2686,70 @@ fn escalating_a_failed_step_retries_it_on_the_plan_route_as_an_owner_action() {
         "not re-dispatched to the build worker"
     );
 }
+
+#[test]
+fn the_project_can_be_asked_about_and_a_changed_direction_is_reported_and_approved() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let path = d.path().join("trial");
+    repo(&path);
+    let _daemon = start(&home);
+    let dir = d.path().join("ask");
+    std::fs::create_dir_all(&dir).unwrap();
+    let answer = json!({"answer":"Start an idea from Next."});
+    api(
+        &home,
+        "write_machine_config",
+        json!({"agents":{"cheap":{"adapter":setup_stage(&dir,answer),"accounts":["test"],"stages":["build"]}},
+            "accounts":{"test":{}},"limits":{"max_parallel_runs":1,"verify_tries":1}}),
+    );
+    api(&home, "add_project", json!({"path":path,"name":"trial"}));
+    let reply = request(&home, "approve_direction", json!({"project":"trial"}));
+    assert!(reply.get("error").is_some(), "{reply}");
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    let approved = |home: &Path| {
+        api(home, "status", json!({}))["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "trial")
+            .unwrap()["direction_approved"]
+            .clone()
+    };
+    assert_eq!(approved(&home), true);
+    // The project stays paused: a question still runs (questions change no records).
+    let asked = api(
+        &home,
+        "ask",
+        json!({"project":"trial","target":"project:trial","question":"What should happen next?"}),
+    );
+    assert_eq!(wait_stage(&home, &asked["run"])["status"], "merged");
+    let answers = api(&home, "answers", json!({"project":"trial"}));
+    let row = answers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["target"] == "project:trial")
+        .unwrap();
+    assert_eq!(row["answer"]["answer"], "Start an idea from Next.");
+    let other = request(
+        &home,
+        "ask",
+        json!({"project":"trial","target":"project:other","question":"?"}),
+    );
+    assert!(other.get("error").is_some(), "{other}");
+    let direction = path.join(".factory/direction.md");
+    std::fs::write(
+        &direction,
+        std::fs::read_to_string(&direction).unwrap() + "\n",
+    )
+    .unwrap();
+    assert_eq!(approved(&home), false);
+    api(&home, "approve_direction", json!({"project":"trial"}));
+    assert_eq!(approved(&home), true);
+}

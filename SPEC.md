@@ -177,15 +177,17 @@ docs are not a forum or a scratchpad.
 "auto" above is `autonomy: full`. Under `split` (the default), stages 0–3 start only from an owner action, and
 unattended stages run on API-key accounts only (§7.9).
 
-Approval in stage 3 is batched: the owner approves or rejects proposed ideas in one sitting (the idea
-review). It is the owner's only gate before building: the plan written after it is a reversible choice, so it is
-scheduled without a second approval; anything irreversible in it still waits for the owner (§6). That approval is
-also the barrier between untrusted research and what gets built.
+Approval in stage 3 is per idea, by title: **Up next** on Next lists ideas by value, and the owner picks some and
+presses **Start these**, or rejects one with ×, opening an idea's details only when the title is not enough. It is
+the owner's only gate before building: the plan written after it is a reversible choice, so it is scheduled
+without a second approval; anything irreversible in it still waits for the owner (§6). That approval is also the
+barrier between untrusted research and what gets built. **Find next work** runs research then prioritise as one
+owner action; an optional focus note travels in the request and the research skill keeps every idea to it.
 
 An idea the owner writes is answered at once: a read-only `take` stage (on the `ask` route, else `build`, so the
 cheap model) returns its fit with the direction, overlapping items, effort, risks and a sharper rewrite, shown on
 the item. It changes no record. **Build** on the idea is its approval: it starts stage 3 as an owner action, with no
-idea review. A read-only `ask` stage answers the owner's question about a run, Needs you card, item or doc from a
+idea review. A read-only `ask` stage answers the owner's question about a run, Needs you card, item, doc or the whole project from a
 context bundle built and capped in code (§13); **Ask frontier** puts the same question on the `plan` route.
 Brain stages see the board as one short entry per item (id, title, kind, status, size, pillar, depends_on), never
 every record's full header.
@@ -235,7 +237,7 @@ Ready = unblocked, gate passed, step status `planned`. Order: value per effort, 
 **Owner items are spaced, never a brake.** The owner's review never slows the factory; usage comes first.
 - Nothing waits on the owner but the one item that needs them. Unanswered questions, unread releases and
   audits don't stop or slow other work, and there is no cap on what waits in Needs you.
-- What needs the owner (irreversible questions, releases, idea reviews, audits) reaches Needs you in batches at
+- What needs the owner (irreversible questions, releases, audits) reaches Needs you in batches at
   `owner.sittings` (start: once a day, with the digest), so asks are as far apart as possible. The foreman orders
   steps so each batch is ready by its sitting: a step that will raise a question is started early enough to ask
   at the next one, and other work fills the time in between.
@@ -373,7 +375,7 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
   `main` at once: no step, no queue, no checks beyond the doc header.
 - **Releases** (§9): the foreman tags `vX.Y.Z` on `main` and, with a host, publishes the generated changelog.
 - **Issues:** open host issues are imported as `idea` items marked untrusted (`source: issue/123`), so they reach
-  a build only through the idea review. Shipping the item closes the issue with a link to the release.
+  a build only once the owner starts it from Up next. Shipping the item closes the issue with a link to the release.
 
 ### 7.8 Owner work
 
@@ -518,8 +520,8 @@ A native app built with Tauri: a menu-bar icon showing what waits on you and acc
 views. `holt ui` opens it. It bundles the `holt` binary; its one action outside the socket is running
 `holt foreman install` on first launch, since the socket needs a foreman. Otherwise it is a client of the
 foreman's socket (§12) and reads and writes nothing itself:
-- **Nav**, in the order of use: Bridge, Board, Runs, Debug, Direction, Docs, Health for the selected project, then
-  Usage, Models, Settings for the machine. Labels name the control; explanations live in the `?` guide.
+- **Nav**, in the order of use: Next, Board, Runs, Debug, Direction, Docs; **More** folds Health, Usage, Models
+  and Settings, and opens by itself on one of them. Labels name the control; explanations live in the `?` guide.
 - **Welcome** (first launch, while there is no project): start the foreman, connect a model, add a project.
 - **Settings:** foreman, workers and `autonomy`, runners and devices, projects. Writes `~/.holt/config.yaml`.
 - **Models:** **Brain and muscle** first: pick the brain (direction, research, prioritise, plan; runs on your
@@ -529,20 +531,26 @@ foreman's socket (§12) and reads and writes nothing itself:
 - **Add project:** pick a folder, `holt init`, review the detected config, write a brief and approve the drafted
   direction.md, run `sync-agents` and `check` until green, set the share, then **Start**.
 - **Board:** items by status, sorted by value per effort, an "unblocked" filter, a **Shipped** switch, **New idea**
-  (`source: owner`, which opens the item with **Holt's take** and **Build / Keep as idea / Drop**), and **Find
+  (`source: owner`, which opens the item with **Holt's take** and **Build / Keep as idea / Drop**; its **Build now**
+  skips the take and starts planning, for quick tasks), and **Find
   ideas**, **Prioritise** and **Check status**.
 - **Item:** spec, steps, done_when with evidence, decisions, report, Holt's take, and **Build** on an idea.
-- **Ask** and **Ask frontier** on every Needs you card, run, item and doc; answers show in place, newest first.
+- **Ask** and **Ask frontier** on every Needs you card, run, item and doc, and on the whole project from Next (the
+  context is the direction head, the compact board, the last 15 runs and open needs); answers show in place,
+  newest first. Take, ask and diagnose run even while the project is paused: they change no records.
   Failed build cards also offer **Escalate**.
 - **Debug:** one thread per bug, newest first. Sending a description creates an idea with `bug: true`
   (`source: owner`) and starts its plan stage as an owner action; the thread then shows its runs, plan and
   done_when, outcome, and its Needs you cards, answered in place.
-- **Bridge** opens with the live engine, then answers three questions, in this order: what needs me, how far
-  along the project is, and what the models cost. **Needs you** holds the cards, every build waiting for review
-  (**Start review** or **Review yourself**) and one **Run all** for runs that wait only for an owner click. **Progress** lists open items with
-  steps built. **Usage** shows each account as brain or muscle, its window and a week's tokens and cost. Below:
-  Report a bug, Change direction, instruments, decisions and recent work. Fixing what goes wrong (Debug,
-  Diagnose, Direction) is offered from there, never in the way of the three.
+- **Next** opens with the live engine, then answers, in order: why nothing runs, what needs me, what to start,
+  what is moving, what changed. A **stopped** banner names the one cause with its fix: an unapproved draft,
+  direction.md changed since approval (**Approve direction**, `approve_direction`), or a paused project (**Start
+  project**). **Needs you** holds the cards, every build waiting for review (**Start review** or **Review
+  yourself**) and one **Run all** for runs that wait only for an owner click. **Up next** lists ideas by value, top
+  five, each with ✓ (picked by default) and ×; **Start these (n)** resumes a paused project and plans each picked
+  idea as an owner action. Below them, **Find next work** with an optional focus note. **In progress** lists open
+  items with steps built; **Since you were last here** lists builds merged or failed since the last visit; then
+  **Ask about this project**. Usage, health, decisions and recent runs live on their own views.
 - **Runs:** active runs: agent, step, last work-log line, PR and CI; merge queue; recorded decisions.
 - **Needs you:** the queue, answered in place.
 - **Brain actions** (§7.9), on Board, Item and Direction: **Redraft**, **Research**, **Prioritise**,
@@ -609,6 +617,10 @@ cheaper by routing each step to the cheapest model that can do it. The built par
 - **H-40 Lean defaults (S).** Built: `release: false` skips the release question; `holt init` writes it and
   `audit: {rate: 0}` for new projects. Sittings were already off by default. Left: cross-vendor guarded review and
   health auto-actions stay as configured.
+- **H-42 Next (M).** Built: Next replaces Bridge (§13): the stopped banner and `approve_direction`, Up next with
+  per-idea Start and reject in place of the batched idea review, Find next work with a focus note, Since you were
+  last here, Ask about the project (`project:` target), Build now on New idea, and a six-entry nav with More.
+  `direction_approved` in `status` is true only when the approved text equals direction.md.
 - **H-41 Attended chain (S, owner decision pending).** One click runs one item's whole chain on a subscription
   while the owner is present, stopping at the first failure. This needs §1.10 and §7.9 changed; until the owner
   decides, it is not built.

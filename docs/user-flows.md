@@ -7,16 +7,17 @@ paths: [app/**, crates/holt/src/api/**]
 How the owner uses Holt day to day, through the app (§13), the CLI and notifications. The spec is the source of
 truth; this shows how its parts fit together from the owner's side.
 
-The shape of it: your prompting loop (implement, review, find ideas, fix) as buttons. **New idea** gets Holt's take
+The shape of it: your prompting loop (implement, review, find ideas, fix) as buttons, and **Next** is your "what's
+next?": why nothing runs, what needs you, and what to start. **New idea** gets Holt's take
 at once, **Build** takes it to a merge, a failure comes back with **Retry**, **Escalate** and **Ask**, and **Ask** on
-any card, run, item or doc answers "why?" in place. Cheap models do the work; the frontier only when you ask.
+any card, run, item, doc or the whole project answers "why?" in place. Cheap models do the work; the frontier only when you ask.
 
 ## Surfaces
 
 | Surface | For |
 | --- | --- |
 | Menu-bar icon | A count of what waits on you, account use at a glance, pause |
-| App window | Bridge (Needs you), Board, Item, Runs, Debug, Direction, Docs, Health; Usage, Models, Settings |
+| App window | Next, Board, Item, Runs, Debug, Direction, Docs; under More: Health, Usage, Models, Settings |
 | Notification | A batch reached Needs you at a sitting; click opens it. Phone push mirrors it, read-only by design |
 | Digest | Once a day: shipped, merged, waiting on you, usage vs budget, health |
 | CLI | Setup, scripting, and everything the app does |
@@ -60,18 +61,19 @@ Existing records from another process come in through an importer, as Otty's wil
 
 ## 3. Daily loop
 
-Your daily loop is **Bridge** and **Board**. Bridge shows the live engine, then what needs you, the project's
-progress and model usage; everything else is a click away.
+Your daily loop is **Next**: open it and work down the page. Everything else is a click away.
 
-1. **Needs you** on Bridge. Answer what waits (flows 5 to 8, 11): ideas to approve, plans, failures, reviews, releases.
-   Builds waiting for review are listed there with **Start review** (on your subscription) and **Review yourself**.
-   **Run all** starts every run that waits only for your click, as one owner action.
-2. **Find ideas → Prioritise** on the Board when it runs low. Each is one click and an owner action (§7.9).
-   **Check status** after work done outside Holt: a model proposes which steps main already proves, with
-   evidence; tick the right ones and **Mark built**.
-3. **Queued.** Runs waiting for a click are counted in Needs you (**Run all**) and show **Start now** in **Runs**.
-4. Glance at the live engine; open **Runs** for traces, the merge queue and recorded decisions.
-5. Not sure what something means or what to do? **Ask** on that card, run, item or doc (flow 12).
+1. **Stopped?** If nothing can run, a banner says why with the one button that fixes it: approve the direction
+   draft, **Approve direction** after direction.md changed, or **Start project** when paused.
+2. **Needs you.** Answer what waits (flows 6 to 8, 11): failures, reviews, releases. Builds waiting for review are
+   listed with **Start review** (on your subscription) and **Review yourself**. **Run all** starts every run that
+   waits only for your click, as one owner action.
+3. **Up next** (flow 5). Your ideas by value, top five ticked. Untick what you don't want now, × what you never
+   want, then **Start these**. Nothing there? **Find next work**, with a focus note if you have one.
+4. **In progress** and **Since you were last here** show what is moving and what merged or failed while you were
+   away. **Check status** on the Board after work done outside Holt.
+5. Not sure what something means or what to do? **Ask** on that card, run, item or doc, or **Ask about this
+   project** at the bottom of Next (flow 12).
 
 **With subscriptions** (`autonomy: split`, the default): subscriptions run only on your clicks, so steps 2 and 3
 are the loop. Builds and their reviews run on their own only if an API connection is routed to them; otherwise each
@@ -83,12 +85,12 @@ paced by each account's monthly cap. Your part shrinks to step 1: approve ideas,
 
 The menu-bar count and the daily digest tell you when step 1 has something; zero means Holt is working.
 
-In **Needs you**, `j`/`k` move the selection, `a` approves, `r` rejects with a reason, `1`–`9` pick an option, `o` opens the item and `?` lists the keys. `⌘K` (`Ctrl+K`) opens a command palette from any view.
+On Next, `j`/`k` move the selection, `a` approves, `r` rejects with a reason, `1`–`9` pick an option, `o` opens the item and `?` lists the keys. `⌘K` (`Ctrl+K`) opens a command palette from any view.
 
 ### What runs, and when
 
 - **Right after Start**, only research and prioritise run, within the overhead budget. Nothing is built until you
-  approve ideas in the idea review (flow 5).
+  start ideas from Up next (flow 5).
 - **Research** runs when a project is low on ideas waiting for you, not on a clock alone, so it never piles up
   a backlog you haven't read.
 - **Usage is paced, not spent greedily.** All your connected accounts are planned as one pool. Each account's week
@@ -107,14 +109,16 @@ In **Needs you**, `j`/`k` move the selection, `a` approves, `r` rejects with a r
 
 ## 4. Add an idea
 
-**New idea** on the Board, or `holt new`. Your ideas are `source: owner` and trusted, unlike research's or
+**New idea** in the header, or `holt new`. Your ideas are `source: owner` and trusted, unlike research's or
 issues'. Give it a title and a few lines. The app opens the item and Holt answers at once with **Holt's take**:
 how it fits the direction, which items it overlaps, its effort, its risks and a sharper wording. A cheap model writes
 it (the `ask` route, else `build`) and it changes nothing.
 
 - **Build** approves it: Holt plans it, then builds, checks, reviews and merges each step. On an `api` route nothing
   else needs your click; you hear back only on a failure or an irreversible step.
-- **Keep as idea** leaves it on the Board for later; **Drop** rejects it.
+- **Keep as idea** leaves it in Up next for later; **Drop** rejects it.
+- **Build now**, next to Save in the New idea box, skips the take and starts planning at once: for quick tasks
+  ("fix this typo") where you already know you want it.
 
 `holt new` and the API create the idea without a take unless asked (`take: true`).
 
@@ -125,16 +129,20 @@ it (the `ask` route, else `build`) and it changes nothing.
 each build, check and review run, then merged or failed. Its decisions (an irreversible step, a failure) appear in the thread as
 well as on Bridge; answer either. Past and open bugs are listed newest first.
 
-## 5. Idea review: approve ideas
+## 5. Start ideas from Up next
 
-When: the review comes up in Needs you, batched, so you do this in one sitting rather than item by item.
+When: any time. **Up next** on Next lists every idea (yours, research's, issues') by value per effort, top five
+first (**Show all** for the rest). You decide by title; click one to see its details, Holt's take and done_when.
 
-1. Each proposed idea shows its summary, impact, effort, pillar and value per effort. Untrusted ones (from research
-   or issues) are marked, and their text is quoted, never followed.
-2. Approve, or reject with a reason. Rejected and parked items keep the reason, so they don't come back unchanged.
-3. An approved idea gets a plan with steps and done_when, which is scheduled straight away. This is your only gate
-   before building: a plan is reversible, and anything irreversible in it waits for you (flow 6). If a plan
-   looks wrong on the Board, park it.
+1. The top ideas come ticked. Untick any you don't want now; untrusted ones are marked EXT, and an idea a new
+   direction made off-course shows the reason in amber.
+2. **Start these (n)** approves the ticked ideas: each gets a plan with steps and done_when, scheduled at once,
+   and a paused project is started. This is your only gate before building: a plan is reversible, and anything
+   irreversible in it waits for you (flow 6). If a plan looks wrong on the Board, park it.
+3. **×** rejects an idea in one click, keeping the off-direction reason when there is one, so it doesn't come back
+   unchanged.
+4. When ideas run out, **Find next work** runs research then prioritise as one action; type a focus first
+   ("onboarding") to keep the new ideas to it. They land in Up next.
 
 ## 6. Answer an irreversible-change question
 
@@ -220,10 +228,12 @@ entry from any pending batch while leaving other ideas available.
 
 ## 12. Ask
 
-**Ask** sits on every Needs you card, run, item and doc. Type the question; the answer appears there, newest first.
+**Ask** sits on every Needs you card, run, item and doc, and **Ask about this project** at the bottom of Next. Type
+the question; the answer appears there, newest first. Asks run even while the project is paused.
 
 - Holt builds the context in code, each part capped: for a run, its status, last events, diff stat and work-log
-  tail; for a card, its payload and run; for an item, its record and recent runs; for a doc, its text.
+  tail; for a card, its payload and run; for an item, its record and recent runs; for a doc, its text; for the
+  project, the direction, the compact board, the last 15 runs and what needs you.
 - **Ask** runs on the cheap model (the `ask` route, else `build`). **Ask frontier** puts the same question to the
   `plan` route, your frontier model, as your action.
 - Answers change nothing. To act, use the card's buttons.

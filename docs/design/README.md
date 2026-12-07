@@ -54,8 +54,8 @@ label 10.5 mono uppercase +0.09em (rare). No radius except circles. No shadows, 
   focus = 1.5px blue outline, 2px offset. Targets ≥ 28px.
 - **Status circle**: idea dotted ring → considering ring → planned ¼ → building ½ (blue) → built ¾ → shipped full
   (dim) → parked dashed.
-- **Nav** (`Nav.dc.html`): numbered list, count per screen (amber for Bridge, blue for Runs), foreman state and
-  pause at the foot.
+- **Nav** (`Nav.dc.html`): numbered list, count per screen (amber for Next, blue for Runs), foreman state and
+  pause at the foot. The app shows six entries and folds Health, Usage, Models and Settings under **More**.
 - **Guide** (`Guide.dc.html`): a key of glyph + term + meaning, or numbered steps; opened by the `?` in each header.
 - **Live mark**: blue dot with a slow expanding ring; gates breathe amber. All motion stops under
   `prefers-reduced-motion` (canvases redraw at 1 fps).
@@ -79,7 +79,7 @@ label 10.5 mono uppercase +0.09em (rare). No radius except circles. No shadows, 
 
 | File | Screen | Reads | Interaction |
 | --- | --- | --- | --- |
-| `Main` | Bridge: live engine, 4 instruments, Needs you queue, recorded decisions, recent work | runs, queue, items, usage, health, git trailers | answer irreversible changes, review plans, release, pause |
+| `Main` | Bridge in the design; **Next** in the app (SPEC §13): live engine, stopped banner, Needs you, Up next, in progress, since last visit, Ask. The app drops the instruments, decisions and recent work here | runs, queue, items, usage, health, git trailers | answer irreversible changes, review plans, release, pause |
 | `Board` | Impact × effort map, detail card, kanban by status | `items/` | select, unblocked filter |
 | `Item` | Lifecycle rail, steps, done_when + evidence, trailers, report, work log | one item, `work/`, git | edit, park |
 | `Now` | Runs: live token trace, cap ring, CI squares; merge queue; decision trailers | runs, PRs/CI | stop run |

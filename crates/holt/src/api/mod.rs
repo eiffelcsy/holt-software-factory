@@ -1463,6 +1463,29 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             )?;
             Ok(json!(true))
         }
+        "approve_direction" => {
+            let (name, path) = project(core, p)?;
+            let store = core.store()?;
+            let open: i64 = store.db.query_row(
+                "SELECT count(*) FROM needs_you WHERE project=?1 AND kind='direction' AND answered_at IS NULL",
+                [&name],
+                |r| r.get(0),
+            )?;
+            ensure!(open == 0, "answer the direction draft in Needs you");
+            let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
+            records::direction::Direction::parse(&text)?;
+            store.db.execute(
+                "UPDATE project SET approved_direction=?2 WHERE name=?1",
+                params![name, text],
+            )?;
+            store.event(
+                Some(&name),
+                "direction_approved",
+                "owner approved direction.md as it is",
+            )?;
+            core.notify();
+            Ok(json!(true))
+        }
         "ask" => {
             let (name, path) = project(core, p)?;
             let target = required(p, "target")?;
@@ -1624,6 +1647,27 @@ fn ask_context(core: &Foreman, name: &str, path: &Path, target: &str) -> Result<
                 .collect();
             json!({"record":head(&std::fs::read_to_string(file)?, 12000),"runs":runs})
         }
+        "project" => {
+            ensure!(id == name, "unknown project");
+            let runs: Vec<Value> = store
+                .runs(false)?
+                .into_iter()
+                .filter(|r| r.project == name)
+                .take(15)
+                .map(|r| json!({"id":r.id,"item":r.item,"step":r.step,"stage":r.stage,"status":r.status,"agent":r.agent,"summary":r.summary.map(|s| tail(&s, 300))}))
+                .collect();
+            let mut q = store.db.prepare(
+                "SELECT id,kind,item,step FROM needs_you WHERE project=?1 AND answered_at IS NULL",
+            )?;
+            let needs: Vec<Value> = q
+                .query_map([name], |r| {
+                    Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,
+                        "item":r.get::<_,Option<String>>(2)?,"step":r.get::<_,Option<u32>>(3)?}))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            json!({"direction":head(&std::fs::read_to_string(path.join(".factory/direction.md"))?, 6000),
+                "board":foreman::stage::board(path)?,"runs":runs,"needs":needs})
+        }
         "doc" => {
             ensure!(
                 id.starts_with("docs/") && id.ends_with(".md") && !id.contains(".."),
@@ -1631,7 +1675,7 @@ fn ask_context(core: &Foreman, name: &str, path: &Path, target: &str) -> Result<
             );
             json!({"path":id,"text":head(&std::fs::read_to_string(path.join(id))?, 16000)})
         }
-        _ => anyhow::bail!("ask about a run, need, item or doc"),
+        _ => anyhow::bail!("ask about a run, need, item, doc or project"),
     })
 }
 fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
