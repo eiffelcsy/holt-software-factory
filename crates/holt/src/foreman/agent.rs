@@ -190,10 +190,19 @@ fn run_agent(
     // The helper cannot exec the agent until its PID/identity and running state are durable.
     {
         let mut input = child.stdin.take().context("worker stdin")?;
-        serde_json::to_writer(&mut input, &command.argv)?;
-        input.write_all(b"\n")?;
-        if let Some(prompt) = command.stdin {
-            input.write_all(prompt.as_bytes())?;
+        let mut send = || -> std::io::Result<()> {
+            serde_json::to_writer(&mut input, &command.argv)?;
+            input.write_all(b"\n")?;
+            if let Some(prompt) = &command.stdin {
+                input.write_all(prompt.as_bytes())?;
+            }
+            Ok(())
+        };
+        // A worker that exits without reading its input is judged by its events and exit, not a write error.
+        if let Err(e) = send() {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(e.into());
+            }
         }
     }
     let mut parser_command = Command::new(adapter::executable(adapter_name));
