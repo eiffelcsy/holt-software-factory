@@ -188,8 +188,9 @@ Merges are not your gate; releases are.
 - **Change when Holt asks you:** set `owner.sittings` to the times you want batches, once a day or more.
 - **Pause** everything from the menu bar or nav, or one project from its menu (`holt pause <project>`), with an
   optional end time. Nothing new starts; running steps finish. **Resume** (`holt resume`) is the same control.
-  To stop a run now, stop it from **Runs**: it holds only that step as a Needs you card, and every other step keeps
-  running until **Resume**. **Redirect** a running build with a note to steer the same worker without pausing the project (H-26).
+  To stop a run now, stop it from **Runs**: it holds only that step as a Needs you card without pausing the project,
+  so every other step keeps running; **Resume** on that card continues from the work log. **Redirect** a running build
+  with a note to steer the same worker without pausing the project (H-26).
   A merged build run shows **Undo merge** in **Runs**: give a reason and Holt reverts its commits as one commit
   through the same merge queue, then reopens the step.
 - **Health:** **Health** shows §10's metrics. Holt acts on them itself (smaller steps, refactor steps, review back
