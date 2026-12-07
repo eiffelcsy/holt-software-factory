@@ -115,6 +115,22 @@ pub fn tick(core: &Foreman) -> Result<Duration> {
                 "PR head changed outside the foreman; inspect before merging"
             );
             if checks["merged"] != true {
+                if checks["failed"].as_array().is_some_and(|f| !f.is_empty()) {
+                    let report = format!(
+                        "Host checks failed on {}: {}",
+                        checks["url"], checks["failed"]
+                    );
+                    core.change(r.id, "waiting_owner", "host checks failed")?;
+                    core.store()?.ask(
+                        &r.project,
+                        "review",
+                        Some(&r.item),
+                        Some(r.step),
+                        &json!({"run":r.id,"report":report,"branch":r.branch}),
+                    )?;
+                    core.notify();
+                    return Ok(());
+                }
                 if checks["ready"] != true {
                     wait = wait.min(Duration::from_secs(60));
                     return Ok(());
