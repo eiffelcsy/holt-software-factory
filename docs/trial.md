@@ -48,8 +48,9 @@ The launcher reconnects to the existing `demo` and `holt` trial projects; the in
 
 ## Stop and reopen
 
-Pause all stops new work; existing runs may finish. Stop on a run interrupts it and pauses its project. Start
-project resumes interrupted work. Re-run the launcher to reconnect; avoid opening a second window unnecessarily.
+Pause all stops new work; existing runs may finish. Stop on a run holds only that step through a Needs you
+card and does not pause the project; Resume on the card continues from the work log. Re-run the launcher to
+reconnect; avoid opening a second window unnecessarily.
 To stop the isolated processes, send TERM to the PIDs in `trial/state/app.pid` and `trial/state/foreman.pid` after
 pausing. The normal service is separate: `holt foreman install` / `holt foreman uninstall`.
 
