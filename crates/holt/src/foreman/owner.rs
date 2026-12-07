@@ -337,6 +337,31 @@ pub fn request_changes(core: &Foreman, id: i64, note: &str, expected_diff: &str)
     Ok(())
 }
 
+/// A failed answer or split supersedes the diagnosis the scheduler queued automatically. Left
+/// queued it would block the next stage for the item and any new auto diagnosis.
+pub(crate) fn cancel_queued_diagnoses(
+    core: &Foreman,
+    project: &str,
+    item: Option<&str>,
+) -> Result<()> {
+    let Some(item) = item else {
+        return Ok(());
+    };
+    let ids: Vec<i64> = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .filter(|r| {
+            r.project == project && r.item == item && r.stage == "diagnose" && r.status == "queued"
+        })
+        .map(|r| r.id)
+        .collect();
+    for id in ids {
+        core.change(id, "cancelled", "failed need answered")?;
+    }
+    Ok(())
+}
+
 /// Replan only the failed step; completed work and the item's outcomes remain authoritative.
 pub fn split(core: &Foreman, project: &str, id: &str, step: u32) -> Result<i64> {
     let lock = core.repo_lock(project)?;
@@ -382,6 +407,7 @@ pub fn split(core: &Foreman, project: &str, id: &str, step: u32) -> Result<i64> 
         "cancelled",
         "replaced by an owner-requested split",
     )?;
+    cancel_queued_diagnoses(core, project, Some(id))?;
     let stage = super::stage::enqueue_owner(
         core,
         project,

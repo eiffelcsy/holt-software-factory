@@ -1981,6 +1981,9 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
             foreman::run::commit(&path, &format!("Park {id}"), &[".factory"])?;
         }
     }
+    if kind == "failed" {
+        foreman::owner::cancel_queued_diagnoses(core, &name, item.as_deref())?;
+    }
     let saved = if kind == "irreversible" && answer == "approve" && payload["findings"].is_array() {
         json!({"approved":payload["findings"].as_array().unwrap().iter().filter_map(|f|f["fingerprint"].as_str()).collect::<Vec<_>>()} ).to_string()
     } else {
