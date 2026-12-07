@@ -1593,11 +1593,9 @@ fn an_owner_split_replaces_a_waiting_auto_diagnose() {
     assert!(reply["run"].is_i64(), "{reply}");
     let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
     let (status, stage): (String, String) = db
-        .query_row(
-            "SELECT status,stage FROM run WHERE id=?1",
-            [auto],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row("SELECT status,stage FROM run WHERE id=?1", [auto], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
     assert_eq!(stage, "diagnose");
     assert_eq!(status, "cancelled", "the auto diagnose was not cleared");
