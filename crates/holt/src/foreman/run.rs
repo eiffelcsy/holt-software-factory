@@ -669,15 +669,15 @@ pub fn execute(
             "UPDATE run SET branch=?2,started=?3 WHERE id=?1",
             params![id, branch, now()],
         )?;
-        // A dirty worktree is an interrupted run resuming; the merge queue catches it up later.
-        let conflicts = if git::git(&worktree, &["status", "--porcelain"])?
+        // An interrupted run resuming may leave uncommitted work in its worktree. Save it on the
+        // branch, then catch the branch up so the worker and the merge both see current main.
+        if !git::git(&worktree, &["status", "--porcelain"])?
             .trim()
             .is_empty()
         {
-            catch_up(&worktree)?
-        } else {
-            None
-        };
+            commit(&worktree, "Holt: save interrupted work", &["."])?;
+        }
+        let conflicts = catch_up(&worktree)?;
         (branch, worktree, conflicts)
     };
     let log_path = worktree.join(format!(".factory/work/{}.md", branch.replace('/', "-")));
