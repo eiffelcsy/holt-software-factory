@@ -718,6 +718,15 @@ test('failed cards say what happened and what to do, and a conflict retry carrie
  assert.equal(node('#question-input').value,'Rebase this branch onto main');node('#question').close('ok');await pending;
  const sent=calls.find(([,a])=>a?.method==='answer')[1].params;assert.equal(sent.answer,'retry');assert.equal(sent.note,'Rebase this branch onto main');
 });
+test('a stopped failure says Resume and retries only that held step',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.answer=true;
+ hooks.state.needs=[{id:4,project:'demo',kind:'failed',item:'D-1',step:1,shown_at:'x',payload:{run:7,stopped:true,report:'Stopped by owner. Resume continues from the work log.'}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/>Resume</);
+ await hooks.act('answer',{dataset:{id:'4',answer:'approve'}});
+ const sent=calls.find(([,a])=>a?.method==='answer')[1].params;
+ assert.deepEqual(sent,{id:4,answer:'retry'});
+});
 test('a new idea asks for Holt\'s take and opens it with Build, Keep and Drop',async()=>{
  const {node,hooks,calls,responses}=await app();responses.new_item={id:'D-1'};responses.move_item=true;
  node('#new-idea').onclick();node('#editor-text').value='Faster reviews\nCut review cost';await node('#editor-save').onclick();
