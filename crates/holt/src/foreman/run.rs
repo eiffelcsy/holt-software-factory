@@ -529,7 +529,7 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
             Err(_) => Path::new(path),
         };
         let rel = rel.to_string_lossy().trim_start_matches("./").to_string();
-        if !rel.is_empty() && !files.contains(&rel) && tracked.lines().any(|t| t == &rel) {
+        if !rel.is_empty() && !files.contains(&rel) && tracked.lines().any(|t| t == rel) {
             files.push(rel);
         }
     }
