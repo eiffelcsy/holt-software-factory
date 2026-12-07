@@ -589,12 +589,14 @@ pub fn undo(core: &std::sync::Arc<Foreman>, run_id: i64, reason: &str) -> Result
     let merge_base = merge_base.context("merged before undo was recorded; revert by hand")?;
     let merge_head = merge_head.context("merged before undo was recorded; revert by hand")?;
     // A prior undo whose own checks failed blocks nothing once its cause is fixed: replace it.
-    for other in step_runs.iter().filter(|other| replaced_undo(other)) {
-        core.change(other.id, "cancelled", "replaced by a new undo")?;
-        core.store()?.db.execute(
-            "UPDATE needs_you SET answer='retry',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",
-            rusqlite::params![other.id, now()],
-        )?;
+    for other in &step_runs {
+        if replaced_undo(other) {
+            core.change(other.id, "cancelled", "replaced by a new undo")?;
+            core.store()?.db.execute(
+                "UPDATE needs_you SET answer='retry',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",
+                rusqlite::params![other.id, now()],
+            )?;
+        }
     }
     let id = core.store()?.enqueue_checking(&project, &r.item, r.step)?;
     let branch = format!("owner/undo-{run_id}-{id}");
