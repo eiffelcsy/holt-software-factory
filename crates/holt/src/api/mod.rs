@@ -2096,11 +2096,15 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 agent.as_deref() != Some("owner"),
                 "resubmit the owner branch to verify it again"
             );
-            let retry_note = diagnosis
-                .as_ref()
-                .filter(|(cause, _)| matches!(cause, foreman::stage::Cause::Step))
-                .map(|(_, explanation)| explanation.as_str())
-                .or_else(|| p["note"].as_str());
+            let retry_note = p["note"]
+                .as_str()
+                .filter(|note| !note.trim().is_empty())
+                .or_else(|| {
+                    diagnosis
+                        .as_ref()
+                        .filter(|(cause, _)| matches!(cause, foreman::stage::Cause::Step))
+                        .map(|(_, explanation)| explanation.as_str())
+                });
             foreman::owner::requeue(
                 core,
                 run_id,

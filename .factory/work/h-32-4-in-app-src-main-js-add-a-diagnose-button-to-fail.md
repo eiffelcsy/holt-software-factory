@@ -2,8 +2,8 @@
 item: H-32
 step: 4
 agent: deepseek
-updated: 2026-12-07T09:25:00.000000Z
+updated: 2026-12-07T10:10:00.000000Z
 ---
-Done: Step 4: a failed Needs you card shows **Diagnose**, which calls `api('diagnose',{need})`. A stored `payload.diagnosis` renders its cause and explanation and exactly one action for that cause through `act('answer', …)`: step→retry, main_bug/flaky→bug, bookkeeping→reverify, environment→park. Non-diagnosed cards keep Retry, split, take, park, escalate. Added the app test proving the Diagnose call and each cause's exact answer payload, and the flow 7 Diagnose line in `docs/user-flows.md`. Retry fix: owner failed cards are excluded from diagnosis rendering (`!p.owner`), so they keep `Open owner task` (`data-answer="approve"`) and never show a `bug` action; added an app test for that case.
+Done: Step 4: a failed Needs you card shows **Diagnose**, which calls `api('diagnose',{need})`. A stored `payload.diagnosis` renders its cause and explanation and its one cause action through `act('answer', …)`: step→retry, main_bug/flaky→bug, bookkeeping→reverify, environment→park. Review fixes: diagnosed cards now keep Retry with note, Split, Take ownership and (unless the cause is park) Park, so retry, split, park and take stay usable; the generic primary button is dropped only when a cause action exists; Diagnose only appears for build cards (`step>0`), matching the API guard; Retry review and Escalate are no longer hidden by a diagnosis. Owner failed cards still show `Open owner task` and never a `bug` action. API `retry_note` now prefers the owner's typed note and falls back to a step diagnosis explanation, so Retry with note and Escalate keep their text; added a foreman test for owner-note precedence. App tests assert each cause shows exactly one non-note action while Retry with note, Split, Take and Park remain, plus a step-0 no-Diagnose test. Flow 7 Diagnose line in `docs/user-flows.md`.
 Next: None — final step of H-32.
 Open: Could not run `cargo fmt/clippy/test` or the app tests: `holt` is not on PATH and this sandbox restricts bash to `git`/`holt check`; JS and test changes reviewed manually.

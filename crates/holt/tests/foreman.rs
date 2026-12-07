@@ -1679,6 +1679,29 @@ fn a_step_diagnosis_retries_with_the_explanation_as_the_note() {
 }
 
 #[test]
+fn an_owner_retry_note_takes_precedence_over_a_step_diagnosis() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, _project, _daemon) = start_diagnosis_trial(
+        dir.path(),
+        json!({"cause":"step","explanation":"Keep the existing public API stable","action":"retry"}),
+    );
+    let (run, need) = inject_failed_run(&home, "t-1/1-write-result");
+    diagnosed(&home, need);
+    api(
+        &home,
+        "answer",
+        json!({"id":need,"answer":"retry","note":"owner note"}),
+    );
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let note: String = db
+        .query_row("SELECT retry_note FROM run WHERE id=?1", [run], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(note, "owner note");
+}
+
+#[test]
 fn a_plain_retry_keeps_the_failure_detail_as_the_note() {
     let dir = tempfile::tempdir().unwrap();
     let (home, _project, _daemon) = start_diagnosis_trial(
