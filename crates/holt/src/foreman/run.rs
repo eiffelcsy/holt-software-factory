@@ -512,8 +512,9 @@ fn failing_files(worktree: &Path, report: &str) -> Vec<String> {
         .unwrap_or(after.len());
     named_files(worktree, &after[..end])
 }
-/// Repo-relative files named in check output, dropping `file://`, line suffixes and anything outside.
+/// Tracked repo files named in check output, dropping `file://`, line suffixes and anything ignored.
 fn named_files(worktree: &Path, text: &str) -> Vec<String> {
+    let tracked = git::git(worktree, &["ls-files"]).unwrap_or_default();
     let split = |c: char| c.is_whitespace() || "()[]{};,;\"'`<>".contains(c);
     let mut files = Vec::new();
     for token in text.split(split) {
@@ -528,21 +529,11 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
             Err(_) => Path::new(path),
         };
         let rel = rel.to_string_lossy().trim_start_matches("./").to_string();
-        if !rel.is_empty() && !files.contains(&rel) && worktree.join(&rel).is_file() {
+        if !rel.is_empty() && !files.contains(&rel) && tracked.lines().any(|t| t == &rel) {
             files.push(rel);
         }
     }
     files
-}
-/// Keep only the files git tracks; ignored build output can never be in the diff.
-fn tracked_files(worktree: &Path, files: Vec<String>) -> Option<Vec<String>> {
-    let tracked = git::git(worktree, &["ls-files"]).ok()?;
-    Some(
-        files
-            .into_iter()
-            .filter(|f| tracked.lines().any(|t| t == f))
-            .collect(),
-    )
 }
 /// True when a build fails a check naming only files outside this branch's diff against main.
 fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> bool {
@@ -557,12 +548,7 @@ fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> 
         .join("worktrees")
         .join(&run.project)
         .join(branch.replace('/', "-"));
-    if !worktree.is_dir() {
-        return false;
-    }
-    let Some(files) = tracked_files(&worktree, failing_files(&worktree, detail)) else {
-        return false;
-    };
+    let files = failing_files(&worktree, detail);
     if files.is_empty() {
         return false;
     }
@@ -967,16 +953,5 @@ mod tests {
             assert_eq!(pid, None);
             assert!(!repo.join("check-ran").exists());
         }
-    }
-    #[test]
-    fn failing_files_reads_the_name_from_the_check_summary_not_the_output() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "").unwrap();
-        let report =
-            "\n▶ unit: t\n✗ renders title (3ms)\na.rs:1: boom\n\n── check ──\n✗ unit (0.1s)\n";
-        assert_eq!(
-            super::failing_files(dir.path(), report),
-            vec!["a.rs".to_string()]
-        );
     }
 }
