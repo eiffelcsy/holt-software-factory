@@ -51,7 +51,32 @@ pub fn checks(v: &Value) -> Value {
                 }
             })
     });
-    json!({"ready":complete && matches!(v["mergeStateStatus"].as_str(),Some("CLEAN"|"HAS_HOOKS")),"merged":v["state"]=="MERGED","head":v["headRefOid"],"url":v["url"],"details":v["statusCheckRollup"]})
+    // A failed check never turns green on its own; without this the foreman polls it forever.
+    let failed: Vec<&str> = v["statusCheckRollup"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| {
+            matches!(c["state"].as_str(), Some("FAILURE" | "ERROR"))
+                || matches!(
+                    c["conclusion"].as_str(),
+                    Some(
+                        "FAILURE"
+                            | "CANCELLED"
+                            | "TIMED_OUT"
+                            | "ACTION_REQUIRED"
+                            | "STARTUP_FAILURE"
+                    )
+                )
+        })
+        .map(|c| {
+            c["name"]
+                .as_str()
+                .or(c["context"].as_str())
+                .unwrap_or("check")
+        })
+        .collect();
+    json!({"failed":failed,"ready":complete && matches!(v["mergeStateStatus"].as_str(),Some("CLEAN"|"HAS_HOOKS")),"merged":v["state"]=="MERGED","head":v["headRefOid"],"url":v["url"],"details":v["statusCheckRollup"]})
 }
 pub fn run(method: &str, v: &Value) -> Result<Value> {
     match method {
@@ -207,6 +232,10 @@ mod tests {
         assert_eq!(checks(&v)["ready"], true);
         v["statusCheckRollup"][0]["status"] = json!("IN_PROGRESS");
         assert_eq!(checks(&v)["ready"], false);
+        assert_eq!(checks(&v)["failed"], json!([]));
+        v["statusCheckRollup"] = json!([{"name":"rust","status":"COMPLETED","conclusion":"FAILURE"},{"name":"mac","status":"IN_PROGRESS"}]);
+        assert_eq!(checks(&v)["ready"], false);
+        assert_eq!(checks(&v)["failed"], json!(["rust"]));
         v["statusCheckRollup"] = json!([]);
         assert_eq!(checks(&v)["ready"], false);
         v["statusCheckRollup"] = Value::Null;
