@@ -1370,6 +1370,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "only a failed build run can be diagnosed"
                 );
                 let item = item.context("failed need has no item")?;
+                // Replace the auto-queued diagnose (H-15 keeps it waiting on subscriptions) with
+                // this owner-triggered request; a queued or running owner request is still refused.
+                store.db.execute(
+                    "UPDATE run SET status='cancelled' WHERE project=?1 AND item=?2 AND stage='diagnose' AND status='queued' AND force_start=0",
+                    params![name, item],
+                )?;
                 let queued: i64 = store.db.query_row(
                     "SELECT count(*) FROM run WHERE project=?1 AND item=?2 AND stage='diagnose' AND status NOT IN ('merged','cancelled','needs_owner')",
                     params![name, item],
