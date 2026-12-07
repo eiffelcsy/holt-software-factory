@@ -771,10 +771,10 @@ fn apply(
                     "item changed while prioritising"
                 );
                 let item = Item::parse(old)?;
-                ensure!(
-                    matches!(item.status, Status::Idea | Status::Considering),
-                    "only ideas can be prioritised"
-                );
+                // A score for work that is no longer an idea changes nothing; skip it, keep the batch.
+                if !matches!(item.status, Status::Idea | Status::Considering) {
+                    continue;
+                }
                 if let Some(p) = &p.pillar {
                     ensure!(pillars.contains(p), "unknown pillar");
                 }

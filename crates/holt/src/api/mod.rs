@@ -2001,6 +2001,11 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
         let id = item.as_deref().context("item required")?;
         if answer == "take" {
             foreman::owner::take(core, &name, id, step, true)?;
+        } else if id.starts_with('@') {
+            // A board-wide stage (research, prioritise) has no item to park: parking drops its run.
+            if let Some(run) = payload["run"].as_i64() {
+                core.change(run, "cancelled", "owner parked")?;
+            }
         } else {
             let reason = diagnosis
                 .as_ref()

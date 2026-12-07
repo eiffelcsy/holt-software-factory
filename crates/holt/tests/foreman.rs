@@ -3729,3 +3729,50 @@ fn start_answers_at_once_and_a_red_check_keeps_the_project_paused_with_a_reason(
     );
     assert_eq!(api(&home, "projects", json!({}))[0]["paused"], true);
 }
+#[test]
+fn prioritise_skips_scores_for_non_ideas_and_a_failed_batch_can_be_parked() {
+    let d = tempfile::tempdir().unwrap();
+    let scores = json!({"items":[{"id":"T-1","impact":"H","effort":"S","pillar":null,"duplicate_of":null},
+        {"id":"T-2","impact":"L","effort":"S","pillar":null,"duplicate_of":null}]});
+    let agents = json!({"scorer":{"adapter":stage_adapter(&d.path().join("scorer"),scores),"accounts":["test"]}});
+    let (home, path, _daemon) = stage_project(d.path(), agents);
+    for (title, kind) in [("An idea", "idea"), ("Planned work", "plan")] {
+        api(
+            &home,
+            "new_item",
+            json!({"project":"trial","title":title,"kind":kind}),
+        );
+    }
+    api(&home, "resume", json!({"project":"trial"}));
+    let run = api(&home, "prioritise", json!({"project":"trial"}));
+    let first = wait_stage(&home, &run["run"]);
+    assert_eq!(first["status"], "merged", "{first}");
+    let planned = std::fs::read_to_string(path.join(".factory/items/T-2.md")).unwrap();
+    assert!(!planned.contains("impact: L"), "{planned}");
+
+    // A batch that still fails (an unknown id) leaves a card that Park closes by dropping the run.
+    let bad = json!({"items":[{"id":"T-404","impact":"H","effort":"S","pillar":null,"duplicate_of":null}]});
+    stage_adapter(&d.path().join("scorer"), bad);
+    let run = api(&home, "prioritise", json!({"project":"trial"}));
+    assert_eq!(wait_stage(&home, &run["run"])["status"], "needs_owner");
+    let needs = api(&home, "needs_you", json!({}));
+    let card = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["item"] == "@prioritise")
+        .unwrap();
+    api(
+        &home,
+        "answer",
+        json!({"id":card["id"],"answer":"park","note":"not now"}),
+    );
+    let runs = api(&home, "runs", json!({}));
+    let parked = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run["run"])
+        .unwrap();
+    assert_eq!(parked["status"], "cancelled", "{runs}");
+}
