@@ -1514,6 +1514,45 @@ fn a_plain_retry_keeps_the_failure_detail_as_the_note() {
 }
 
 #[test]
+fn an_owner_diagnose_replaces_a_waiting_auto_diagnose() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    let _daemon = start(&home);
+    let mut config = diagnosis_config(
+        dir.path(),
+        json!({"cause":"step","explanation":"unused","action":"retry"}),
+    );
+    // Subscription-only: run::fail's auto-queued diagnose waits instead of running, and must not
+    // block the owner's Diagnose click.
+    config["accounts"]["test"]["billing"] = json!("subscription");
+    api(&home, "write_machine_config", config);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    building_item(&home);
+    api(&home, "resume", json!({"project":"trial"}));
+    let (_run, need) = inject_failed_run(&home, "t-1/1-write-result");
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute(
+        "INSERT INTO run(project,item,step,stage,status) VALUES('trial','T-1',0,'diagnose','queued')",
+        rusqlite::params![],
+    )
+    .unwrap();
+    let auto = db.last_insert_rowid();
+    drop(db);
+    std::fs::create_dir_all(home.join("requests")).unwrap();
+    std::fs::write(home.join("requests").join(format!("{auto}.json")), "{}").unwrap();
+    let reply = api(&home, "diagnose", json!({"need":need}));
+    assert!(reply["run"].is_i64(), "{reply}");
+}
+
+#[test]
 fn planning_requires_owner_approval_and_validates_before_publishing() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");

@@ -488,17 +488,9 @@ fn queue_diagnose(core: &Foreman, run: &crate::state::Run, need: i64, report: &s
     super::stage::enqueue(core, &run.project, &run.item, "diagnose", &request)?;
     Ok(())
 }
-/// The failing files named by a `holt check` report, preferring the first failing check's output.
+/// The failing files named by the first failing check's output.
 fn failing_files(worktree: &Path, report: &str) -> Vec<String> {
-    let Some(section) = first_failing_section(report) else {
-        return Vec::new();
-    };
-    let files = named_files(worktree, section);
-    if files.is_empty() {
-        named_files(worktree, report)
-    } else {
-        files
-    }
+    first_failing_section(report).map_or_else(Vec::new, |section| named_files(worktree, section))
 }
 /// The output printed between the first failing check's header and the next check or the summary.
 fn first_failing_section(report: &str) -> Option<&str> {
@@ -938,6 +930,16 @@ mod tests {
             assert_eq!(r.status, "needs_owner");
             assert_eq!(r.tries, 1);
         }
+    }
+    #[test]
+    fn failing_files_ignores_files_named_only_by_a_passing_check() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("untouched.rs"), "").unwrap();
+        assert!(super::failing_files(
+            dir.path(),
+            "▶ a: test -f untouched.rs\n\n▶ b: run\n\n── check ──\n✗ a (0.1s)\n✓ b (0.1s)\n\n1 failed: a"
+        )
+        .is_empty());
     }
     #[test]
     fn check_for_refuses_to_register_or_execute_when_run_was_stopped() {
