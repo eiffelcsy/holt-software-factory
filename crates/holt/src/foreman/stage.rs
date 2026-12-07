@@ -261,6 +261,25 @@ pub(crate) fn board(repo: &Path) -> Result<Vec<Value>> {
         })
         .collect())
 }
+fn reviewer_on_route(
+    machine: &MachineConfig,
+    config: &ProjectConfig,
+    request: &Value,
+    excluded: Option<&str>,
+) -> bool {
+    let route = request["route"].as_str().unwrap_or("review");
+    let agents = match config.route.get(route) {
+        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
+        _ => machine.agents.keys().cloned().collect(),
+    };
+    agents.iter().any(|entry| {
+        let name = entry.split(':').next().unwrap_or(entry);
+        machine
+            .agents
+            .get(name)
+            .is_some_and(|a| a.enabled && Some(a.adapter.as_str()) != excluded)
+    })
+}
 pub fn execute(
     core: &Arc<Foreman>,
     machine: &MachineConfig,
@@ -848,6 +867,31 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             } else {
                 None
             };
+        // With no agent on the route other than the builder, the owner is the different reviewer.
+        if excluded.is_some() && !reviewer_on_route(machine, &config, &request, excluded) {
+            let parent = request["build_run"].as_i64().context("build run")?;
+            let build = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .find(|b| b.id == parent)
+                .context("build run missing")?;
+            core.change(
+                r.id,
+                "cancelled",
+                "no different reviewer on the route; owner reviews",
+            )?;
+            if build.status == "waiting_review" {
+                core.change(
+                    parent,
+                    "waiting_owner",
+                    "no different reviewer on the route",
+                )?;
+                core.store()?.ask(&r.project,"review",Some(&build.item),Some(build.step),&json!({"run":parent,"diff":request["diff"],"findings":[],"risk":request["risk"],"branch":build.branch,"report":"No agent on this review route differs from the builder, so you are the reviewer."}))?;
+            }
+            core.notify();
+            continue;
+        }
         let machine_lock = core.repo_lock("@machine")?;
         let machine_guard = machine_lock
             .lock()
@@ -877,19 +921,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         let Some(selected) = selected else {
             core.waiting(
                 r.id,
-                if excluded.is_some()
-                    && !match config.route.get(route) {
-                        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
-                        _ => machine.agents.keys().cloned().collect(),
-                    }
-                    .iter()
-                    .any(|entry| {
-                        let name = entry.split(':').next().unwrap_or(entry);
-                        machine.agents.get(name).is_some_and(|a| a.enabled && Some(a.adapter.as_str()) != excluded)
-                    })
-                {
-                    "No agent on this review route differs from the builder; add one in Routes"
-                } else if machine.agents.is_empty() {
+                if machine.agents.is_empty() {
                     "No coding agent configured; connect one in Setup"
                 } else if machine.agents.values().all(|agent| !agent.enabled) {
                     "No enabled coding model; enable one in Setup"
@@ -994,6 +1026,30 @@ pub fn automatic(
 
 #[cfg(test)]
 mod schema_tests {
+    #[test]
+    fn a_route_with_only_the_builder_has_no_reviewer() {
+        let machine: crate::config::MachineConfig = serde_json::from_value(serde_json::json!({
+            "agents": {
+                "claude": {"adapter": "holt-agent-claude", "accounts": ["sub"]},
+                "deepseek": {"adapter": "holt-agent-opencode", "accounts": ["key"]}
+            },
+            "accounts": {"sub": {"windows": ["5h"]}, "key": {"windows": ["5h"]}}
+        }))
+        .unwrap();
+        let config = crate::config::ProjectConfig::parse(
+            "route: {review_guarded: ['claude:opus'], review: [claude, deepseek]}",
+        )
+        .unwrap();
+        let claude = Some("holt-agent-claude");
+        let guarded = serde_json::json!({"route": "review_guarded"});
+        assert!(!super::reviewer_on_route(
+            &machine, &config, &guarded, claude
+        ));
+        let general = serde_json::json!({"route": "review"});
+        assert!(super::reviewer_on_route(
+            &machine, &config, &general, claude
+        ));
+    }
     #[test]
     fn review_prompt_uses_the_review_validator_contract() {
         let value: serde_json::Value = serde_json::from_str(super::schema("review")).unwrap();
