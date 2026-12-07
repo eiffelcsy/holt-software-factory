@@ -2614,10 +2614,11 @@ fn undo_reverts_a_merged_step_through_the_queue_and_reopens_it() {
             .as_array()
             .unwrap()
             .clone();
-        if history
+        let latest = history
             .iter()
-            .any(|m| m["name"] == "revert_rate" && m["value"].as_f64().unwrap_or(0.) > 0.)
-        {
+            .find(|m| m["name"] == "revert_rate")
+            .and_then(|m| m["value"].as_f64());
+        if latest == Some(0.5) {
             break;
         }
         assert!(Instant::now() < deadline, "{history:?}");
@@ -2684,7 +2685,7 @@ fn undo_conflict_opens_needs_you_and_leaves_main_unchanged() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|n| n["kind"] == "failed" && n["payload"]["original"].as_i64() == Some(run_id))
+        .find(|n| n["kind"] == "health" && n["payload"]["original"].as_i64() == Some(run_id))
         .unwrap();
     assert_eq!(conflict["payload"]["run"].as_i64(), Some(undo_id));
     assert!(
@@ -2705,23 +2706,127 @@ fn undo_conflict_opens_needs_you_and_leaves_main_unchanged() {
     let record = api(&home, "item", json!({"project":"trial","id":"T-1"}));
     assert_eq!(record["record"]["status"], "built");
     assert_eq!(record["record"]["steps"][0]["status"], "built");
-    // The conflict left its undo run in Needs you; a second undo must not start another one.
-    let retry = request(
+    // Once the conflicting later change is resolved, the same undo can run again.
+    std::fs::write(project.join("result.txt"), "built\n").unwrap();
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "Restore the merged result",
+        ],
+    );
+    let retry = api(
         &home,
         "undo_run",
         json!({"id":run_id,"reason":"retry the same undo"}),
     );
-    assert_eq!(retry["ok"], false, "{retry}");
-    assert!(
-        retry["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("another run for this step is still active"),
-        "{retry}"
+    let retry_id = retry["run"].as_i64().unwrap();
+    build_run(&home, |r| {
+        r["id"].as_i64() == Some(retry_id) && r["status"] == "merged"
+    });
+    assert!(!project.join("result.txt").exists());
+}
+
+#[test]
+fn a_failed_undo_can_be_retried_once_its_cause_is_fixed() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let build = build_run(&home, |r| r["status"] == "merged");
+    let run_id = build["id"].as_i64().unwrap();
+    assert!(project.join("result.txt").exists());
+    api(&home, "pause", json!({"project":"trial"}));
+    // A check that fails while a blocker exists on main: the undo's verification cannot pass.
+    let config_path = project.join(".factory/config.yaml");
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        config.replacen(
+            "quick: []",
+            "quick: [{name: no blocker, run: 'test ! -e blocker.txt'}]",
+            1,
+        ),
+    )
+    .unwrap();
+    std::fs::write(project.join("blocker.txt"), "blocked\n").unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Add a blocker",
+        ],
     );
-    assert_eq!(
-        holt::git::git(&project, &["rev-parse", "main"]).unwrap(),
-        before
+    let first = api(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"first attempt"}),
+    );
+    let first_id = first["run"].as_i64().unwrap();
+    build_run(&home, |r| {
+        r["id"].as_i64() == Some(first_id) && r["status"] == "needs_owner"
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let needs = api(&home, "needs_you", json!({}));
+        if needs.as_array().unwrap().iter().any(|n| {
+            n["kind"] == "failed" && n["payload"]["run"].as_i64() == Some(first_id)
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{needs}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // Fix the cause and retry: the failed undo is replaced rather than blocking forever.
+    std::fs::remove_file(project.join("blocker.txt")).unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Remove the blocker",
+        ],
+    );
+    let second = api(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"after the fix"}),
+    );
+    let second_id = second["run"].as_i64().unwrap();
+    build_run(&home, |r| {
+        r["id"].as_i64() == Some(second_id) && r["status"] == "merged"
+    });
+    assert!(!project.join("result.txt").exists());
+    let runs = api(&home, "runs", json!({}));
+    let first_run = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"].as_i64() == Some(first_id))
+        .unwrap();
+    assert_eq!(first_run["status"], "cancelled", "{runs}");
+    let needs = api(&home, "needs_you", json!({}));
+    assert!(
+        !needs.as_array().unwrap().iter().any(|n| {
+            n["kind"] == "failed" && n["payload"]["run"].as_i64() == Some(first_id)
+        }),
+        "{needs}"
     );
 }
 

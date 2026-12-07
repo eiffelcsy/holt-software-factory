@@ -565,10 +565,18 @@ pub fn undo(core: &std::sync::Arc<Foreman>, run_id: i64, reason: &str) -> Result
         .into_iter()
         .filter(|other| other.project == r.project && other.item == r.item && other.step == r.step)
         .collect();
+    let replaced_undo = |other: &crate::state::Run| {
+        other.status == "needs_owner"
+            && other
+                .branch
+                .as_deref()
+                .is_some_and(|b| b.starts_with("owner/undo-"))
+    };
     ensure!(
         step_runs
             .iter()
-            .all(|other| matches!(other.status.as_str(), "cancelled" | "merged")),
+            .all(|other| matches!(other.status.as_str(), "cancelled" | "merged")
+                || replaced_undo(other)),
         "another run for this step is still active"
     );
     ensure!(
@@ -584,6 +592,14 @@ pub fn undo(core: &std::sync::Arc<Foreman>, run_id: i64, reason: &str) -> Result
     )?;
     let merge_base = merge_base.context("merged before undo was recorded; revert by hand")?;
     let merge_head = merge_head.context("merged before undo was recorded; revert by hand")?;
+    // A prior undo whose own checks failed blocks nothing once its cause is fixed: replace it.
+    for other in step_runs.iter().filter(|other| replaced_undo(other)) {
+        core.change(other.id, "cancelled", "replaced by a new undo")?;
+        core.store()?.db.execute(
+            "UPDATE needs_you SET answer='retry',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",
+            rusqlite::params![other.id, now()],
+        )?;
+    }
     let id = core.store()?.enqueue_checking(&project, &r.item, r.step)?;
     let branch = format!("owner/undo-{run_id}-{id}");
     let prep = core
@@ -655,18 +671,15 @@ pub fn undo(core: &std::sync::Arc<Foreman>, run_id: i64, reason: &str) -> Result
                     files.join(", ")
                 }
             );
-            core.store()?.db.execute(
-                "UPDATE run SET status='needs_owner',agent='owner',summary=?2 WHERE id=?1",
-                rusqlite::params![id, report],
-            )?;
+            core.change(id, "cancelled", &report)?;
             core.store()?
                 .event(Some(&project), "undo_conflict", &report)?;
             let need = core.store()?.ask(
                 &project,
-                "failed",
+                "health",
                 Some(&r.item),
                 Some(r.step),
-                &serde_json::json!({"run":id,"original":run_id,"undo":id,"owner":true,"files":files,"report":report}),
+                &serde_json::json!({"title":"Undo conflicts with later changes","run":id,"original":run_id,"undo":id,"owner":true,"files":files,"report":report}),
             )?;
             core.store()?.db.execute(
                 "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",

@@ -32,7 +32,12 @@ pub fn strict(core: &Foreman, project: &str) -> Result<bool> {
     )?;
     Ok(count > 0 || reverted || missed_bugs)
 }
-pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()> {
+pub fn record(
+    core: &Foreman,
+    project: &str,
+    stats: Option<&Stats>,
+    finishing: Option<i64>,
+) -> Result<()> {
     let repo = core.store()?.project_path(project)?;
     let config = crate::config::ProjectConfig::load(&repo)?;
     let items = records::item::load(&repo)?;
@@ -76,8 +81,8 @@ pub fn record(core: &Foreman, project: &str, stats: Option<&Stats>) -> Result<()
     }
     let (input,output,overhead):(f64,f64,f64)=core.store()?.db.query_row("SELECT coalesce(sum(u.input),0),coalesce(sum(u.output),0),coalesce(sum(CASE WHEN u.stage!='build' THEN u.input+u.output ELSE 0 END),0) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1",[project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let builds: i64 = core.store()?.db.query_row(
-        "SELECT count(*) FROM run WHERE project=?1 AND stage='build' AND status='merged'",
-        [project],
+        "SELECT count(*) FROM run WHERE project=?1 AND stage='build' AND (status='merged' OR id=?2)",
+        params![project, finishing],
         |r| r.get(0),
     )?;
     let failures: i64 = core.store()?.db.query_row(
@@ -279,7 +284,7 @@ pub fn nightly(
         let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
         let repo = core.store()?.project_path(name)?;
         if super::owner::clean_main(&repo).is_ok() {
-            if let Err(e) = record(core, name, None) {
+            if let Err(e) = record(core, name, None, None) {
                 core.store()?
                     .event(Some(name), "health_error", &e.to_string())?;
             }
@@ -330,7 +335,7 @@ mod tests {
             )
             .unwrap();
         core.store().unwrap().db.execute("INSERT INTO usage(at,run,account,stage,input,output,units) VALUES(?1,?2,'test','research',900,100,1000)",params![now,id]).unwrap();
-        record(&core, "test", None).unwrap();
+        record(&core, "test", None, None).unwrap();
         let multiplier: f64 = core
             .store()
             .unwrap()
@@ -382,7 +387,7 @@ mod tests {
                 ],
             )
             .unwrap();
-        record(&core, "test", None).unwrap();
+        record(&core, "test", None, None).unwrap();
         let off: f64 = core.store().unwrap().db.query_row(
             "SELECT value FROM metric WHERE project='test' AND name='work_off_direction' ORDER BY rowid DESC LIMIT 1",
             [],
@@ -392,7 +397,7 @@ mod tests {
         let digest = super::super::report::digest(&core).unwrap();
         assert!(digest.contains("work off direction (%): 100.0"), "{digest}");
         metric(&core, "test", "audit_missed", 1.).unwrap();
-        record(&core, "test", None).unwrap();
+        record(&core, "test", None, None).unwrap();
         assert!(strict(&core, "test").unwrap());
     }
 }
