@@ -3,4 +3,3 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
-| H-35 | The loop as buttons: take, Ask, Build, Escalate, Next | M | M | 1.00 | idea |
