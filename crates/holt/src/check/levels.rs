@@ -39,8 +39,7 @@ pub fn run(
             println!("\n▶ {name}: {cmd}");
             let started = Instant::now();
             // Each check's stderr stays under its own header, where the failed-file scan reads it.
-            let stderr =
-                std::process::Stdio::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+            let stderr = std::process::Stdio::from(std::io::stdout().as_fd().try_clone_to_owned()?);
             let ok = Command::new("sh")
                 .args(["-c", cmd])
                 .current_dir(repo)
