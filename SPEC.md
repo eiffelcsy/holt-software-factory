@@ -228,7 +228,8 @@ A local daemon (launchd on macOS, systemd elsewhere), one per machine, serving e
 - **Pause** everything or one project, saved, with an optional end time. Pause starts nothing new; running runs
   finish their step. Stopping a run from **Runs** counts as an interruption (§7.5).
 - A new project starts paused. **Start** is the first resume, allowed once direction.md is approved and
-  `holt check` is green.
+  `holt check` is green. Start answers at once and runs the standard checks in the background; a red
+  result keeps the project paused and says why in the engine events.
 - Sole writer of item ids and of `main`.
 - `holt foreman install` writes and loads the launchd or systemd unit.
 
