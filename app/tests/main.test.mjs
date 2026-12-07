@@ -208,6 +208,18 @@ test('queued runs offer Start now and invoke start_run',async()=>{
  await hooks.act('view',{dataset:{view:'now'}});assert.match(node('#content').innerHTML,/Start now/);assert.match(node('#content').innerHTML,/data-action="start-run" data-id="13"/);
  await hooks.act('start-run',{dataset:{id:'13'}});assert.ok(calls.some(([m,a])=>m==='api'&&a?.method==='start_run'&&a?.params?.id===13));
 });
+test('Redirect asks for a note, sends it to stop_run and ignores an empty note',async()=>{
+ const {node,hooks,responses,calls}=await app();responses.stop_run=true;
+ hooks.state.runs=[{id:21,item:'D-4',step:1,stage:'build',status:'running',agent:'codex',project:'demo',summary:'worker started'},{id:22,item:'D-4',step:2,stage:'build',status:'running',agent:'owner',project:'demo'}];
+ await hooks.act('view',{dataset:{view:'now'}});
+ const html=node('#content').innerHTML;
+ assert.match(html,/data-action="redirect-run" data-id="21"/);assert.match(html,/data-action="stop-run" data-id="21"/);
+ assert.doesNotMatch(html,/data-action="redirect-run" data-id="22"/);
+ let pending=hooks.act('redirect-run',{dataset:{id:'21'}});node('#question-input').value='Use the shared helper';node('#question').close('ok');await pending;
+ const call=calls.find(([,a])=>a?.method==='stop_run');assert.deepEqual(call[1].params,{id:21,note:'Use the shared helper'});
+ pending=hooks.act('redirect-run',{dataset:{id:'21'}});node('#question-input').value='   ';node('#question').close('ok');await pending;
+ assert.equal(calls.filter(([,a])=>a?.method==='stop_run').length,1);
+});
 test('Now renders branching factory mind map with step phase rails and toggles to list',async()=>{
  const {node,hooks}=await app();
  hooks.state.items=[{id:'D-4',title:'Add <H> icon',status:'building',impact:'M',effort:'S',steps:[{n:1,title:'Build SVG icon',effort:'S',status:'building',owner:false}]}];
