@@ -822,6 +822,8 @@ fall-through drop subscription accounts for every `auto` start. Owner actions st
 dispatched. Subscription failures come straight to Needs you with a Retry click. Accept with a test that no `auto`
 run ever lands on a subscription account, in both modes, including retry and repair paths.
 
+Redirect (S, H-26): a note on `stop_run` interrupts the verified build worker without pausing the project, writes `Owner: <note>` to its work log and requeues the same run and branch for the owner-triggered worker.
+
 H-31: keep each Needs you entry's Details & evidence open/closed state per need id across votes, option picks and refreshes. Effort S.
 
 H-32: diagnose a failed build inside Holt with a read-only typed stage; code validates the cause and maps each one to a single existing action. Effort M.

@@ -671,8 +671,23 @@ pub fn execute(
     let worked = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?.trim() != "0"
         || !source_status(&worktree)?.trim().is_empty();
     tidy(&worktree, &branch)?;
-    check_for(&worktree, "quick", core, id)?;
-    let checks = check_for(&worktree, "standard", core, id)?;
+    let checks = match check_for(&worktree, "quick", core, id)
+        .and_then(|_| check_for(&worktree, "standard", core, id))
+    {
+        Ok(checks) => checks,
+        // A redirect may have requeued (or already re-dispatched) this run while its
+        // killed check unwound; that failure belongs to an attempt that no longer owns it.
+        Err(error) => {
+            let status: String =
+                core.store()?
+                    .db
+                    .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
+            if status != "checking" {
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
     let status: String =
         core.store()?
             .db
