@@ -337,8 +337,7 @@ pub fn request_changes(core: &Foreman, id: i64, note: &str, expected_diff: &str)
     Ok(())
 }
 
-/// A failed answer or split supersedes the diagnosis the scheduler queued automatically. Left
-/// queued it would block the next stage for the item and any new auto diagnosis.
+/// A failed answer or split supersedes the auto-queued diagnosis so it cannot block the next stage.
 pub(crate) fn cancel_queued_diagnoses(
     core: &Foreman,
     project: &str,
