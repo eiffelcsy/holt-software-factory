@@ -351,7 +351,10 @@ pub(crate) fn cancel_queued_diagnoses(
         .runs(false)?
         .into_iter()
         .filter(|r| {
-            r.project == project && r.item == item && r.stage == "diagnose" && r.status == "queued"
+            r.project == project
+                && r.item == item
+                && r.stage == "diagnose"
+                && matches!(r.status.as_str(), "queued" | "interrupted")
         })
         .map(|r| r.id)
         .collect();
