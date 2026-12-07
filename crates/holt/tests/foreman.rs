@@ -1292,6 +1292,10 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
         std::thread::sleep(Duration::from_millis(25));
     };
     assert_eq!(question["payload"]["diagnosis"]["cause"], "main_bug");
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let mark: i64 = db
+        .query_row("SELECT max(id) FROM event", [], |r| r.get(0))
+        .unwrap();
     api(&home, "answer", json!({"id":need,"answer":"bug"}));
     let held = api(&home, "runs", json!({}))
         .as_array()
@@ -1343,8 +1347,8 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
         .unwrap();
     let started: Option<i64> = db
         .query_row(
-            "SELECT max(id) FROM event WHERE run=?1 AND to_status IN ('starting','running')",
-            [run],
+            "SELECT min(id) FROM event WHERE run=?1 AND to_status IN ('starting','running') AND id>?2",
+            rusqlite::params![run, mark],
             |r| r.get(0),
         )
         .unwrap();
@@ -2244,7 +2248,22 @@ fn a_conflicting_reverify_goes_to_a_worker_before_any_check_or_review() {
     let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
     db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',1,'cancelled',?1,'builder')",[branch]).unwrap();
     let source = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO run(project,item,step,stage,status) VALUES('trial','T-1',0,'diagnose','queued')",
+        rusqlite::params![],
+    )
+    .unwrap();
+    let auto = db.last_insert_rowid();
+    drop(db);
     let queued = api(&home, "retry_review", json!({"id":source}));
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let diagnose: String = db
+        .query_row("SELECT status FROM run WHERE id=?1", [auto], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        diagnose, "cancelled",
+        "the waiting auto diagnose was not cleared"
+    );
     let runs = api(&home, "runs", json!({}));
     let run = runs
         .as_array()

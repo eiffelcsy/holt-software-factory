@@ -486,6 +486,7 @@ pub fn submit(
         core.change(r.id, "cancelled", "replaced by owner submission")?;
         core.store()?.db.execute("UPDATE needs_you SET answer='replaced',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",rusqlite::params![r.id,crate::state::now()])?;
     }
+    cancel_queued_diagnoses(core, project, Some(item_id))?;
     let text = frontmatter::set_field(&std::fs::read_to_string(&path)?, "status", "building")?;
     records::write_atomic(
         &path,
