@@ -226,7 +226,8 @@ A local daemon (launchd on macOS, systemd elsewhere), one per machine, serving e
   first and refuses illegal moves.
 - One timer set for the next due thing; no polling. Catches up once on wake or launch.
 - **Pause** everything or one project, saved, with an optional end time. Pause starts nothing new; running runs
-  finish their step. Stopping a run from **Runs** counts as an interruption (§7.5).
+  finish their step. Stopping a run from **Runs** holds only that step through a Needs you card and does not pause
+  the project (§7.5).
 - A new project starts paused. **Start** is the first resume, allowed once direction.md is approved and
   `holt check` is green. Start answers at once and runs the standard checks in the background; a red
   result keeps the project paused and says why in the engine events.
@@ -349,7 +350,9 @@ slot or a test account. A project names its own resources the same way.
   stamps the work log (also on a verification-only rerun).
 - Worktrees share the project's git config. An agent that changes it outside branch tracking has the change undone
   and its run failed.
-- Interrupted (limit, crash, sleep): the next worker resumes from the work log.
+- Interrupted (limit, crash, sleep): the next worker resumes from the work log automatically. A run stopped from
+  **Runs** instead holds only its step through a Needs you card and does not pause the project; Resume continues
+  from the same work log.
 
 ### 7.6 Merge queue
 
@@ -883,6 +886,8 @@ The thread is read from the item, its runs and its Needs you rows; no new state.
 H-25 implementation: render build diffs per file and hunk in the app, let the owner comment on any diff line, and send those comments to the work log through a requeue that cancels the queued model review. Effort S–M.
 
 H-28 implementation: **Undo merge** reverts a merged build run's commits as one `Revert "…"` commit on an `owner/undo-` branch through the same owner-submission queue, then reopens the step as planned with the reason in its work log; a run merged before its base was recorded is refused, and a conflicting revert goes to Needs you. Effort S–M.
+
+H-34: stopping a run holds only that step through a Needs you card and never pauses the project; limit, crash and sleep interruptions still resume automatically. Effort M.
 
 ## 16. Open questions
 

@@ -1271,10 +1271,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 }
                 return Ok(json!(true));
             }
-            core.store()?
-                .db
-                .execute("UPDATE project SET paused=1 WHERE name=?1", [&run.project])?;
-            core.change(id, "interrupted", "owner stopped run and paused project")?;
+            core.change(id, "interrupted", "owner stopped run; step held")?;
             if let Some(pid) = run.pid {
                 let token: Option<String> = core.store()?.db.query_row(
                     "SELECT process_token FROM run WHERE id=?1",
@@ -1287,6 +1284,34 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     anyhow::bail!("could not verify that worker process stopped");
                 }
             }
+            core.store()?.db.execute(
+                "UPDATE run SET pid=NULL,process_token=NULL WHERE id=?1",
+                [id],
+            )?;
+            core.change(id, "needs_owner", "owner stopped run; step held")?;
+            let mut stopped = json!({
+                "run": id,
+                "stopped": true,
+                "report": "Stopped by owner. Resume continues from the work log.",
+            });
+            if run.agent.as_deref() == Some("owner") {
+                stopped["owner"] = json!(true);
+            }
+            if run.agent.as_deref() == Some("verification") {
+                stopped["verification_only"] = json!(true);
+            }
+            let need = core.store()?.ask(
+                &run.project,
+                "failed",
+                Some(&run.item),
+                Some(run.step),
+                &stopped,
+            )?;
+            // The owner just pressed Stop, so show the card now rather than holding it for a sitting.
+            core.store()?.db.execute(
+                "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
+                rusqlite::params![need, crate::state::now()],
+            )?;
             Ok(json!(true))
         }
         "needs_you" => {

@@ -133,6 +133,18 @@ fn repo(path: &Path) {
         ],
     );
 }
+fn command_adapter(dir: &Path, name: &str, agent: &Path, env: Value) -> PathBuf {
+    let fixture = dir.join(format!("{name}-command.json"));
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":env,"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join(format!("{name}-adapter"));
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
 fn setup_worker(dir: &Path) -> PathBuf {
     let agent = dir.join("worker.sh");
     std::fs::write(
@@ -171,16 +183,7 @@ exit 0
 ;;
 esac"#;
     std::fs::write(&agent, body.replacen("cat >/dev/null", review, 1)).unwrap();
-    let fixture = dir.join("command.json");
-    std::fs::write(
-        &fixture,
-        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
-    )
-    .unwrap();
-    let adapter = dir.join("adapter");
-    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
-    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
-    adapter
+    command_adapter(dir, "worker", &agent, json!({}))
 }
 fn setup_limited_worker(dir: &Path) -> PathBuf {
     let agent = dir.join("limited-worker.sh");
@@ -208,16 +211,7 @@ printf '%s\n' '{"t":"limit","reset_at":null,"reset_after_seconds":3600}'
     )
     .unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let fixture = dir.join("limited-command.json");
-    std::fs::write(
-        &fixture,
-        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
-    )
-    .unwrap();
-    let adapter = dir.join("limited-adapter");
-    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
-    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
-    adapter
+    command_adapter(dir, "limited", &agent, json!({}))
 }
 fn setup_continuing_worker(dir: &Path) -> PathBuf {
     let agent = dir.join("continuing-worker.sh");
@@ -250,16 +244,54 @@ git -c user.name=worker -c user.email=worker@local commit -qm 'Finish saved work
 printf '%s\n' '{"t":"usage","input":10,"output":2,"unit":"tokens"}' '{"t":"done","ok":true,"summary":"Resumed and finished"}'
 "#).unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let fixture = dir.join("continuing-command.json");
+    command_adapter(dir, "continuing", &agent, json!({}))
+}
+fn setup_slow_worker(dir: &Path) -> PathBuf {
+    let agent = dir.join("slow-worker.sh");
     std::fs::write(
-        &fixture,
-        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+        &agent,
+        r#"#!/bin/sh
+cat >/dev/null
+branch=$(git branch --show-current)
+case "$branch" in
+stage/*-review)
+printf '%s\n' '{"t":"text","s":"{\"pass\":true,\"findings\":[]}"}' '{"t":"done","ok":true,"summary":""}'
+exit 0
+;;
+esac
+item=$(printf '%s' "${branch%%/*}" | tr '[:lower:]' '[:upper:]')
+if test "$item" = T-1 && test ! -f "$SLOW_MARKER"; then
+: > "$SLOW_MARKER"
+sleep 60
+exit 0
+fi
+printf 'built\n' > result-"$item".txt
+log=$(printf '%s' "$branch" | tr / -)
+printf -- '---\nitem: %s\nstep: 1\nagent: slow\nupdated: 2099-01-01T00:00Z\n---\nDone: wrote result run-%s\nNext: merge\nOpen: none\n' "$item" "$$" > .factory/work/"$log".md
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Build result' >/dev/null
+printf '%s\n' '{"t":"usage","input":12,"output":3,"unit":"tokens"}' '{"t":"done","ok":true,"summary":"Built result"}'
+"#,
     )
     .unwrap();
-    let adapter = dir.join("continuing-adapter");
-    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
-    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
-    adapter
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    command_adapter(
+        dir,
+        "slow",
+        &agent,
+        json!({"SLOW_MARKER": dir.join("slow-marker")}),
+    )
+}
+fn wait_run(home: &Path, pick: impl Fn(&Value) -> bool) -> Value {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = api(home, "runs", json!({}));
+        if let Some(row) = runs.as_array().unwrap().iter().find(|r| pick(r)) {
+            return row.clone();
+        }
+        assert!(Instant::now() < until, "{runs}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 fn setup_redirect_worker(dir: &Path) -> PathBuf {
     let prompts = dir.join("redirect-prompts");
@@ -771,6 +803,125 @@ fn a_second_vendor_resumes_the_exact_step_worklog_after_a_limit() {
     assert_eq!(
         api(&home, "item", json!({"project": "trial", "id": "T-1"}))["record"]["status"],
         "built"
+    );
+}
+#[test]
+fn stopping_a_run_holds_only_that_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    // Low-risk, no release: this trial tests stopping one step, so it should not also run a review
+    // or hang on a release card while the stopped step is held.
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [], standard: [{extends: quick}]}\nrelease: false\nrisk: {low: ['**']}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Hold fixture",
+        ],
+    );
+    let daemon = start(&home);
+    let config = json!({
+        "agents": {"slow": {"adapter": setup_slow_worker(dir.path()), "accounts": ["test"]}},
+        "accounts": {"test": {"windows": ["5h"], "guess": {"5h": 2000000}}},
+        "limits": {"max_parallel_runs": 1},
+        "owner": {"sittings": ["09:00"], "tz": "UTC"}
+    });
+    api(&home, "write_machine_config", config);
+    api(
+        &home,
+        "add_project",
+        json!({"path": project, "name": "trial"}),
+    );
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(
+        &home,
+        "answer",
+        json!({"id": direction, "answer": "approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project": "trial", "title": "First", "kind": "plan"}),
+    );
+    let text = "---\nid: T-1\ntitle: First\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result exists]\nsteps:\n  - { n: 1, title: Write first, effort: S, status: planned }\n---\nFirst.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project": "trial", "id": "T-1", "text": text}),
+    );
+    api(&home, "resume", json!({"project": "trial"}));
+    let first = wait_run(&home, |r| r["item"] == "T-1" && r["pid"].is_u64());
+    let first_id = first["id"].clone();
+    let marker = dir.path().join("slow-marker");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "{first}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // The second step is ready while the first still holds the only worker slot, so stopping the
+    // first is what lets it dispatch; creating it after the first starts also keeps the scheduler
+    // from inspecting the checkout while the first run is committing its start.
+    api(
+        &home,
+        "new_item",
+        json!({"project": "trial", "title": "Second", "kind": "plan"}),
+    );
+    let text = "---\nid: T-2\ntitle: Second\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result exists]\nsteps:\n  - { n: 1, title: Write second, effort: S, status: planned }\n---\nSecond.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project": "trial", "id": "T-2", "text": text}),
+    );
+    let pid = first["pid"].as_u64().unwrap() as u32;
+    assert!(holt::foreman::recovery::alive(pid));
+    api(&home, "stop_run", json!({"id": first_id}));
+    let status = api(&home, "status", json!({}));
+    assert_eq!(status["projects"][0]["paused"], false);
+    let second = wait_run(&home, |r| {
+        r["item"] == "T-2" && r["branch"] == "t-2/1-write-second" && r["status"] == "merged"
+    });
+    assert_eq!(second["branch"], "t-2/1-write-second");
+    let stopped = wait_run(&home, |r| r["id"] == first_id);
+    assert_eq!(stopped["status"], "needs_owner");
+    let needs = api(&home, "needs_you", json!({}));
+    let failed = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["kind"] == "failed" && q["payload"]["run"] == first_id)
+        .expect("stopped run raises a failed need")
+        .clone();
+    assert_eq!(failed["payload"]["stopped"], true);
+    drop(daemon);
+    std::fs::remove_file(home.join("holt.sock")).unwrap();
+    let _restarted = start(&home);
+    let held = wait_run(&home, |r| r["id"] == first_id);
+    assert_eq!(held["status"], "needs_owner");
+    api(
+        &home,
+        "answer",
+        json!({"id": failed["id"], "answer": "retry"}),
+    );
+    let merged = wait_run(&home, |r| r["id"] == first_id && r["status"] == "merged");
+    assert_eq!(merged["branch"], first["branch"]);
+    assert_eq!(merged["tries"], 0);
+    assert_eq!(merged["owner_started"], true);
+    assert_eq!(
+        std::fs::read_to_string(project.join("result-T-1.txt")).unwrap(),
+        "built\n"
     );
 }
 #[test]
