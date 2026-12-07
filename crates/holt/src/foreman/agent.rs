@@ -181,9 +181,10 @@ fn run_agent(
     cmd.stderr(stderr);
     let mut child = Process(cmd.spawn()?, true);
     let pid = child.id();
+    let token = super::recovery::identity(pid);
     core.store()?.db.execute(
         "UPDATE run SET pid=?2,process_token=?3 WHERE id=?1",
-        params![id, pid, super::recovery::identity(pid)],
+        params![id, pid, token.clone()],
     )?;
     core.change(id, "running", "worker started")?;
     // The helper cannot exec the agent until its PID/identity and running state are durable.
@@ -349,17 +350,19 @@ fn run_agent(
     forward
         .join()
         .map_err(|_| anyhow::anyhow!("stream forwarder failed"))??;
-    core.store()?.db.execute(
-        "UPDATE run SET pid=NULL,process_token=NULL WHERE id=?1",
+    // A redirect may have requeued this run (and a new attempt may already own it)
+    // while this worker exited. Only clear the state this attempt set, and act only
+    // while the run is still ours and running.
+    let (status, token_now): (String, Option<String>) = core.store()?.db.query_row(
+        "SELECT status,process_token FROM run WHERE id=?1",
         [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let current = core
-        .store()?
-        .runs(false)?
-        .into_iter()
-        .find(|r| r.id == id)
-        .context("run missing")?;
-    if current.status != "running" {
+    core.store()?.db.execute(
+        "UPDATE run SET pid=NULL,process_token=NULL WHERE id=?1 AND process_token=?2",
+        params![id, token.clone()],
+    )?;
+    if status != "running" || token_now != token {
         return Ok(None);
     }
     if limited {

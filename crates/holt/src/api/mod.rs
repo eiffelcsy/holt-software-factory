@@ -1215,6 +1215,28 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .into_iter()
                 .find(|r| r.id == id)
                 .context("active run missing")?;
+            if let Some(note) = p.get("note").and_then(Value::as_str) {
+                ensure!(!note.trim().is_empty(), "a redirect needs a note");
+                ensure!(
+                    run.stage == "build" && run.agent.as_deref() != Some("owner"),
+                    "only a running model build can be redirected"
+                );
+                ensure!(
+                    matches!(run.status.as_str(), "starting" | "running" | "checking"),
+                    "only a running, starting or checking build can be redirected"
+                );
+                ensure!(
+                    run.pid.is_some(),
+                    "the worker has no live process yet; try again in a moment"
+                );
+                core.change(id, "interrupted", "owner redirects run")?;
+                if let Err(error) = foreman::owner::requeue(core, id, note, note, Some(note)) {
+                    core.change(id, "needs_owner", "worker identity could not be verified")?;
+                    core.store()?.ask(&run.project,"failed",Some(&run.item),Some(run.step),&json!({"run":id,"owner":false,"report":"The previous process could not be verified. Inspect it before resubmitting or retrying."}))?;
+                    anyhow::bail!("{error:#}");
+                }
+                return Ok(json!(true));
+            }
             core.store()?
                 .db
                 .execute("UPDATE project SET paused=1 WHERE name=?1", [&run.project])?;
@@ -2025,22 +2047,13 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 .filter(|(cause, _)| matches!(cause, foreman::stage::Cause::Step))
                 .map(|(_, explanation)| explanation.as_str())
                 .or_else(|| p["note"].as_str());
-            if let Some(branch) = core
-                .store()?
-                .runs(false)?
-                .iter()
-                .find(|r| r.id == run_id)
-                .and_then(|r| r.branch.clone())
-            {
-                foreman::owner::note(core, &name, &branch, retry_note.unwrap_or(answer))?;
-            }
-            foreman::owner::requeue(core, run_id, retry_note.unwrap_or("owner requested retry"))?;
-            if let Some(retry_note) = retry_note {
-                core.store()?.db.execute(
-                    "UPDATE run SET retry_note=?2 WHERE id=?1",
-                    params![run_id, retry_note],
-                )?;
-            }
+            foreman::owner::requeue(
+                core,
+                run_id,
+                retry_note.unwrap_or(answer),
+                retry_note.unwrap_or("owner requested retry"),
+                retry_note,
+            )?;
             if p["escalate"] == true {
                 // The owner sends this step to the frontier: the plan route, started as an owner action (§7.9).
                 let file = core.home.join("requests").join(format!("{run_id}.json"));

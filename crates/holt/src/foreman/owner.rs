@@ -248,23 +248,47 @@ pub fn approve_review(core: &Foreman, id: i64, note: &str, expected_diff: &str) 
     Ok(())
 }
 
-/// Stop any live worker and hand a run back to the scheduler as an owner-started retry.
-pub(crate) fn requeue(core: &Foreman, run_id: i64, note: &str) -> Result<()> {
-    let process: (Option<u32>, Option<String>) = core.store()?.db.query_row(
-        "SELECT pid,process_token FROM run WHERE id=?1",
-        [run_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if let Some(pid) = process.0 {
+/// Stop any live worker, record the owner note on the branch, and hand the run back to
+/// the scheduler as an owner-started retry. `retry_note` replaces the `Retry note:` the
+/// requeued worker sees; `None` keeps any stored failure detail.
+pub(crate) fn requeue(
+    core: &Foreman,
+    run_id: i64,
+    note: &str,
+    detail: &str,
+    retry_note: Option<&str>,
+) -> Result<()> {
+    let run = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .context("run missing")?;
+    if let Some(pid) = run.pid {
+        let token: Option<String> = core.store()?.db.query_row(
+            "SELECT process_token FROM run WHERE id=?1",
+            [run_id],
+            |r| r.get(0),
+        )?;
         ensure!(
-            super::recovery::stop(pid, process.1.as_deref()),
+            super::recovery::stop(pid, token.as_deref()),
             "previous worker is still alive and unverified"
         );
     }
-    core.store()?
-        .db
-        .execute("UPDATE run SET tries=0 WHERE id=?1", [run_id])?;
-    core.change(run_id, "queued", note)?;
+    if let Some(branch) = &run.branch {
+        self::note(core, &run.project, branch, note)?;
+    }
+    match retry_note {
+        Some(retry_note) => core.store()?.db.execute(
+            "UPDATE run SET tries=0,pid=NULL,retry_note=?2 WHERE id=?1",
+            rusqlite::params![run_id, retry_note],
+        )?,
+        None => core
+            .store()?
+            .db
+            .execute("UPDATE run SET tries=0,pid=NULL WHERE id=?1", [run_id])?,
+    };
+    core.change(run_id, "queued", detail)?;
     core.store()?.owner_start(run_id)?;
     Ok(())
 }
@@ -306,10 +330,9 @@ pub fn request_changes(core: &Foreman, id: i64, note: &str, expected_diff: &str)
         "model review already started; wait for it to finish"
     );
     store.change(review.id, "cancelled", "owner requested changes")?;
-    self::note(core, &parent.project, branch, note)?;
     store.event(Some(&parent.project), "owner_review", note)?;
     drop(store);
-    requeue(core, id, note)?;
+    requeue(core, id, note, note, None)?;
     core.notify();
     Ok(())
 }
@@ -905,6 +928,70 @@ mod tests {
             "cancelled"
         );
         assert!(approve_review(&core, parent, "again", &diff).is_err());
+    }
+    #[test]
+    fn requeue_keeps_the_failure_note_and_a_redirect_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let retried = core.store().unwrap().enqueue("test", "T-1", 1).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='failed',retry_note='checks failed' WHERE id=?1",
+                [retried],
+            )
+            .unwrap();
+        requeue(&core, retried, "retry", "owner requested retry", None).unwrap();
+        let run = core
+            .store()
+            .unwrap()
+            .runs(false)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == retried)
+            .unwrap();
+        assert_eq!(run.status, "queued");
+        assert_eq!(run.tries, 0);
+        assert!(run.owner_started);
+        let kept: Option<String> = core
+            .store()
+            .unwrap()
+            .db
+            .query_row("SELECT retry_note FROM run WHERE id=?1", [retried], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept.as_deref(), Some("checks failed"));
+
+        let redirected = core.store().unwrap().enqueue("test", "T-2", 1).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='failed',retry_note='checks failed' WHERE id=?1",
+                [redirected],
+            )
+            .unwrap();
+        requeue(
+            &core,
+            redirected,
+            "redirect note",
+            "redirect note",
+            Some("redirect note"),
+        )
+        .unwrap();
+        let replaced: Option<String> = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT retry_note FROM run WHERE id=?1",
+                [redirected],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(replaced.as_deref(), Some("redirect note"));
     }
     #[test]
     fn owner_request_changes_requeues_the_build_and_records_line_comments() {

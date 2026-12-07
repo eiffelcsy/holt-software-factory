@@ -228,6 +228,230 @@ printf '%s\n' '{"t":"usage","input":10,"output":2,"unit":"tokens"}' '{"t":"done"
     std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
     adapter
 }
+fn setup_redirect_worker(dir: &Path) -> PathBuf {
+    let prompts = dir.join("redirect-prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    let started = dir.join("redirect-started");
+    let agent = dir.join("redirect-worker.sh");
+    std::fs::write(
+        &agent,
+        format!(
+            r#"#!/bin/sh
+cat >/dev/null
+prompt=$(cat "$(git rev-parse --absolute-git-dir)/holt-prompt.txt")
+branch=$(git branch --show-current)
+log=$(printf '%s' "$branch" | tr / -)
+case "$branch" in
+stage/*-review)
+    printf '%s\n' '{{"t":"text","s":"{{\"pass\":true,\"findings\":[]}}"}}' '{{"t":"done","ok":true,"summary":""}}'
+    exit 0
+    ;;
+esac
+printf '%s' "$prompt" > "{prompts}/$log.txt"
+if test ! -f "{started}"; then
+    cat > .factory/work/"$log".md <<'LOG'
+---
+item: T-1
+step: 1
+agent: redirect
+updated: 2099-01-01T00:00Z
+---
+Done: started
+Next: wait for redirect
+Open: none
+LOG
+    git add .
+    git -c user.name=worker -c user.email=worker@local commit -qm 'Start redirected build' >/dev/null
+    touch "{started}"
+    while true; do sleep 1; done
+fi
+printf 'redirected\n' > result.txt
+owner=$(grep '^Owner: ' .factory/work/"$log".md || true)
+cat > .factory/work/"$log".md <<'LOG'
+---
+item: T-1
+step: 1
+agent: redirect
+updated: 2099-01-01T00:00Z
+---
+Done: wrote result.txt after redirect
+Next: merge
+Open: none
+LOG
+if test -n "$owner"; then printf '%s\n' "$owner" >> .factory/work/"$log".md; fi
+git add .
+git -c user.name=worker -c user.email=worker@local commit -qm 'Finish redirected build' >/dev/null
+printf '%s\n' '{{"t":"usage","input":12,"output":3,"unit":"tokens"}}' '{{"t":"done","ok":true,"summary":"Redirected build"}}'
+"#,
+            prompts = prompts.display(),
+            started = started.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fixture = dir.join("redirect-command.json");
+    std::fs::write(
+        &fixture,
+        json!({"argv":["sh",agent],"env":{},"stdin":"test"}).to_string(),
+    )
+    .unwrap();
+    let adapter = dir.join("redirect-adapter");
+    std::fs::write(&adapter,format!("#!/bin/sh\ncase \"$1\" in\ncommand) cat '{}' ;;\nparse) cat ;;\nstatus) printf '%s\\n' '{{\"installed\":true,\"signed_in\":true}}' ;;\nesac\n",fixture.display())).unwrap();
+    std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    adapter
+}
+#[test]
+fn redirect_stops_a_running_build_and_requeues_it_with_the_owner_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    std::fs::create_dir_all(project.join(".factory")).unwrap();
+    std::fs::write(
+        project.join(".factory/config.yaml"),
+        "checks: {quick: [], standard: [{extends: quick}]}\nroute: {build: [redirect]}\n",
+    )
+    .unwrap();
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "Redirect fixture",
+        ],
+    );
+    let _daemon = start(&home);
+    api(
+        &home,
+        "write_machine_config",
+        json!({
+            "agents": {"redirect": {"adapter": setup_redirect_worker(dir.path()), "accounts": ["redirect"]}},
+            "accounts": {"redirect": {"windows": ["5h"], "guess": {"5h": 2000000}}},
+            "limits": {"max_parallel_runs": 1, "verify_tries": 1}
+        }),
+    );
+    api(
+        &home,
+        "add_project",
+        json!({"path": project, "name": "trial"}),
+    );
+    let direction = api(&home, "needs_you", json!({}))[0]["id"].clone();
+    api(
+        &home,
+        "answer",
+        json!({"id": direction, "answer": "approve"}),
+    );
+    api(
+        &home,
+        "new_item",
+        json!({"project": "trial", "title": "Redirect build", "kind": "plan"}),
+    );
+    let text = "---\nid: T-1\ntitle: Redirect build\nkind: plan\nstatus: planned\nimpact: H\neffort: S\nsource: owner\ndone_when: [result.txt exists]\nsteps:\n  - { n: 1, title: Write result, effort: S, status: planned }\n---\nBuild result.txt.\n";
+    api(
+        &home,
+        "write_item",
+        json!({"project": "trial", "id": "T-1", "text": text}),
+    );
+    api(&home, "resume", json!({"project": "trial"}));
+    let marker = dir.path().join("redirect-started");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let running = loop {
+        let rows = api(&home, "runs", json!({}));
+        if let Some(row) = rows.as_array().unwrap().iter().find(|r| {
+            r["stage"] == "build"
+                && r["status"] == "running"
+                && r["pid"].as_u64().is_some()
+                && marker.exists()
+        }) {
+            break row.clone();
+        }
+        assert!(Instant::now() < deadline, "build did not start: {rows}");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let id = running["id"].clone();
+    let branch = running["branch"].as_str().unwrap().to_string();
+    assert_eq!(api(&home, "projects", json!({}))[0]["paused"], false);
+
+    assert_eq!(
+        request(&home, "stop_run", json!({"id": id, "note": "   "}))["ok"],
+        false
+    );
+    assert_eq!(
+        api(&home, "runs", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()["status"],
+        "running"
+    );
+
+    let note = "Keep the helper small";
+    api(&home, "stop_run", json!({"id": id, "note": note}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let finished = loop {
+        let rows = api(&home, "runs", json!({}));
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap();
+        if ["merged", "needs_owner"].contains(&row["status"].as_str().unwrap_or("")) {
+            break row.clone();
+        }
+        assert!(Instant::now() < deadline, "redirect timed out: {rows}");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(finished["status"], "merged", "{finished}");
+    assert_eq!(finished["branch"], branch);
+    assert_eq!(finished["owner_started"], true, "{finished}");
+    assert_eq!(api(&home, "projects", json!({}))[0]["paused"], false);
+
+    let log_branch = branch.replace('/', "-");
+    let worklog = holt::git::git(
+        &project,
+        &["show", &format!("{branch}:.factory/work/{log_branch}.md")],
+    )
+    .unwrap();
+    assert!(worklog.contains(&format!("Owner: {note}")), "{worklog}");
+    let prompt = std::fs::read_to_string(
+        dir.path()
+            .join("redirect-prompts")
+            .join(format!("{log_branch}.txt")),
+    )
+    .unwrap();
+    assert!(prompt.contains(&format!("Retry note: {note}")), "{prompt}");
+}
+#[test]
+fn redirect_is_refused_until_a_worker_process_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let _daemon = start(&home);
+    api(&home, "runs", json!({}));
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute(
+        "INSERT INTO run(project,item,step,stage,status) VALUES('trial','T-1',1,'build','starting')",
+        [],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    let response = request(
+        &home,
+        "stop_run",
+        json!({"id": id, "note": "do it differently"}),
+    );
+    assert_eq!(response["ok"], false, "{response}");
+    let status: String = db
+        .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "starting");
+}
 #[test]
 fn daemon_builds_a_step_and_preserves_release_gate() {
     build_trial(false, false, false);
