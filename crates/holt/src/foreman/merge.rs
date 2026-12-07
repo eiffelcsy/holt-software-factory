@@ -280,7 +280,7 @@ pub(super) fn finish(
     }
     // Record health before the run becomes visible as merged: its final step writes to main, and
     // anyone reading merged main must not race that write.
-    if let Err(e) = super::health::record(core, &r.project, stats) {
+    if let Err(e) = super::health::record(core, &r.project, stats, Some(id)) {
         core.store()?
             .event(Some(&r.project), "health_error", &format!("{e:#}"))?;
     }
