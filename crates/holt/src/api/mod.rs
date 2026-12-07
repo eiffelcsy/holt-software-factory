@@ -1446,6 +1446,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 json!({"run":foreman::owner::submit(core,&name,required(p,"id")?,u32::try_from(p["step"].as_u64().context("step required")?)?,required(p,"branch")?)?}),
             )
         }
+        "undo_run" => Ok(json!({"run":foreman::owner::undo(
+            core,
+            p["id"].as_i64().context("run id required")?,
+            required(p, "reason")?
+        )?})),
         "split" => {
             let (name, _) = project(core, p)?;
             Ok(

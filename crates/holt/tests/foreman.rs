@@ -2566,6 +2566,166 @@ fn asking_again_replaces_a_stopped_owner_stage() {
 }
 
 #[test]
+fn undo_reverts_a_merged_step_through_the_queue_and_reopens_it() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let build = build_run(&home, |r| r["status"] == "merged");
+    let run_id = build["id"].as_i64().unwrap();
+    let branch = build["branch"].as_str().unwrap().to_string();
+    assert!(project.join("result.txt").exists());
+    let before = holt::git::git(&project, &["rev-parse", "main"]).unwrap();
+    api(&home, "pause", json!({"project":"trial"}));
+    let undo = api(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"shipped a regression"}),
+    );
+    let undo_id = undo["run"].clone();
+    build_run(&home, |r| r["id"] == undo_id && r["status"] == "merged");
+    assert!(!project.join("result.txt").exists());
+    let log = holt::git::git(
+        &project,
+        &["log", "--format=%s", &format!("{}..main", before.trim())],
+    )
+    .unwrap();
+    assert!(
+        log.lines().any(|line| line.starts_with("Revert \"T-1/1:")),
+        "{log}"
+    );
+    assert_eq!(
+        log.lines().count(),
+        2,
+        "only revert and finish crossed main: {log}"
+    );
+    let record = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(record["record"]["status"], "building");
+    assert_eq!(record["record"]["steps"][0]["status"], "planned");
+    let log_path = format!(".factory/work/{}.md", branch.replace('/', "-"));
+    let work = holt::git::git(&project, &["show", &format!("main:{log_path}")]).unwrap();
+    assert!(
+        work.contains(&format!("Owner: undo {run_id}: shipped a regression")),
+        "{work}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let history = api(&home, "health", json!({"project":"trial"}))["history"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if history
+            .iter()
+            .any(|m| m["name"] == "revert_rate" && m["value"].as_f64().unwrap_or(0.) > 0.)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{history:?}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    api(&home, "resume", json!({"project":"trial"}));
+    let undo_id_num = undo_id.as_i64().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = api(&home, "runs", json!({}));
+        let picked = runs.as_array().unwrap().iter().any(|r| {
+            r["stage"] == "build" && r["step"] == 1 && r["id"].as_i64().unwrap_or(0) > undo_id_num
+        });
+        if picked {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the scheduler did not pick the reopened step up again: {runs}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn undo_conflict_opens_needs_you_and_leaves_main_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let build = build_run(&home, |r| r["status"] == "merged");
+    let run_id = build["id"].as_i64().unwrap();
+    api(&home, "pause", json!({"project":"trial"}));
+    std::fs::write(project.join("result.txt"), "later change\n").unwrap();
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "Later change to the same lines",
+        ],
+    );
+    let before = holt::git::git(&project, &["rev-parse", "main"]).unwrap();
+    let undo = api(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"the step was wrong"}),
+    );
+    let undo_id = undo["run"].as_i64().unwrap();
+    assert_eq!(
+        holt::git::git(&project, &["rev-parse", "main"]).unwrap(),
+        before
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("result.txt")).unwrap(),
+        "later change\n"
+    );
+    let needs = api(&home, "needs_you", json!({}));
+    let conflict = needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "failed" && n["payload"]["original"].as_i64() == Some(run_id))
+        .unwrap();
+    assert_eq!(conflict["payload"]["run"].as_i64(), Some(undo_id));
+    assert!(
+        conflict["payload"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file == "result.txt"),
+        "{conflict}"
+    );
+    assert!(
+        conflict["payload"]["report"]
+            .as_str()
+            .unwrap()
+            .contains(&run_id.to_string()),
+        "{conflict}"
+    );
+    let record = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(record["record"]["status"], "built");
+    assert_eq!(record["record"]["steps"][0]["status"], "built");
+    // The conflict left its undo run in Needs you; a second undo must not start another one.
+    let retry = request(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"retry the same undo"}),
+    );
+    assert_eq!(retry["ok"], false, "{retry}");
+    assert!(
+        retry["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("another run for this step is still active"),
+        "{retry}"
+    );
+    assert_eq!(
+        holt::git::git(&project, &["rev-parse", "main"]).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn an_owner_idea_gets_a_take_and_any_record_can_be_asked_about() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
@@ -2685,6 +2845,56 @@ fn escalating_a_failed_step_retries_it_on_the_plan_route_as_an_owner_action() {
         Some("worker"),
         "not re-dispatched to the build worker"
     );
+}
+
+#[test]
+fn undo_refuses_a_run_replaced_by_a_newer_merge() {
+    let d = tempfile::tempdir().unwrap();
+    let adapter = setup_worker(d.path());
+    let (home, project, _daemon) = approved_step(d.path(), &adapter);
+    api(&home, "resume", json!({"project":"trial"}));
+    let build = build_run(&home, |r| r["status"] == "merged");
+    let run_id = build["id"].as_i64().unwrap();
+    api(&home, "pause", json!({"project":"trial"}));
+    let undo = api(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"first undo"}),
+    );
+    let undo_id = undo["run"].as_i64().unwrap();
+    build_run(&home, |r| {
+        r["id"].as_i64() == Some(undo_id) && r["status"] == "merged"
+    });
+    api(&home, "resume", json!({"project":"trial"}));
+    let rebuilt = build_run(&home, |r| {
+        r["status"] == "merged" && r["id"].as_i64().unwrap_or(0) > undo_id
+    });
+    assert!(
+        rebuilt["id"].as_i64().unwrap() > undo_id,
+        "the reopened step should merge again: {rebuilt}"
+    );
+    api(&home, "pause", json!({"project":"trial"}));
+    let before = holt::git::git(&project, &["rev-parse", "main"]).unwrap();
+    let retry = request(
+        &home,
+        "undo_run",
+        json!({"id":run_id,"reason":"undo the old run again"}),
+    );
+    assert_eq!(retry["ok"], false, "{retry}");
+    assert!(
+        retry["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("a newer run of this step has already merged"),
+        "{retry}"
+    );
+    assert_eq!(
+        holt::git::git(&project, &["rev-parse", "main"]).unwrap(),
+        before
+    );
+    let record = api(&home, "item", json!({"project":"trial","id":"T-1"}));
+    assert_eq!(record["record"]["status"], "built");
+    assert_eq!(record["record"]["steps"][0]["status"], "built");
 }
 
 #[test]
