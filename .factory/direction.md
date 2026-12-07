@@ -17,7 +17,7 @@ owner writes gets an immediate response.
   between the owner and a merged change has to justify itself against the plain prompting loop it replaces.
   (Owner-directed, 2026-12-07: usable now means the loop.)
 - **leverage**: Frontier tokens go only where a cheap model fails or where judgment pays: plans, ideas, escalations.
-  Builds, per-step reviews, answers and idea responses run on cheap models by default. Choose every change by
+  Builds, item reviews, answers and idea responses run on cheap models by default. Choose every change by
   useful verified output per unit of cost and usage. (Owner-directed.)
 - **trust**: Deterministic checks, the irreversible-change gate and inspectable evidence. A cheap model's work is
   accepted on checks and evidence, never on its own claim. Trust comes from checks, not from extra approvals.
@@ -33,15 +33,13 @@ frontier on every card, run, item and doc (H-37); Build as the idea's one click 
 and a Routes table of first-pass rate and cost per stage and agent (H-35); the compact board in brain prompts
 (H-39); `release: false` and `audit.rate: 0` for new projects (H-40). Then Next as the landing screen: why
 nothing runs, Needs you, Up next with Start these and one-click reject, Find next work, Since you were last here,
-Ask about the project, Build now, and a six-entry menu (H-42).
+Ask about the project, Build now, and a six-entry menu (H-42). Undo merge (H-28). The attended chain: one Build
+click runs its item's whole chain on the subscription, stopping at the first failure (H-41), with one review per
+item, on its last step, over the whole item's diff (H-43).
 
-Finish next: H-32 step 4 (the Diagnose button and one action per cause), H-34 and H-26. Then what H-35 to H-40 left:
+Finish next: H-32 step 4 (the Diagnose button and one action per cause) and H-34. Then what H-35 to H-40 left:
 an Escalate offer driven by a route's measured first-pass rate, a token cap per stage, and turning this project's
-own release and audit off if they cost more than they catch. H-28 (Undo merge) waits: it is not on the loop.
-
-Owner decision pending: **H-41 Attended chain.** One click runs one item's whole chain on the subscription while
-the owner is at the machine, stopping at the first failure. Today's rule (§1.10, §7.9) forbids chaining
-subscription runs. It stays until the owner decides.
+own release and audit off if they cost more than they catch.
 
 Keep self-hosting Holt as the proving ground. Owner-held acceptance stays in the item records: H-17 step 3, H-10
 signing, H-13 physical devices, the H-4/H-5/H-7 verifications, and live-model calibration.
