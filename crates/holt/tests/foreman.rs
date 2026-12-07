@@ -1179,7 +1179,7 @@ fn a_diagnosed_main_bug_holds_the_run_until_its_bug_is_built() {
     std::fs::create_dir_all(project.join(".factory")).unwrap();
     std::fs::write(
         project.join(".factory/config.yaml"),
-        "checks:\n  quick:\n    - name: shared check\n      run: \"grep -q healthy src/shared.rs || { echo 'src/shared.rs:1: shared config is broken'; exit 1; }\"\n  standard: []\n",
+        "checks:\n  quick:\n    - name: shared check\n      run: \"grep -q healthy src/shared.rs || { echo 'src/shared.rs:1: shared config is broken' >&2; exit 1; }\"\n  standard: []\n",
     )
     .unwrap();
     git(&project, &["add", "."]);
@@ -1550,6 +1550,66 @@ fn an_owner_diagnose_replaces_a_waiting_auto_diagnose() {
     std::fs::write(home.join("requests").join(format!("{auto}.json")), "{}").unwrap();
     let reply = api(&home, "diagnose", json!({"need":need}));
     assert!(reply["run"].is_i64(), "{reply}");
+}
+
+#[test]
+fn an_owner_split_replaces_a_waiting_auto_diagnose() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("trial");
+    repo(&project);
+    let _daemon = start(&home);
+    let mut config = diagnosis_config(
+        dir.path(),
+        json!({"cause":"step","explanation":"unused","action":"retry"}),
+    );
+    // Subscription-only: the auto-queued diagnose waits instead of running and must not block split.
+    config["accounts"]["test"]["billing"] = json!("subscription");
+    api(&home, "write_machine_config", config);
+    api(&home, "add_project", json!({"path":project,"name":"trial"}));
+    let needs = api(&home, "needs_you", json!({}));
+    api(
+        &home,
+        "answer",
+        json!({"id":needs[0]["id"],"answer":"approve"}),
+    );
+    building_item(&home);
+    let (_run, _need) = inject_failed_run(&home, "t-1/1-write-result");
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    db.execute(
+        "INSERT INTO run(project,item,step,stage,status) VALUES('trial','T-1',0,'diagnose','queued')",
+        rusqlite::params![],
+    )
+    .unwrap();
+    let auto = db.last_insert_rowid();
+    drop(db);
+    std::fs::create_dir_all(home.join("requests")).unwrap();
+    std::fs::write(home.join("requests").join(format!("{auto}.json")), "{}").unwrap();
+    let reply = api(
+        &home,
+        "split",
+        json!({"project":"trial","id":"T-1","step":1}),
+    );
+    assert!(reply["run"].is_i64(), "{reply}");
+    let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+    let (status, stage): (String, String) = db
+        .query_row(
+            "SELECT status,stage FROM run WHERE id=?1",
+            [auto],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stage, "diagnose");
+    assert_eq!(status, "cancelled", "the auto diagnose was not cleared");
+    let (plan_stage, plan_status): (String, String) = db
+        .query_row(
+            "SELECT stage,status FROM run WHERE id=?1",
+            [reply["run"].as_i64().unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(plan_stage, "plan");
+    assert_eq!(plan_status, "queued");
 }
 
 #[test]

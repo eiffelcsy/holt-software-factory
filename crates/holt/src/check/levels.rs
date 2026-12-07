@@ -5,6 +5,7 @@ use crate::git;
 use anyhow::Result;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
@@ -37,10 +38,14 @@ pub fn run(
         for (name, cmd) in steps {
             println!("\n▶ {name}: {cmd}");
             let started = Instant::now();
+            // Each check's stderr stays under its own header, where the failed-file scan reads it.
+            let stderr =
+                std::process::Stdio::from(std::io::stdout().as_fd().try_clone_to_owned()?);
             let ok = Command::new("sh")
                 .args(["-c", cmd])
                 .current_dir(repo)
                 .env("FORCE_COLOR", "0")
+                .stderr(stderr)
                 .status()
                 .is_ok_and(|s| s.success());
             results.push((name, ok, started.elapsed().as_secs_f64()));
