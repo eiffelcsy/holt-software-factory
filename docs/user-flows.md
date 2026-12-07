@@ -190,6 +190,8 @@ Merges are not your gate; releases are.
   optional end time. Nothing new starts; running steps finish. **Resume** (`holt resume`) is the same control.
   To stop a run now, stop it from **Runs**; the next worker resumes from
   its work log. **Redirect** a running build with a note to steer the same worker without pausing the project (H-26).
+  A merged build run shows **Undo merge** in **Runs**: give a reason and Holt reverts its commits as one commit
+  through the same merge queue, then reopens the step.
 - **Health:** **Health** shows §10's metrics. Holt acts on them itself (smaller steps, refactor steps, review back
   on); you only read it when the digest flags something.
 
@@ -203,6 +205,8 @@ doesn't drain the limits you need.
   and `holt give <id>` if you want workers to finish it.
 - **Merge your own work:** `holt merge <branch>`. Your branch goes through the same merge queue and checks as any
   step; your irreversible changes count as approved. Don't push to `main` directly: only the foreman writes it.
+- **Undo a merge:** a merged step shows **Undo merge** on the item too; give a reason and Holt reverts that run as
+  one commit through the merge queue and reopens the step, or names the conflicting files in Needs you.
 
 ## 11. Audit a sample
 

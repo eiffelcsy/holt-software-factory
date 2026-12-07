@@ -56,6 +56,12 @@ enum Cli {
         #[arg(long)]
         step: u32,
     },
+    /// Undo a merged build run: revert it through the queue and reopen the step.
+    Undo {
+        run: i64,
+        #[arg(long)]
+        reason: String,
+    },
     /// Split a failed build step into smaller steps.
     Split {
         id: String,
@@ -282,6 +288,13 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
                     "merge_owner",
                     serde_json::json!({"project":project,"id":item,"step":step,"branch":branch})
                 )?
+            );
+            Ok(0)
+        }
+        Cli::Undo { run, reason } => {
+            println!(
+                "{}",
+                holt::api::call("undo_run", serde_json::json!({"id":run,"reason":reason}))?
             );
             Ok(0)
         }
