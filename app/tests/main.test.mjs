@@ -739,12 +739,23 @@ test('a failed card diagnoses its run and each cause shows exactly one action',a
   hooks.state.needs=[{id:20,project:'demo',kind:'failed',item:'D-1',step:1,payload:{run:5,report:'quick failed',diagnosis:{cause,explanation:`why ${cause}`,action}}}];
   await hooks.act('go-bridge',{});html=node('#content').innerHTML;
   assert.match(html,new RegExp(`why ${cause}`),`${cause} explanation is shown`);
-  assert.match(html,new RegExp(`data-answer="${action}"`),`${cause} keeps its action`);
+  const plain=[...html.matchAll(/data-answer="([^"]*)"([^>]*)>/g)].filter(m=>!/data-note/.test(m[2])).map(m=>m[1]);
+  assert.equal(plain.filter(a=>a===action).length,1,`${cause} shows exactly one ${action} action`);
+  assert.match(html,/data-answer="retry" data-note="true"/,'Retry with note stays');
+  assert.match(html,/data-action="split-failed"/,'Split stays');
+  assert.match(html,/data-answer="take"/,'Take ownership stays');
+  assert.match(html,/data-answer="park"/,'Park stays');
   assert.doesNotMatch(html,/data-action="diagnose"/,'a diagnosed card needs no second diagnosis');
-  assert.equal((html.match(/data-action="answer"/g)||[]).length,1,'exactly one action button');
   await hooks.act('answer',{dataset:{id:'20',answer:action}});
   assert.deepEqual(calls.filter(([,a])=>a?.method==='answer').pop()[1].params,{id:20,answer:action});
  }
+});
+test('a failed stage run has no Diagnose button',async()=>{
+ const {node,hooks}=await app();
+ hooks.state.needs=[{id:40,project:'demo',kind:'failed',item:'D-1',step:0,payload:{run:5,report:'quick failed'}}];
+ await hooks.act('go-bridge',{});const html=node('#content').innerHTML;
+ assert.match(html,/Retry with note/);
+ assert.doesNotMatch(html,/data-action="diagnose"/);
 });
 test('a failed owner card keeps its Open owner task action even with a stored diagnosis',async()=>{
  const {node,hooks}=await app();
