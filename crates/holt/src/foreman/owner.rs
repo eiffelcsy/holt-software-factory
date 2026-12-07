@@ -567,7 +567,10 @@ pub fn undo(core: &std::sync::Arc<Foreman>, run_id: i64, reason: &str) -> Result
         .collect();
     let replaced_undo = |other: &crate::state::Run| {
         other.status == "needs_owner"
-            && other.branch.as_deref().is_some_and(|b| b.starts_with("owner/undo-"))
+            && other
+                .branch
+                .as_deref()
+                .is_some_and(|b| b.starts_with("owner/undo-"))
     };
     ensure!(
         step_runs.iter().all(|other| {

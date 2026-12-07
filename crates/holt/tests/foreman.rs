@@ -2780,9 +2780,12 @@ fn a_failed_undo_can_be_retried_once_its_cause_is_fixed() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let needs = api(&home, "needs_you", json!({}));
-        if needs.as_array().unwrap().iter().any(|n| {
-            n["kind"] == "failed" && n["payload"]["run"].as_i64() == Some(first_id)
-        }) {
+        if needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "failed" && n["payload"]["run"].as_i64() == Some(first_id))
+        {
             break;
         }
         assert!(Instant::now() < deadline, "{needs}");
@@ -2823,9 +2826,11 @@ fn a_failed_undo_can_be_retried_once_its_cause_is_fixed() {
     assert_eq!(first_run["status"], "cancelled", "{runs}");
     let needs = api(&home, "needs_you", json!({}));
     assert!(
-        !needs.as_array().unwrap().iter().any(|n| {
-            n["kind"] == "failed" && n["payload"]["run"].as_i64() == Some(first_id)
-        }),
+        !needs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| { n["kind"] == "failed" && n["payload"]["run"].as_i64() == Some(first_id) }),
         "{needs}"
     );
 }
