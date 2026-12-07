@@ -490,7 +490,10 @@ fn queue_diagnose(core: &Foreman, run: &crate::state::Run, need: i64, report: &s
 }
 /// Existing repo files named by the output of the first failing check.
 fn failing_files(worktree: &Path, report: &str) -> Vec<String> {
-    let name = report.lines().find_map(|line| {
+    let Some(summary) = report.rfind("\n── check ──") else {
+        return Vec::new();
+    };
+    let name = report[summary..].lines().find_map(|line| {
         let rest = line.strip_prefix("✗ ")?;
         Some(rest.rsplit_once(" (")?.0.trim())
     });
@@ -964,5 +967,15 @@ mod tests {
             assert_eq!(pid, None);
             assert!(!repo.join("check-ran").exists());
         }
+    }
+    #[test]
+    fn failing_files_reads_the_name_from_the_check_summary_not_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "").unwrap();
+        let report = "\n▶ unit: t\n✗ renders title (3ms)\na.rs:1: boom\n\n── check ──\n✗ unit (0.1s)\n";
+        assert_eq!(
+            super::failing_files(dir.path(), report),
+            vec!["a.rs".to_string()]
+        );
     }
 }
