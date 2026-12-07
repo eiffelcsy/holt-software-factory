@@ -972,7 +972,8 @@ mod tests {
     fn failing_files_reads_the_name_from_the_check_summary_not_the_output() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.rs"), "").unwrap();
-        let report = "\n▶ unit: t\n✗ renders title (3ms)\na.rs:1: boom\n\n── check ──\n✗ unit (0.1s)\n";
+        let report =
+            "\n▶ unit: t\n✗ renders title (3ms)\na.rs:1: boom\n\n── check ──\n✗ unit (0.1s)\n";
         assert_eq!(
             super::failing_files(dir.path(), report),
             vec!["a.rs".to_string()]
