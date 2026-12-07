@@ -13,3 +13,4 @@
 | H-10 | The app (Tauri) | H | M–L | 1.20 | planned |
 | H-32 | Diagnose failed runs inside Holt | M | M | 1.00 | building |
 | H-34 | Stopping a run holds only that step, not the project | M | M | 1.00 | building |
+| H-35 | The loop as buttons: take, Ask, Build, Escalate, Next | H | L | 1.00 | planned |
