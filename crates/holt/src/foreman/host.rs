@@ -116,18 +116,14 @@ pub fn tick(core: &Foreman) -> Result<Duration> {
             );
             if checks["merged"] != true {
                 if checks["failed"].as_array().is_some_and(|f| !f.is_empty()) {
-                    let report = format!(
-                        "Host checks failed on {}: {}",
-                        checks["url"], checks["failed"]
+                    // CI is the merge gate: its failure goes back to a worker like any failed check.
+                    let detail = format!(
+                        "CI failed on {} ({}). Reproduce it locally and fix it. Log tail:\n{}",
+                        checks["url"].as_str().unwrap_or("the pull request"),
+                        checks["failed"],
+                        checks["log"].as_str().unwrap_or("(no log)")
                     );
-                    core.change(r.id, "waiting_owner", "host checks failed")?;
-                    core.store()?.ask(
-                        &r.project,
-                        "review",
-                        Some(&r.item),
-                        Some(r.step),
-                        &json!({"run":r.id,"report":report,"branch":r.branch}),
-                    )?;
+                    super::run::fail(core, r.id, &detail, 3)?;
                     core.notify();
                     return Ok(());
                 }
