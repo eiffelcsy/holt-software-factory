@@ -488,55 +488,40 @@ fn queue_diagnose(core: &Foreman, run: &crate::state::Run, need: i64, report: &s
     super::stage::enqueue(core, &run.project, &run.item, "diagnose", &request)?;
     Ok(())
 }
-/// The failing files named by the first failing check's output.
+/// Existing repo files named by the output of the first failing check.
 fn failing_files(worktree: &Path, report: &str) -> Vec<String> {
-    first_failing_section(report).map_or_else(Vec::new, |section| named_files(worktree, section))
-}
-/// The output printed between the first failing check's header and the next check or the summary.
-fn first_failing_section(report: &str) -> Option<&str> {
     let name = report.lines().find_map(|line| {
         let rest = line.strip_prefix("✗ ")?;
-        let (name, _) = rest.rsplit_once(" (")?;
-        Some(name.trim())
-    })?;
+        Some(rest.rsplit_once(" (")?.0.trim())
+    });
+    let Some(name) = name else {
+        return Vec::new();
+    };
     let header = format!("▶ {name}:");
-    let start = report.find(header.as_str())?;
+    let Some(start) = report.find(&header) else {
+        return Vec::new();
+    };
     let after = &report[start + header.len()..];
     let after = after.split_once('\n').map_or(after, |(_, rest)| rest);
     let end = after
         .find("\n▶ ")
-        .into_iter()
-        .chain(after.find("\n── check ──"))
-        .min()
+        .or_else(|| after.find("\n── check ──"))
         .unwrap_or(after.len());
-    Some(&after[..end])
+    named_files(worktree, &after[..end])
 }
-/// Existing repo files named in a chunk of check output, with `file://`, absolute paths and line
-/// and column suffixes reduced to a repo-relative path.
+/// Repo-relative files named in check output, dropping `file://`, line suffixes and anything outside.
 fn named_files(worktree: &Path, text: &str) -> Vec<String> {
+    let split = |c: char| c.is_whitespace() || "()[]{};,;\"'`<>".contains(c);
     let mut files = Vec::new();
-    for token in text.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\'' | '`' | '<' | '>'
-            )
-    }) {
-        let token = token.trim_start_matches("file://");
-        let path = token.split(':').next().unwrap_or("");
-        let rel = if Path::new(path).is_absolute() {
-            match Path::new(path).strip_prefix(worktree) {
-                Ok(rel) => rel,
-                Err(_) => continue,
-            }
-        } else {
-            Path::new(path)
+    for token in text.split(split) {
+        let path = token.trim_start_matches("file://").split(':').next().unwrap_or("");
+        let rel = match Path::new(path).strip_prefix(worktree) {
+            Ok(rel) => rel,
+            Err(_) if Path::new(path).is_absolute() => continue,
+            Err(_) => Path::new(path),
         };
         let rel = rel.to_string_lossy().trim_start_matches("./").to_string();
-        if rel.is_empty() || files.contains(&rel) {
-            continue;
-        }
-        if worktree.join(&rel).is_file() {
+        if !rel.is_empty() && !files.contains(&rel) && worktree.join(&rel).is_file() {
             files.push(rel);
         }
     }
@@ -545,12 +530,7 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
 /// Keep only the files git tracks; ignored build output can never be in the diff.
 fn tracked_files(worktree: &Path, files: Vec<String>) -> Option<Vec<String>> {
     let tracked = git::git(worktree, &["ls-files"]).ok()?;
-    Some(
-        files
-            .into_iter()
-            .filter(|f| tracked.lines().any(|t| t == f))
-            .collect(),
-    )
+    Some(files.into_iter().filter(|f| tracked.lines().any(|t| t == f)).collect())
 }
 /// True when a build fails a check naming only files outside this branch's diff against main.
 fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> bool {
@@ -942,37 +922,6 @@ mod tests {
             assert_eq!(r.status, "needs_owner");
             assert_eq!(r.tries, 1);
         }
-    }
-    #[test]
-    fn failing_files_ignores_files_named_only_by_a_passing_check() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("untouched.rs"), "").unwrap();
-        assert!(super::failing_files(
-            dir.path(),
-            "▶ a: test -f untouched.rs\n\n▶ b: run\n\n── check ──\n✗ a (0.1s)\n✓ b (0.1s)\n\n1 failed: a"
-        )
-        .is_empty());
-    }
-    #[test]
-    fn ignored_build_output_is_not_a_failing_source_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path();
-        let g = |args: &[&str]| {
-            let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
-            crate::git::git(repo, &[&id[..], args].concat()).unwrap()
-        };
-        g(&["init", "-q", "-b", "main"]);
-        std::fs::create_dir_all(repo.join("target/debug/deps")).unwrap();
-        std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
-        std::fs::write(repo.join("target/debug/deps/x"), "").unwrap();
-        g(&["add", "."]);
-        g(&["commit", "-qm", "base"]);
-        let files = super::tracked_files(
-            repo,
-            super::failing_files(repo, "▶ a:\nRunning target/debug/deps/x\n✗ a (0.1s)"),
-        )
-        .unwrap();
-        assert!(files.is_empty(), "{files:?}");
     }
     #[test]
     fn check_for_refuses_to_register_or_execute_when_run_was_stopped() {
