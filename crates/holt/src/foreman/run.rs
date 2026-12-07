@@ -109,8 +109,32 @@ pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
             "catching up with main failed: {e}"
         );
     }
+    // Item records are Holt's and main holds their truth; markers in one stop every run from reading the board.
+    let unmerged = git::git(worktree, &["diff", "--name-only", "--diff-filter=U"])?;
+    let records: Vec<&str> = unmerged
+        .lines()
+        .filter(|f| f.starts_with(".factory/items/"))
+        .collect();
+    if !records.is_empty() {
+        git::git(
+            worktree,
+            &[&["checkout", "--theirs", "--"][..], &records].concat(),
+        )?;
+    }
+    let files: Vec<String> = files
+        .into_iter()
+        .filter(|f| !f.starts_with(".factory/items/"))
+        .collect();
     commit(worktree, "Merge main with conflicts", &["."])?;
     git::git(worktree, &["reset", "--soft", "main"])?;
+    if files.is_empty() {
+        commit(
+            worktree,
+            "Rebase onto main; item records taken from main",
+            &["."],
+        )?;
+        return Ok(None);
+    }
     commit(
         worktree,
         &format!("{CONFLICT_COMMIT} {}", files.join(", ")),
@@ -752,6 +776,36 @@ mod tests {
             .unwrap()
             .trim()
             .is_empty());
+    }
+    #[test]
+    fn catch_up_takes_item_records_from_main_instead_of_committing_markers() {
+        let (_dir, tree) = repo_with_conflicting_branch();
+        let repo = tree.parent().unwrap().join("repo");
+        let g = |dir: &std::path::Path, args: &[&str]| {
+            let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            crate::git::git(dir, &[&id[..], args].concat()).unwrap()
+        };
+        let item = ".factory/items/H-1.md";
+        // Both sides change the same record after the branch point.
+        std::fs::create_dir_all(tree.join(".factory/items")).unwrap();
+        std::fs::write(tree.join(item), "status: planned\n").unwrap();
+        g(&tree, &["add", "."]);
+        g(&tree, &["commit", "-qm", "branch item"]);
+        std::fs::create_dir_all(repo.join(".factory/items")).unwrap();
+        std::fs::write(repo.join(item), "status: building\n").unwrap();
+        g(&repo, &["add", "."]);
+        g(&repo, &["commit", "-qm", "main item"]);
+        assert_eq!(
+            super::catch_up(&tree).unwrap(),
+            Some(vec!["a.txt".to_string()])
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.join(item)).unwrap(),
+            "status: building\n"
+        );
+        assert!(std::fs::read_to_string(tree.join("a.txt"))
+            .unwrap()
+            .contains("<<<<<<< "));
     }
     #[test]
     fn budget_stops_need_owner_instead_of_spending_on_an_automatic_retry() {
