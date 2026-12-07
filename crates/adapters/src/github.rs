@@ -127,7 +127,32 @@ pub fn run(method: &str, v: &Value) -> Result<Value> {
                 ],
                 None,
             )?;
-            Ok(checks(&serde_json::from_str(&raw)?))
+            let raw: Value = serde_json::from_str(&raw)?;
+            let mut result = checks(&raw);
+            // The worker that fixes a CI failure needs its log, not just the check name.
+            let run = raw["statusCheckRollup"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["conclusion"] == "FAILURE")
+                .find_map(|c| {
+                    c["detailsUrl"]
+                        .as_str()?
+                        .split("/actions/runs/")
+                        .nth(1)?
+                        .split('/')
+                        .next()
+                });
+            if let Some(run) = run {
+                if let Ok(log) = gh(v, &["run", "view", run, "--log-failed"], None) {
+                    let start = log.len().saturating_sub(4000);
+                    let start = (start..log.len())
+                        .find(|&i| log.is_char_boundary(i))
+                        .unwrap_or(log.len());
+                    result["log"] = json!(&log[start..]);
+                }
+            }
+            Ok(result)
         }
         "merge" => {
             gh(

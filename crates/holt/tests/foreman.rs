@@ -716,7 +716,8 @@ fn build_trial(gated: bool, hosted: bool, park: bool) {
     );
     assert_eq!(
         api(&home, "usage", json!({}))[0]["units"],
-        15.,
+        // The hosted trial's first CI fails, so its step is built and reviewed twice.
+        if hosted { 30. } else { 15. },
         "runs: {}; events: {}",
         api(&home, "runs", json!({})),
         api(&home, "ui_snapshot", json!({"project":"trial"}))["events"]
@@ -764,6 +765,14 @@ fn build_trial(gated: bool, hosted: bool, park: bool) {
         "shipped"
     );
     if hosted {
+        assert!(!d.path().join("host-ci-fails-once").exists());
+        assert!(api(&home, "events", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["detail"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("CI failed"))));
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if api(&home, "events", json!({}))
@@ -1264,6 +1273,9 @@ fn drafted_direction_waits_for_owner_approval_before_changing_main() {
 fn setup_host(dir: &Path, repo: &Path) -> PathBuf {
     let host = dir.join("host");
     let merged = dir.join("host-merged");
+    // The first CI check fails once, so the hosted trial proves a worker gets the failure.
+    let ci_fail = dir.join("host-ci-fails-once");
+    std::fs::write(&ci_fail, "").unwrap();
     let script = format!(
         r#"#!/bin/sh
 cat >/dev/null
@@ -1273,6 +1285,7 @@ tag_release) printf '%s\n' '{{"url":"https://example.invalid/releases/v0.1.0"}}'
 open_pr) printf '%s\n' '{{"url":"https://example.invalid/pr/1"}}' ;;
 checks)
 head=$(git -C '{}' rev-parse t-1/1-write-result)
+if test -f '{}'; then rm '{}'; printf '{{"ready":false,"merged":false,"head":"%s","failed":["rust"],"log":"test x ... FAILED"}}\n' "$head"; exit 0; fi
 merged=false
 if test -f '{}'; then merged=true; fi
 printf '{{"ready":true,"merged":%s,"head":"%s"}}\n' "$merged" "$head"
@@ -1285,6 +1298,8 @@ printf '{{}}\n'
 esac
 "#,
         repo.display(),
+        ci_fail.display(),
+        ci_fail.display(),
         merged.display(),
         repo.display(),
         merged.display()
