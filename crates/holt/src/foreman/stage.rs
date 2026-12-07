@@ -878,12 +878,17 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             core.waiting(
                 r.id,
                 if excluded.is_some()
-                    && !machine
-                        .agents
-                        .values()
-                        .any(|a| a.enabled && Some(a.adapter.as_str()) != excluded)
+                    && !match config.route.get(route) {
+                        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
+                        _ => machine.agents.keys().cloned().collect(),
+                    }
+                    .iter()
+                    .any(|entry| {
+                        let name = entry.split(':').next().unwrap_or(entry);
+                        machine.agents.get(name).is_some_and(|a| a.enabled && Some(a.adapter.as_str()) != excluded)
+                    })
                 {
-                    "Waiting for a different review agent"
+                    "No agent on this review route differs from the builder; add one in Routes"
                 } else if machine.agents.is_empty() {
                     "No coding agent configured; connect one in Setup"
                 } else if machine.agents.values().all(|agent| !agent.enabled) {

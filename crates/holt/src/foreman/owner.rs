@@ -435,6 +435,7 @@ pub fn submit(
         r.project == project && r.item == item_id && r.step == step && r.status == "needs_owner"
     }) {
         core.change(r.id, "cancelled", "replaced by owner submission")?;
+        core.store()?.db.execute("UPDATE needs_you SET answer='replaced',answered_at=?2 WHERE kind='failed' AND answered_at IS NULL AND json_extract(payload,'$.run')=?1",rusqlite::params![r.id,crate::state::now()])?;
     }
     let text = frontmatter::set_field(&std::fs::read_to_string(&path)?, "status", "building")?;
     records::write_atomic(
