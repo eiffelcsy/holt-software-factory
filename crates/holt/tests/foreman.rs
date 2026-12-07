@@ -2249,7 +2249,7 @@ fn a_conflicting_reverify_goes_to_a_worker_before_any_check_or_review() {
     db.execute("INSERT INTO run(project,item,step,status,branch,agent) VALUES('trial','T-1',1,'cancelled',?1,'builder')",[branch]).unwrap();
     let source = db.last_insert_rowid();
     db.execute(
-        "INSERT INTO run(project,item,step,stage,status) VALUES('trial','T-1',0,'diagnose','queued')",
+        "INSERT INTO run(project,item,step,stage,status) VALUES('trial','T-1',0,'diagnose','interrupted')",
         rusqlite::params![],
     )
     .unwrap();
