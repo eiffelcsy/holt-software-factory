@@ -727,6 +727,25 @@ test('a stopped failure says Resume and retries only that held step',async()=>{
  const sent=calls.find(([,a])=>a?.method==='answer')[1].params;
  assert.deepEqual(sent,{id:4,answer:'retry'});
 });
+test('a failed card diagnoses its run and each cause shows exactly one action',async()=>{
+ const {node,hooks,calls,responses}=await app();responses.diagnose={run:9};responses.answer=true;
+ hooks.state.needs=[{id:10,project:'demo',kind:'failed',item:'D-1',step:1,payload:{run:5,report:'quick failed',title:'Failed'}}];
+ await hooks.act('go-bridge',{});let html=node('#content').innerHTML;
+ assert.match(html,/data-action="diagnose" data-id="10"/);
+ await hooks.act('diagnose',{dataset:{id:'10'}});
+ assert.deepEqual(calls.find(([,a])=>a?.method==='diagnose')[1].params,{need:10});
+ const causes={step:'retry',main_bug:'bug',flaky:'bug',bookkeeping:'reverify',environment:'park'};
+ for(const [cause,action] of Object.entries(causes)){
+  hooks.state.needs=[{id:20,project:'demo',kind:'failed',item:'D-1',step:1,payload:{run:5,report:'quick failed',diagnosis:{cause,explanation:`why ${cause}`,action}}}];
+  await hooks.act('go-bridge',{});html=node('#content').innerHTML;
+  assert.match(html,new RegExp(`why ${cause}`),`${cause} explanation is shown`);
+  assert.match(html,new RegExp(`data-answer="${action}"`),`${cause} keeps its action`);
+  assert.doesNotMatch(html,/data-action="diagnose"/,'a diagnosed card needs no second diagnosis');
+  assert.equal((html.match(/data-action="answer"/g)||[]).length,1,'exactly one action button');
+  await hooks.act('answer',{dataset:{id:'20',answer:action}});
+  assert.deepEqual(calls.filter(([,a])=>a?.method==='answer').pop()[1].params,{id:20,answer:action});
+ }
+});
 test('a new idea asks for Holt\'s take and opens it with Build, Keep and Drop',async()=>{
  const {node,hooks,calls,responses}=await app();responses.new_item={id:'D-1'};responses.move_item=true;
  node('#new-idea').onclick();node('#editor-text').value='Faster reviews\nCut review cost';await node('#editor-save').onclick();

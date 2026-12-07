@@ -161,7 +161,9 @@ When: an item failed verification N times and came to you.
 2. Choose one (§7.8): **retry** with a note, which is added to the work log for the next worker; **Escalate**, which
    retries it on the `plan` route (your frontier model) as your action; **split** the step, which goes back to
    planning for that step only; **park** it with a reason; or **take** it yourself (flow 10). Unsure which? **Ask**
-   on the card first.
+   on the card first. **Diagnose** reads the failed run and its diff and offers one action for its cause: retry,
+   file a bug and hold the run, re-run checks, or park. A failure whose first failing check is outside the step's
+   diff skips blind retries and waits for that diagnosis.
 3. On a build waiting for review, **Review yourself** opens its diff; click any line to comment, then **Request
    changes** sends those line comments to the work log for the next worker.
 
