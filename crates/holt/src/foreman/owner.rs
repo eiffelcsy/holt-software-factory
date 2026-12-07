@@ -163,11 +163,29 @@ pub fn note(core: &Foreman, project: &str, branch: &str, note: &str) -> Result<(
         .join(branch.replace('/', "-"))
         .join(format!(".factory/work/{}.md", branch.replace('/', "-")));
     if path.exists() {
-        let text = std::fs::read_to_string(&path)?;
-        let text = frontmatter::set_field(&text, "updated", &now())?;
-        records::write_atomic(&path, &format!("{text}\nOwner: {note}\n"))?;
+        note_at(&path, note)?;
     }
     Ok(())
+}
+fn note_at(path: &Path, note: &str) -> Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let text = frontmatter::set_field(&text, "updated", &now())?;
+    records::write_atomic(path, &format!("{text}\nOwner: {note}\n"))?;
+    Ok(())
+}
+/// Record an owner note on a branch's work log in the main checkout, creating the log if needed.
+pub fn note_in(repo: &Path, branch: &str, note: &str, item: &str, step: u32) -> Result<()> {
+    let path = repo.join(format!(".factory/work/{}.md", branch.replace('/', "-")));
+    if !path.exists() {
+        records::write_atomic(
+            &path,
+            &format!(
+                "---\nitem: {item}\nstep: {step}\nagent: owner\nupdated: {}\n---\n",
+                now()
+            ),
+        )?;
+    }
+    note_at(&path, note)
 }
 
 /// Owner review is available while a model review has not started; it never skips checks.
@@ -431,6 +449,31 @@ pub fn submit(
     )?;
     let id = core.store()?.enqueue(project, item_id, step)?;
     let branch = format!("owner/{item_id}-{step}-{id}");
+    start_owner_verification(
+        core,
+        id,
+        project,
+        item_id,
+        step,
+        source,
+        source_head.trim(),
+        &branch,
+        &repo,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_owner_verification(
+    core: &std::sync::Arc<Foreman>,
+    id: i64,
+    project: &str,
+    item_id: &str,
+    step: u32,
+    source: &str,
+    source_head: &str,
+    branch: &str,
+    repo: &Path,
+) -> Result<i64> {
     let worktree = core
         .home
         .join("worktrees")
@@ -445,8 +488,9 @@ pub fn submit(
     let project_owned = project.to_string();
     let item_owned = item_id.to_string();
     let source_owned = source.to_string();
-    let branch_owned = branch.clone();
-    let head_owned = source_head.trim().to_string();
+    let branch_owned = branch.to_string();
+    let head_owned = source_head.to_string();
+    let repo_owned = repo.to_path_buf();
     std::thread::spawn(move || {
         let _ = verify_submission(
             &background,
@@ -456,13 +500,238 @@ pub fn submit(
             step,
             &source_owned,
             &head_owned,
-            &repo,
+            &repo_owned,
             &branch_owned,
             &worktree,
         );
     });
     core.notify();
     Ok(id)
+}
+
+/// Revert one merged step through the owner-submission queue, then reopen it for scheduling.
+pub fn undo(core: &std::sync::Arc<Foreman>, run_id: i64, reason: &str) -> Result<i64> {
+    ensure!(!reason.trim().is_empty(), "undo needs a reason");
+    let project = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .context("run missing")?
+        .project;
+    let lock = core.repo_lock(&project)?;
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+    let repo = core.store()?.project_path(&project)?;
+    clean_main(&repo)?;
+    let r = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .context("run missing")?;
+    ensure!(
+        r.stage == "build" && r.status == "merged",
+        "only a merged build run can be undone"
+    );
+    ensure!(
+        !r.branch
+            .as_deref()
+            .is_some_and(|b| b.starts_with("owner/undo-")),
+        "an undo run cannot be undone"
+    );
+    let (_, item) = records::item::load(&repo)?
+        .into_iter()
+        .find(|(_, i)| i.id == r.item)
+        .context("item missing")?;
+    ensure!(
+        item.status != records::item::Status::Shipped,
+        "a shipped item cannot be undone"
+    );
+    let step = item
+        .steps
+        .iter()
+        .find(|s| s.n == r.step)
+        .context("step missing")?
+        .clone();
+    // Undo is only meaningful while this run is still what built the step. Once it is undone,
+    // another run is in flight, or a newer run has merged, the old range is no longer the tip.
+    ensure!(
+        step.status == records::item::Status::Built,
+        "only a built step can be undone"
+    );
+    let step_runs: Vec<_> = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .filter(|other| other.project == r.project && other.item == r.item && other.step == r.step)
+        .collect();
+    ensure!(
+        step_runs
+            .iter()
+            .all(|other| matches!(other.status.as_str(), "cancelled" | "merged")),
+        "another run for this step is still active"
+    );
+    ensure!(
+        !step_runs
+            .iter()
+            .any(|other| other.id > run_id && other.status == "merged"),
+        "a newer run of this step has already merged"
+    );
+    let (merge_base, merge_head): (Option<String>, Option<String>) = core.store()?.db.query_row(
+        "SELECT merge_base,merge_head FROM run WHERE id=?1",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let merge_base = merge_base.context("merged before undo was recorded; revert by hand")?;
+    let merge_head = merge_head.context("merged before undo was recorded; revert by hand")?;
+    let id = core.store()?.enqueue_checking(&project, &r.item, r.step)?;
+    let branch = format!("owner/undo-{run_id}-{id}");
+    let prep = core
+        .home
+        .join("worktrees")
+        .join(&project)
+        .join(format!("undo-{id}-prep"));
+    let prep_path = prep.to_str().context("undo worktree path")?.to_string();
+    // Any failure after the run exists must leave no run, branch or prep worktree behind.
+    let cleanup = |delete_run: bool| {
+        let _ = git::git(&repo, &["worktree", "remove", "--force", &prep_path]);
+        let _ = git::git(&repo, &["branch", "-D", &branch]);
+        if delete_run {
+            if let Ok(store) = core.store() {
+                let _ = store.db.execute("DELETE FROM run WHERE id=?1", [id]);
+            }
+        }
+    };
+    let prepared = (|| -> Result<bool> {
+        std::fs::create_dir_all(prep.parent().context("undo worktree parent")?)?;
+        git::git(
+            &repo,
+            &["worktree", "add", "-b", &branch, &prep_path, "main"],
+        )?;
+        let main_head = git::git(&prep, &["rev-parse", "HEAD"])?;
+        // Match the merged records first so the revert only decides on code, not logs finish already removed.
+        git::git(&prep, &["checkout", &merge_head, "--", ".factory"])?;
+        git::git(&prep, &["add", "--", ".factory"])?;
+        if !git::git(&prep, &["diff", "--cached", "--name-only"])?
+            .trim()
+            .is_empty()
+        {
+            git::git(
+                &prep,
+                &[
+                    "-c",
+                    "user.name=Holt",
+                    "-c",
+                    "user.email=holt@localhost",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "Prepare undo",
+                ],
+            )?;
+        }
+        let reverted = git::git(
+            &prep,
+            &[
+                "revert",
+                "--no-commit",
+                &format!("{merge_base}..{merge_head}"),
+            ],
+        );
+        if reverted.is_err() {
+            let files: Vec<String> = git::git(&prep, &["diff", "--name-only", "--diff-filter=U"])
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(String::from)
+                .collect();
+            let _ = git::git(&prep, &["revert", "--abort"]);
+            cleanup(false);
+            let report = format!(
+                "Undo of run {run_id} conflicts with later changes in {}; main is unchanged.",
+                if files.is_empty() {
+                    "the step's files".to_string()
+                } else {
+                    files.join(", ")
+                }
+            );
+            core.store()?.db.execute(
+                "UPDATE run SET status='needs_owner',agent='owner',summary=?2 WHERE id=?1",
+                rusqlite::params![id, report],
+            )?;
+            core.store()?
+                .event(Some(&project), "undo_conflict", &report)?;
+            let need = core.store()?.ask(
+                &project,
+                "failed",
+                Some(&r.item),
+                Some(r.step),
+                &serde_json::json!({"run":id,"original":run_id,"undo":id,"owner":true,"files":files,"report":report}),
+            )?;
+            core.store()?.db.execute(
+                "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
+                rusqlite::params![need, now()],
+            )?;
+            core.notify();
+            return Ok(true);
+        }
+        // Keep only the code revert: records keep their current main state and the prep commit disappears.
+        git::git(&prep, &["reset", "--soft", main_head.trim()])?;
+        let _ = git::git(&prep, &["reset", "-q", "HEAD", "--", ".factory"]);
+        let _ = git::git(&prep, &["checkout", "HEAD", "--", ".factory"]);
+        let _ = git::git(&prep, &["clean", "-fdq", "--", ".factory"]);
+        git::git(&prep, &["add", "-A"])?;
+        ensure!(
+            !git::git(&prep, &["diff", "--cached", "--name-only"])?
+                .trim()
+                .is_empty(),
+            "the step changed only records; nothing to revert"
+        );
+        let subject = format!("Revert \"{}/{}: {}\"", r.item, r.step, step.title);
+        git::git(
+            &prep,
+            &[
+                "-c",
+                "user.name=Holt",
+                "-c",
+                "user.email=holt@localhost",
+                "commit",
+                "-m",
+                &subject,
+                "-m",
+                reason,
+            ],
+        )?;
+        Ok(false)
+    })();
+    match prepared {
+        Ok(true) => Ok(id),
+        Ok(false) => {
+            let started = (|| -> Result<i64> {
+                git::git(&repo, &["worktree", "remove", "--force", &prep_path])?;
+                let source_head = git::git(&repo, &["rev-parse", &branch])?;
+                start_owner_verification(
+                    core,
+                    id,
+                    &project,
+                    &r.item,
+                    r.step,
+                    &branch,
+                    source_head.trim(),
+                    &branch,
+                    &repo,
+                )
+            })();
+            if started.is_err() {
+                cleanup(true);
+            }
+            started
+        }
+        Err(error) => {
+            cleanup(true);
+            Err(error)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -490,17 +759,17 @@ fn verify_submission(
     };
     let outcome = (|| -> Result<()> {
         ensure_checking()?;
-        git::git(
+        let path = worktree.to_str().context("worktree path")?;
+        if git::git(
             repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                worktree.to_str().context("worktree path")?,
-                source_head,
-            ],
-        )?;
+            &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+        )
+        .is_ok()
+        {
+            git::git(repo, &["worktree", "add", path, branch])?;
+        } else {
+            git::git(repo, &["worktree", "add", "-b", branch, path, source_head])?;
+        }
         ensure_checking()?;
         if git::git(
             worktree,

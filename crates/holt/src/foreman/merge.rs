@@ -153,9 +153,10 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
             .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
     ensure!(status == "passed", "verification stopped");
     let head = git::git(&repo, &["rev-parse", &branch])?;
+    let base = git::git(&repo, &["rev-parse", "main"])?;
     core.store()?.db.execute(
-        "UPDATE run SET merge_head=?2 WHERE id=?1",
-        params![id, head.trim()],
+        "UPDATE run SET merge_head=?2,merge_base=?3 WHERE id=?1",
+        params![id, head.trim(), base.trim()],
     )?;
     core.change(id, "merging", "rebased branch verified")?;
     if config.git.merge == "pr" {
@@ -185,24 +186,70 @@ pub(super) fn finish(
     stats: Option<&crate::check::size::Stats>,
 ) -> Result<()> {
     let id = r.id;
+    let undo = branch.starts_with("owner/undo-");
     let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
     let (path, item) = records::item::load(repo)?
         .into_iter()
         .find(|(_, i)| i.id == r.item)
         .context("item missing")?;
-    let text =
-        frontmatter::set_step_field(&std::fs::read_to_string(&path)?, r.step, "status", "built")?;
-    let text = if item
-        .steps
-        .iter()
-        .all(|s| s.n == r.step || matches!(s.status, Status::Built | Status::Shipped))
-    {
-        frontmatter::set_field(&text, "status", "built")?
+    let text = if undo {
+        let text = frontmatter::set_step_field(
+            &std::fs::read_to_string(&path)?,
+            r.step,
+            "status",
+            "planned",
+        )?;
+        if item.status == Status::Built {
+            frontmatter::set_field(&text, "status", "building")?
+        } else {
+            text
+        }
     } else {
-        text
+        let text = frontmatter::set_step_field(
+            &std::fs::read_to_string(&path)?,
+            r.step,
+            "status",
+            "built",
+        )?;
+        if item
+            .steps
+            .iter()
+            .all(|s| s.n == r.step || matches!(s.status, Status::Built | Status::Shipped))
+        {
+            frontmatter::set_field(&text, "status", "built")?
+        } else {
+            text
+        }
     };
     records::write_atomic(&path, &text)?;
-    if repo.join(&log).exists() {
+    let mut reason = String::new();
+    if undo {
+        let original = branch
+            .strip_prefix("owner/undo-")
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|n| n.parse::<i64>().ok());
+        reason = git::git(repo, &["log", "-1", "--format=%B", branch])?
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let step_branch = if let Some(original) = original {
+            core.store()?
+                .db
+                .query_row("SELECT branch FROM run WHERE id=?1", [original], |row| {
+                    row.get::<_, Option<String>>(0)
+                })?
+                .unwrap_or_else(|| branch.to_string())
+        } else {
+            branch.to_string()
+        };
+        let note = format!(
+            "undo {}: {reason}",
+            original.map(|n| n.to_string()).unwrap_or_default()
+        );
+        super::owner::note_in(repo, &step_branch, &note, &r.item, r.step)?;
+    } else if repo.join(&log).exists() {
         std::fs::remove_file(repo.join(&log))?;
     }
     crate::views::run(repo, false)?;
@@ -231,10 +278,27 @@ pub(super) fn finish(
             &serde_json::json!({"item":r.item,"report":reports}),
         )?;
     }
-    core.change(id, "merged", "local fast-forward complete")?;
+    // Record health before the run becomes visible as merged: its final step writes to main, and
+    // anyone reading merged main must not race that write.
     if let Err(e) = super::health::record(core, &r.project, stats) {
         core.store()?
             .event(Some(&r.project), "health_error", &format!("{e:#}"))?;
+    }
+    core.change(
+        id,
+        "merged",
+        if undo {
+            "undo merged; step reopened"
+        } else {
+            "local fast-forward complete"
+        },
+    )?;
+    if undo {
+        core.store()?.event(
+            Some(&r.project),
+            "undo",
+            &format!("{}/{}: {reason}", r.item, r.step),
+        )?;
     }
     Ok(())
 }

@@ -37,7 +37,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let mut version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 11, "state database is newer than this binary");
+        ensure!(version <= 12, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
@@ -92,6 +92,12 @@ PRAGMA user_version=1;COMMIT;")?;
             // A diagnosed main bug holds the failed run until that bug item is built or shipped.
             db.execute_batch(
                 "BEGIN;ALTER TABLE run ADD COLUMN hold TEXT;PRAGMA user_version=11;COMMIT;",
+            )?;
+        }
+        if version < 12 {
+            // main's head before a merge, so a later undo can revert exactly that run.
+            db.execute_batch(
+                "BEGIN;ALTER TABLE run ADD COLUMN merge_base TEXT;PRAGMA user_version=12;COMMIT;",
             )?;
         }
         Ok(Self {
@@ -211,6 +217,13 @@ PRAGMA user_version=1;COMMIT;")?;
     pub fn enqueue(&self, project: &str, item: &str, step: u32) -> Result<i64> {
         self.db.execute(
             "INSERT INTO run(project,item,step,status) VALUES(?1,?2,?3,'queued')",
+            params![project, item, step],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+    pub fn enqueue_checking(&self, project: &str, item: &str, step: u32) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO run(project,item,step,status,agent) VALUES(?1,?2,?3,'checking','owner')",
             params![project, item, step],
         )?;
         Ok(self.db.last_insert_rowid())

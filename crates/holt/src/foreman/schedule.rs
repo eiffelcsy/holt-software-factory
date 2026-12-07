@@ -83,7 +83,8 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
         let steps = crate::records::ready::list(&path)?;
         for step in steps {
             let store = core.store()?;
-            let existing:i64=store.db.query_row("SELECT count(*) FROM run WHERE project=?1 AND item=?2 AND step=?3 AND status!='cancelled'",params![name,step.item,step.step],|r|r.get(0))?;
+            // A merged run neither blocks a reopened step nor means the step is still ready.
+            let existing:i64=store.db.query_row("SELECT count(*) FROM run WHERE project=?1 AND item=?2 AND step=?3 AND status NOT IN ('cancelled','merged')",params![name,step.item,step.step],|r|r.get(0))?;
             if existing == 0 {
                 store.enqueue(name, &step.item, step.step)?;
             }
