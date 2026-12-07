@@ -59,8 +59,35 @@ fn api(home: &Path, method: &str, mut p: Value) -> Value {
             }
         }
     }
+    let project = p["project"].clone();
     let v = request(home, method, p);
     assert_eq!(v["ok"], true, "{method}: {v}");
+    // Start answers before its checks finish; these trials continue once the project runs.
+    if method == "resume" {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let projects = request(home, "projects", json!({}))["result"].clone();
+            let waiting = projects
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| (project.is_null() || r["name"] == project) && r["paused"] == true);
+            if !waiting {
+                break;
+            }
+            let events = request(home, "events", json!({}))["result"].clone();
+            assert!(
+                Instant::now() < deadline
+                    && !events
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["kind"] == "start_refused"),
+                "start did not complete: {events}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     v["result"].clone()
 }
 fn start(home: &Path) -> Daemon {
@@ -3666,8 +3693,12 @@ fn start_answers_at_once_and_a_red_check_keeps_the_project_paused_with_a_reason(
         json!({"id":needs[0]["id"],"answer":"approve"}),
     );
     let clicked = Instant::now();
-    api(&home, "resume", json!({"project":"trial"}));
-    api(&home, "resume", json!({"project":"trial"}));
+    for _ in 0..2 {
+        assert_eq!(
+            request(&home, "resume", json!({"project":"trial"}))["ok"],
+            true
+        );
+    }
     assert!(
         clicked.elapsed() < Duration::from_secs(1),
         "Start waited for the checks"
