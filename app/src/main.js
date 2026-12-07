@@ -232,7 +232,7 @@ function billingOf(config,name) {
  const users=Object.values(config.agents||{}).filter(agent=>(agent.accounts||[]).includes(name));
  return config.accounts?.[name]?.billing || (users.length&&users.every(agent=>agent.secret_ref)?'api':'subscription');
 }
-function runActions(r) {return `<div class="run-actions">${r.status==='queued'?button('Start now','start-run',`data-id="${r.id}" ${runCooldown(r)?'disabled title="'+esc(runSummary(r))+'"':''}`):''}${r.status==='queued'&&['plan','research','prioritise','direction'].includes(r.stage)?button('Cancel','cancel-stage',`data-id="${r.id}"`):''}${r.stage==='build'&&r.status==='waiting_review'?button('Review yourself','review-run',`data-id="${r.id}"`):''}${['running','starting','checking'].includes(r.status)?button('Stop','stop-run',`data-id="${r.id}"`):''}${['needs_owner','waiting_owner'].includes(r.status)?button('Needs you','go-bridge','','small amber'):''}</div>`;}
+function runActions(r) {return `<div class="run-actions">${r.status==='queued'?button('Start now','start-run',`data-id="${r.id}" ${runCooldown(r)?'disabled title="'+esc(runSummary(r))+'"':''}`):''}${r.status==='queued'&&['plan','research','prioritise','direction'].includes(r.stage)?button('Cancel','cancel-stage',`data-id="${r.id}"`):''}${r.stage==='build'&&r.status==='waiting_review'?button('Review yourself','review-run',`data-id="${r.id}"`):''}${r.stage==='build'&&r.agent!=='owner'&&['running','starting','checking'].includes(r.status)?button('Redirect','redirect-run',`data-id="${r.id}"`):''}${['running','starting','checking'].includes(r.status)?button('Stop','stop-run',`data-id="${r.id}"`):''}${['needs_owner','waiting_owner'].includes(r.status)?button('Needs you','go-bridge','','small amber'):''}</div>`;}
 function runLink(r,label) {return button(esc(label),'run',`data-id="${r.id}"`,'text-button mono record-link');}
 function routeReason(r) {
  const reason=String(runSummary(r) || r.branch || '');
@@ -695,7 +695,8 @@ case 'add-account':{const model=$('#new-account-model')?.value||el.dataset.model
  // One owner click starts every run that waits only for one; each stays an owner start (SPEC §7.9).
  case 'start-brain':{for(const r of clickRuns())await api('start_run',{id:r.id});await refresh();break;}
 case 'cancel-stage':await api('cancel_stage',{id:Number(el.dataset.id)});await refresh();break;
- case 'stop-run':await api('stop_run',{id:Number(el.dataset.id)});await refresh();break;
+  case 'stop-run':await api('stop_run',{id:Number(el.dataset.id)});await refresh();break;
+  case 'redirect-run':{const note=await ask('What should the worker do instead?');if(!note||!note.trim())return;await api('stop_run',{id:Number(el.dataset.id),note:note.trim()});await refresh();break;}
  case 'configure':{await editor('Machine configuration',JSON.stringify(await api('machine_config'),null,2),text=>api('write_machine_config',JSON.parse(text)),'Agents, accounts, runners, devices and project shares');break;}
  case 'edit-doc':{const d=state.docs[Number(el.dataset.index)];await editor(d.path,d.text,text=>api('write_doc',{project:state.project,path:d.path,text}));break;}
  case 'new-doc':{const name=await ask('Document name (without .md):');if(!name || !/^[a-zA-Z0-9_-]+$/.test(name))return;const path=`docs/${name}.md`;await editor(path,'---\nkind: research\n---\n# '+name+'\n',text=>api('write_doc',{project:state.project,path,text}));break;}

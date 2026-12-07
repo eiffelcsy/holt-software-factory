@@ -189,7 +189,7 @@ Merges are not your gate; releases are.
 - **Pause** everything from the menu bar or nav, or one project from its menu (`holt pause <project>`), with an
   optional end time. Nothing new starts; running steps finish. **Resume** (`holt resume`) is the same control.
   To stop a run now, stop it from **Runs**; the next worker resumes from
-  its work log.
+  its work log. **Redirect** a running build with a note to steer the same worker without pausing the project (H-26).
 - **Health:** **Health** shows §10's metrics. Holt acts on them itself (smaller steps, refactor steps, review back
   on); you only read it when the digest flags something.
 
