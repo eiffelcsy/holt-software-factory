@@ -514,7 +514,11 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
     let split = |c: char| c.is_whitespace() || "()[]{};,;\"'`<>".contains(c);
     let mut files = Vec::new();
     for token in text.split(split) {
-        let path = token.trim_start_matches("file://").split(':').next().unwrap_or("");
+        let path = token
+            .trim_start_matches("file://")
+            .split(':')
+            .next()
+            .unwrap_or("");
         let rel = match Path::new(path).strip_prefix(worktree) {
             Ok(rel) => rel,
             Err(_) if Path::new(path).is_absolute() => continue,
@@ -530,7 +534,12 @@ fn named_files(worktree: &Path, text: &str) -> Vec<String> {
 /// Keep only the files git tracks; ignored build output can never be in the diff.
 fn tracked_files(worktree: &Path, files: Vec<String>) -> Option<Vec<String>> {
     let tracked = git::git(worktree, &["ls-files"]).ok()?;
-    Some(files.into_iter().filter(|f| tracked.lines().any(|t| t == f)).collect())
+    Some(
+        files
+            .into_iter()
+            .filter(|f| tracked.lines().any(|t| t == f))
+            .collect(),
+    )
 }
 /// True when a build fails a check naming only files outside this branch's diff against main.
 fn check_outside_diff(core: &Foreman, run: &crate::state::Run, detail: &str) -> bool {
