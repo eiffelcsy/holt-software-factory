@@ -1,5 +1,5 @@
 //! Owner-only JSON-lines Unix socket. CLI, MCP and native app share this API.
-mod ui;
+pub(crate) mod ui;
 use crate::{
     config::{self, MachineConfig},
     foreman::{self, Foreman},
@@ -301,9 +301,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 matches!(
                     stage,
                     "direction"
+                        | "kickoff"
                         | "research"
                         | "prioritise"
                         | "plan"
+                        | "ui_build"
                         | "build"
                         | "prereview"
                         | "review"
@@ -324,13 +326,25 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .map(String::from)
                 })
                 .collect::<Result<_>>()?;
-            let machine = MachineConfig::load(&core.home)?;
+            let mut machine = MachineConfig::load(&core.home)?;
+            let mut machine_changed = false;
             for worker in &workers {
                 let agent = worker.split(':').next().unwrap_or(worker);
                 ensure!(
                     machine.agents.contains_key(agent),
                     "route contains unknown model {agent}"
                 );
+                if let Some(a) = machine.agents.get_mut(agent) {
+                    if let Some(stages) = &mut a.stages {
+                        if !stages.iter().any(|s| s == stage) {
+                            stages.push(stage.to_string());
+                            machine_changed = true;
+                        }
+                    }
+                }
+            }
+            if machine_changed {
+                machine.save(&core.home)?;
             }
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
@@ -881,6 +895,60 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             foreman::owner::clean_main(&path)?;
             records::init::run(&path)?;
+            let kickoff_model = p["kickoff_model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let build_model = p["build_model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if kickoff_model.is_some() || build_model.is_some() {
+                if let Ok(mut proj_cfg) = config::ProjectConfig::load(&path) {
+                    if let Some(km) = kickoff_model {
+                        proj_cfg.route.insert(
+                            "kickoff".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "plan".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "ui_build".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "research".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "prioritise".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                    }
+                    if let Some(bm) = build_model {
+                        proj_cfg.route.insert(
+                            "build".into(),
+                            config::AgentRoute::Agents(vec![bm.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "review".into(),
+                            config::AgentRoute::Agents(vec![bm.to_string()]),
+                        );
+                    }
+                    if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
+                        if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                            if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
+                                yval["route"] = rval;
+                                if let Ok(text) = serde_yaml_ng::to_string(&yval) {
+                                    let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             foreman::run::commit(
                 &path,
                 "Initialize Holt project",
@@ -912,8 +980,418 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             machine.save(&core.home)?;
             core.store()?
                 .event(Some(&name), "project", "project registered, paused")?;
+            let blueprint_run = if p["analyze"].as_bool().unwrap_or(false) {
+                Some(foreman::stage::enqueue_owner(
+                    core,
+                    &name,
+                    "@blueprint",
+                    "blueprint",
+                    &json!({"mode": "existing"}),
+                )?)
+            } else {
+                None
+            };
             core.notify();
-            Ok(json!({"name":name,"path":path,"paused":true}))
+            Ok(json!({"name":name,"path":path,"paused":true,"blueprint_run":blueprint_run}))
+        }
+        "bootstrap_new_project" => {
+            let name = required(p, "name")?.trim().to_string();
+            ensure!(
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+                "project name must use letters, numbers, - or _"
+            );
+            let raw_path = required(p, "path")?.trim();
+            ensure!(!raw_path.is_empty(), "project folder path is required");
+            let expanded = if let Some(rest) = raw_path.strip_prefix("~/") {
+                std::path::PathBuf::from(std::env::var("HOME").context("HOME not set")?).join(rest)
+            } else {
+                std::path::PathBuf::from(raw_path)
+            };
+            std::fs::create_dir_all(&expanded)?;
+            if !expanded.join(".git").exists() {
+                let status = std::process::Command::new("git")
+                    .args(["init", "-q", "-b", "main"])
+                    .current_dir(&expanded)
+                    .status()?;
+                ensure!(status.success(), "git init failed");
+            }
+            let path = expanded.canonicalize()?;
+            let pitch = required(p, "pitch")?.trim();
+            let stack = p["stack"].as_str().unwrap_or("Let Holt choose").trim();
+            let ui_style = p["ui_style"].as_str().unwrap_or("").trim();
+            let must_haves = p["must_haves"].as_str().unwrap_or("").trim();
+            let constraints = p["constraints"].as_str().unwrap_or("").trim();
+            let has_head = git::git(&path, &["rev-parse", "--verify", "HEAD"]).is_ok();
+            if !has_head {
+                records::write_atomic(
+                    &path.join("README.md"),
+                    &format!("# {name}\n\n{pitch}\n"),
+                )?;
+                git::git(&path, &["add", "README.md"])?;
+                git::git(
+                    &path,
+                    &[
+                        "-c",
+                        "user.name=Holt",
+                        "-c",
+                        "user.email=holt@localhost",
+                        "commit",
+                        "-qm",
+                        "Initial project scaffold",
+                    ],
+                )?;
+            }
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            records::init::run(&path)?;
+            let direction_md = format!(
+                "# Direction\n\n\
+                 ## Vision\n{pitch}\n\n\
+                 ## Pillars\n\
+                 - **Clarity**: Clean, intuitive user experience and readable code.\n\
+                 - **Velocity**: Small, reversible, well-tested increments that ship fast.\n\
+                 - **Quality**: Deterministic tests verify every feature before merge.\n\n\
+                 ## Now\nBuild the initial working application ({stack}).{}{}\n\n\
+                 ## Never\n{}\n",
+                if ui_style.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Visual & UI direction: {ui_style}.")
+                },
+                if must_haves.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Prioritize these owner-requested features first: {must_haves}")
+                },
+                if constraints.is_empty() {
+                    "No unnecessary bloat, unverified changes, or hardcoded secrets."
+                } else {
+                    constraints
+                }
+            );
+            records::direction::Direction::parse(&direction_md)?;
+            records::write_atomic(&path.join(".factory/direction.md"), &direction_md)?;
+            // Instant zero-bug starter scaffold for Chrome Extension MV3 so models skip boilerplate.
+            if stack.to_ascii_lowercase().contains("chrome extension") && !path.join("manifest.json").exists() {
+                let manifest = json!({
+                    "manifest_version": 3,
+                    "name": name,
+                    "version": "0.1.0",
+                    "description": pitch,
+                    "action": { "default_popup": "popup.html" },
+                    "background": { "service_worker": "background.js", "type": "module" },
+                    "permissions": ["storage", "activeTab"]
+                });
+                let _ = std::fs::write(
+                    path.join("manifest.json"),
+                    serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+                );
+                let _ = std::fs::write(path.join("background.js"), "// Manifest V3 service worker\n");
+                let _ = std::fs::write(
+                    path.join("popup.html"),
+                    "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Extension</title></head><body><main id=\"app\"></main><script type=\"module\" src=\"popup.js\"></script></body></html>\n",
+                );
+                let _ = std::fs::write(path.join("popup.js"), "// Extension popup entry\n");
+                let _ = foreman::run::commit(
+                    &path,
+                    "Scaffold Manifest V3 Chrome Extension starter",
+                    &["manifest.json", "background.js", "popup.html", "popup.js"],
+                );
+            }
+            let kickoff_model = p["kickoff_model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let build_model = p["build_model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if kickoff_model.is_some() || build_model.is_some() {
+                if let Ok(mut proj_cfg) = config::ProjectConfig::load(&path) {
+                    if let Some(km) = kickoff_model {
+                        proj_cfg.route.insert(
+                            "kickoff".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "plan".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "ui_build".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "research".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "prioritise".into(),
+                            config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                    }
+                    if let Some(bm) = build_model {
+                        proj_cfg.route.insert(
+                            "build".into(),
+                            config::AgentRoute::Agents(vec![bm.to_string()]),
+                        );
+                        proj_cfg.route.insert(
+                            "review".into(),
+                            config::AgentRoute::Agents(vec![bm.to_string()]),
+                        );
+                    }
+                    if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
+                        if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                            if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
+                                yval["route"] = rval;
+                                if let Ok(text) = serde_yaml_ng::to_string(&yval) {
+                                    let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            foreman::run::commit(
+                &path,
+                "Initialize new Holt app from interview",
+                &[
+                    ".factory",
+                    ".agents",
+                    ".claude",
+                    "AGENTS.md",
+                    "CLAUDE.md",
+                    "GEMINI.md",
+                ],
+            )?;
+            core.store()?.db.execute(
+                "INSERT INTO project(name,path,approved_direction) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET path=excluded.path, approved_direction=excluded.approved_direction",
+                params![name, path.to_str(), direction_md],
+            )?;
+            let mut machine = MachineConfig::load(&core.home)?;
+            machine.projects.insert(
+                name.clone(),
+                config::Project {
+                    path: path.clone(),
+                    share: 1.,
+                },
+            );
+            machine.save(&core.home)?;
+            let interactive = p["interactive"] == true;
+            let payload = json!({
+                "mode": "new",
+                "app_pitch": pitch,
+                "stack": stack,
+                "ui_style": ui_style,
+                "must_haves": must_haves,
+                "constraints": constraints
+            });
+            let (stage_item, stage_name) = if interactive {
+                ("@kickoff", "kickoff")
+            } else {
+                ("@blueprint", "blueprint")
+            };
+            let run_id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                stage_item,
+                stage_name,
+                &payload,
+            )?;
+            core.store()?.event(
+                Some(&name),
+                "project_bootstrapped",
+                if interactive {
+                    "idea -> interactive kickoff"
+                } else {
+                    "interview -> blueprint"
+                },
+            )?;
+            core.notify();
+            Ok(json!({"name": name, "path": path, "blueprint_run": run_id, "stage": stage_name}))
+        }
+        "redo_kickoff" => {
+            let (name, path) = project(core, p)?;
+            let need_id = p["need_id"].as_i64().context("need_id required")?;
+            let feedback = p["feedback"].as_str().unwrap_or("").trim();
+            let model = p["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "auto");
+            let raw_payload: String = core.store()?.db.query_row(
+                "SELECT payload FROM needs_you WHERE id=?1 AND project=?2",
+                params![need_id, name],
+                |r| r.get(0),
+            )?;
+            let orig_val: Value = serde_json::from_str(&raw_payload).unwrap_or(Value::Null);
+            let mut orig_req = orig_val["original_request"].clone();
+            if !orig_req.is_object() {
+                orig_req = json!({ "mode": "new" });
+            }
+            if !feedback.is_empty() {
+                let prev = orig_req["constraints"].as_str().unwrap_or("");
+                let merged = if prev.is_empty() {
+                    format!("Owner kickoff redo feedback: {feedback}")
+                } else {
+                    format!("{prev}\nOwner kickoff redo feedback: {feedback}")
+                };
+                orig_req["constraints"] = json!(merged);
+            }
+            if let Some(m) = model {
+                let lock = core.repo_lock(&name)?;
+                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                if foreman::owner::clean_main(&path).is_ok() {
+                    if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
+                        if let Ok(mut proj_cfg) = config::ProjectConfig::parse(&orig_cfg) {
+                            proj_cfg.route.insert(
+                                "kickoff".into(),
+                                config::AgentRoute::Agents(vec![m.to_string()]),
+                            );
+                            if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                                if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
+                                    yval["route"] = rval;
+                                    if let Ok(text) = serde_yaml_ng::to_string(&yval) {
+                                        let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                        let _ = foreman::run::commit(&path, "Owner: update kickoff model", &[crate::config::PATH]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            core.store()?.db.execute(
+                "UPDATE needs_you SET answered_at=?2, answer='redone' WHERE id=?1",
+                params![need_id, crate::state::now()],
+            )?;
+            let run_id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                "@kickoff",
+                "kickoff",
+                &orig_req,
+            )?;
+            core.store()?.event(Some(&name), "redo_kickoff", feedback)?;
+            Ok(json!({ "run": run_id }))
+        }
+        "approve_kickoff" => {
+            let (name, path) = project(core, p)?;
+            let need_id = p["need_id"].as_i64().context("need_id required")?;
+            let selected: Vec<String> = p["selected_features"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ui_note = p["ui_note"].as_str().unwrap_or("").trim();
+            let extra_note = p["extra_note"].as_str().unwrap_or("").trim();
+            // Load original kickoff payload from needs_you and mark it answered.
+            let raw_payload: String = core.store()?.db.query_row(
+                "SELECT payload FROM needs_you WHERE id=?1 AND project=?2",
+                params![need_id, name],
+                |r| r.get(0),
+            )?;
+            let ko_payload: Value = serde_json::from_str(&raw_payload).unwrap_or(json!({}));
+            core.store()?.db.execute(
+                "UPDATE needs_you SET answer=?2, answered_at=?3 WHERE id=?1",
+                params![need_id, "approved", crate::state::now()],
+            )?;
+            {
+                let lock = core.repo_lock(&name)?;
+                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                foreman::owner::clean_main(&path)?;
+                let mut mem_changed = false;
+                if !ui_note.is_empty() {
+                    mem_changed |= config::append_project_memory(&path, "ui-direction", ui_note)
+                        .unwrap_or(false);
+                }
+                if !extra_note.is_empty() {
+                    mem_changed |= config::append_project_memory(&path, "kickoff-note", extra_note)
+                        .unwrap_or(false);
+                }
+                if mem_changed {
+                    foreman::run::commit(&path, "Owner: save kickoff preferences", &[".factory"])?;
+                }
+            }
+            let orig = &ko_payload["original_request"];
+            let run_id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                "@blueprint",
+                "blueprint",
+                &json!({
+                    "mode": "new",
+                    "app_pitch": orig["app_pitch"],
+                    "stack": orig["stack"],
+                    "ui_style": if ui_note.is_empty() { ko_payload["ui_direction"].clone() } else { json!(ui_note) },
+                    "approved_features": selected,
+                    "phases": ko_payload["phases"],
+                    "owner_notes": extra_note,
+                    "constraints": orig["constraints"],
+                }),
+            )?;
+            core.store()?
+                .event(Some(&name), "kickoff_approved", &format!("{} features selected -> blueprint", selected.len()))?;
+            core.notify();
+            Ok(json!({"run": run_id}))
+        }
+        "analyze_project_blueprint" => {
+            let (name, _path) = project(core, p)?;
+            let id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                "@blueprint",
+                "blueprint",
+                &json!({"mode": "existing"}),
+            )?;
+            core.store()?.event(Some(&name), "stage_requested", "blueprint")?;
+            Ok(json!({"run": id}))
+        }
+        "revamp_project" => {
+            let (name, path) = project(core, p)?;
+            let note = required(p, "note")?.trim();
+            ensure!(!note.is_empty(), "revamp instructions cannot be empty");
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let dir_path = path.join(".factory/direction.md");
+            let current_dir = std::fs::read_to_string(&dir_path)?;
+            let updated_dir = if let Some(idx) = current_dir.find("## Never") {
+                format!(
+                    "{}\nRevamp direction (owner-directed): {note}\n\n{}",
+                    current_dir[..idx].trim_end(),
+                    &current_dir[idx..]
+                )
+            } else {
+                format!("{}\n\n## Now\nRevamp direction (owner-directed): {note}\n", current_dir.trim_end())
+            };
+            records::direction::Direction::parse(&updated_dir)?;
+            records::write_atomic(&dir_path, &updated_dir)?;
+            let mut commit_paths = vec![".factory/direction.md"];
+            if config::append_project_memory(&path, "revamp", note).unwrap_or(false) {
+                commit_paths.push(config::MEMORY_PATH);
+            }
+            foreman::run::commit(&path, "Owner: revamp app direction", &commit_paths)?;
+            core.store()?.db.execute(
+                "UPDATE project SET approved_direction=?2 WHERE name=?1",
+                params![name, updated_dir],
+            )?;
+            let run_id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                "@blueprint",
+                "blueprint",
+                &json!({"mode": "revamp", "revamp_request": note}),
+            )?;
+            core.store()?.event(Some(&name), "revamp_requested", note)?;
+            core.notify();
+            Ok(json!({"run": run_id}))
         }
         "refresh_project" => {
             let (name, path) = project(core, p)?;
@@ -1526,6 +2004,333 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             )?;
             Ok(json!(true))
         }
+        "complete_step" => {
+            let (name, path) = project(core, p)?;
+            let id = required(p, "id")?;
+            let step_n = u32::try_from(p["step"].as_u64().context("step required")?)?;
+            foreman::owner::clean_main(&path)?;
+            let rel = format!(".factory/items/{id}.md");
+            let full = path.join(&rel);
+            let raw = std::fs::read_to_string(&full)?;
+            let body = records::frontmatter::split(&raw)?.1.to_string();
+            let mut item = records::item::Item::parse(&raw)?;
+            let target = item
+                .steps
+                .iter_mut()
+                .find(|s| s.n == step_n)
+                .context("step not found")?;
+            target.status = records::item::Status::Built;
+            target.owner = false;
+            if item
+                .steps
+                .iter()
+                .all(|s| matches!(s.status, records::item::Status::Built | records::item::Status::Shipped))
+            {
+                item.status = records::item::Status::Built;
+            }
+            std::fs::write(&full, item.render(&body)?)?;
+            crate::views::run(&path, false)?;
+            foreman::run::commit(&path, &format!("Complete {id}/{step_n}"), &[".factory"])?;
+            core.store()?.event(
+                Some(&name),
+                "owner_step_done",
+                &format!("{id}/{step_n}"),
+            )?;
+            Ok(json!(true))
+        }
+        "remove_project" => {
+            let (name, path) = project(core, p)?;
+            let delete_files = p["delete_files"] == true;
+            // Stop any running worker processes for this project.
+            let active_runs: Vec<(i64, Option<u32>)> = core
+                .store()?
+                .runs(true)?
+                .into_iter()
+                .filter(|r| r.project == name)
+                .map(|r| (r.id, r.pid))
+                .collect();
+            for (_rid, pid) in &active_runs {
+                if let Some(pid) = pid {
+                    foreman::recovery::stop(*pid, None);
+                }
+            }
+            if let Ok(mut procs) = core.processes.lock() {
+                procs.stop_for_project(&name);
+            }
+            // Delete all SQLite rows for this project.
+            let run_ids: Vec<i64> = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .filter(|r| r.project == name)
+                .map(|r| r.id)
+                .collect();
+            {
+                let store = core.store()?;
+                store.db.execute("DELETE FROM lock WHERE run IN (SELECT id FROM run WHERE project=?1)", [&name])?;
+                store.db.execute("DELETE FROM review WHERE project=?1", [&name])?;
+                store.db.execute("DELETE FROM usage WHERE run IN (SELECT id FROM run WHERE project=?1)", [&name])?;
+                store.db.execute("DELETE FROM event WHERE project=?1", [&name])?;
+                store.db.execute("DELETE FROM metric WHERE project=?1", [&name])?;
+                store.db.execute("DELETE FROM needs_you WHERE project=?1", [&name])?;
+                store.db.execute("DELETE FROM publication WHERE project=?1", [&name])?;
+                store.db.execute("DELETE FROM run WHERE project=?1", [&name])?;
+                store.db.execute("DELETE FROM project WHERE name=?1", [&name])?;
+            }
+            for rid in run_ids {
+                let _ = std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
+            }
+            // Remove project entry from machine config.yaml if present.
+            if let Ok(mut mc) = config::MachineConfig::load(&core.home) {
+                if mc.projects.remove(&name).is_some() {
+                    let _ = mc.save(&core.home);
+                }
+            }
+            if delete_files {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                ensure!(
+                    path.is_dir()
+                        && path.parent().is_some()
+                        && home.as_deref() != Some(path.as_path()),
+                    "refusing to delete unsafe path"
+                );
+                // Retry remove_dir_all to handle macOS Finder/Spotlight .DS_Store races.
+                let mut last_err = None;
+                for _ in 0..4 {
+                    match std::fs::remove_dir_all(&path) {
+                        Ok(()) => {
+                            last_err = None;
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            last_err = None;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                            std::thread::sleep(std::time::Duration::from_millis(80));
+                        }
+                    }
+                }
+                if let Some(e) = last_err {
+                    return Err(e.into());
+                }
+            }
+            core.notify();
+            Ok(json!({"removed": name, "deleted_files": delete_files}))
+        }
+        "delete_item" => {
+            let (name, path) = project(core, p)?;
+            let id = required(p, "id")?.trim();
+            ensure!(!id.is_empty() && !id.contains('/') && !id.contains(".."), "invalid item id");
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            // Stop and cancel any active runs for this item.
+            let active: Vec<(i64, Option<u32>)> = core
+                .store()?
+                .runs(true)?
+                .into_iter()
+                .filter(|r| r.project == name && r.item == id)
+                .map(|r| (r.id, r.pid))
+                .collect();
+            for (rid, pid) in active {
+                if let Some(pid) = pid {
+                    foreman::recovery::stop(pid, None);
+                }
+                let _ = core.store()?.change(rid, "cancelled", "item deleted by owner");
+            }
+            core.store()?.db.execute(
+                "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
+                params![name, id, crate::state::now()],
+            )?;
+            foreman::owner::clean_main(&path)?;
+            let full = path.join(format!(".factory/items/{id}.md"));
+            ensure!(full.exists(), "item {id} not found");
+            std::fs::remove_file(&full)?;
+            crate::views::run(&path, false)?;
+            foreman::run::commit(&path, &format!("Owner: delete {id}"), &[".factory"])?;
+            core.store()?.event(Some(&name), "delete_item", id)?;
+            core.notify();
+            Ok(json!({"deleted": id}))
+        }
+        "delete_run" => {
+            let run_id = p["id"].as_i64().context("run id required")?;
+            let target = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .find(|r| r.id == run_id)
+                .context("unknown run")?;
+            if let Some(pid) = target.pid {
+                foreman::recovery::stop(pid, None);
+            }
+            {
+                let store = core.store()?;
+                store.db.execute("DELETE FROM lock WHERE run=?1", [run_id])?;
+                store.db.execute("DELETE FROM review WHERE build_run=?1 OR review_run=?1", [run_id])?;
+                store.db.execute("DELETE FROM event WHERE run=?1", [run_id])?;
+                store.db.execute("DELETE FROM run WHERE id=?1", [run_id])?;
+            }
+            let _ = std::fs::remove_file(core.home.join("requests").join(format!("{run_id}.json")));
+            core.notify();
+            Ok(json!({"deleted": run_id}))
+        }
+        "clear_copilot" => {
+            let (name, _) = project(core, p)?;
+            let copilot_runs: Vec<(i64, Option<u32>)> = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .filter(|r| r.project == name && r.stage == "copilot")
+                .map(|r| (r.id, r.pid))
+                .collect();
+            for (rid, pid) in &copilot_runs {
+                if let Some(pid) = pid {
+                    foreman::recovery::stop(*pid, None);
+                }
+                let _ = std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
+            }
+            let store = core.store()?;
+            store.db.execute(
+                "DELETE FROM event WHERE run IN (SELECT id FROM run WHERE project=?1 AND stage='copilot')",
+                [&name],
+            )?;
+            store.db.execute(
+                "DELETE FROM run WHERE project=?1 AND stage='copilot'",
+                [&name],
+            )?;
+            Ok(json!({"cleared": copilot_runs.len()}))
+        }
+        "terminal_clear_finished" => {
+            let (name, _) = project(core, p)?;
+            let cleared = core
+                .processes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
+                .clear_finished(&name);
+            Ok(json!({"cleared": cleared}))
+        }
+        "save_skill" => {
+            let raw_name = required(p, "name")?.trim();
+            let safe: String = raw_name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                .take(48)
+                .collect();
+            ensure!(!safe.is_empty(), "valid skill name required");
+            let content = required(p, "content")?;
+            let dir = core.home.join(config::SKILLS_DIR);
+            std::fs::create_dir_all(&dir)?;
+            let target = dir.join(format!("{safe}.md"));
+            records::write_atomic(&target, content)?;
+            Ok(json!({"name": safe, "saved": true}))
+        }
+        "save_attachment" => {
+            let filename = p["name"]
+                .as_str()
+                .unwrap_or("screenshot.png")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .take(48)
+                .collect::<String>();
+            let b64 = required(p, "data_base64")?;
+            let bytes = decode_base64_simple(b64)?;
+            ensure!(bytes.len() <= 12 * 1024 * 1024, "attachment exceeds 12MB limit");
+            let dir = core.home.join("attachments");
+            std::fs::create_dir_all(&dir)?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            let safe_name = if filename.is_empty() { "image.png".to_string() } else { filename };
+            let out_path = dir.join(format!("{stamp}-{safe_name}"));
+            std::fs::write(&out_path, &bytes)?;
+            Ok(json!({
+                "path": out_path.display().to_string(),
+                "name": safe_name,
+                "bytes": bytes.len(),
+            }))
+        }
+        "checkpoints" => {
+            let (_name, path) = project(core, p)?;
+            let raw = git::git(
+                &path,
+                &["log", "-n", "30", "--format=%H%x1f%aI%x1f%s"],
+            )
+            .unwrap_or_default();
+            let mut out = Vec::new();
+            for (idx, line) in raw.lines().enumerate() {
+                let mut parts = line.split('\x1f');
+                let Some(sha) = parts.next() else { continue };
+                let at = parts.next().unwrap_or("");
+                let msg = parts.next().unwrap_or("");
+                if sha.is_empty() {
+                    continue;
+                }
+                let stat = git::git(&path, &["show", "--stat", "--format=", sha])
+                    .unwrap_or_default();
+                out.push(json!({
+                    "id": sha,
+                    "short": &sha[..sha.len().min(7)],
+                    "at": at,
+                    "label": msg,
+                    "is_current": idx == 0,
+                    "stat": stat.trim(),
+                }));
+            }
+            Ok(json!(out))
+        }
+        "restore_checkpoint" => {
+            let (name, path) = project(core, p)?;
+            let sha = required(p, "commit")?.trim();
+            ensure!(
+                sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+                "invalid checkpoint id"
+            );
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            // Restore all files outside .factory from the target checkpoint commit,
+            // keeping .factory board state intact while rolling back app code cleanly.
+            let files_at_sha = git::git(&path, &["ls-tree", "-r", "--name-only", sha])?;
+            let files_now = git::git(&path, &["ls-tree", "-r", "--name-only", "HEAD"])?;
+            let target_set: std::collections::BTreeSet<&str> = files_at_sha.lines().collect();
+            for f in files_now.lines() {
+                if !f.starts_with(".factory/") && !target_set.contains(f) {
+                    let _ = std::fs::remove_file(path.join(f));
+                }
+            }
+            for f in &target_set {
+                if !f.starts_with(".factory/") {
+                    let _ = git::git(&path, &["checkout", sha, "--", f]);
+                }
+            }
+            let label = git::git(&path, &["log", "-1", "--format=%s", sha])
+                .unwrap_or_else(|_| sha.to_string());
+            let _ = git::git(&path, &["add", "-A"]);
+            let status = git::git(&path, &["status", "--porcelain"])?;
+            if !status.trim().is_empty() {
+                git::git(
+                    &path,
+                    &[
+                        "-c",
+                        "user.name=Holt",
+                        "-c",
+                        "user.email=holt@localhost",
+                        "commit",
+                        "-m",
+                        &format!("Restore checkpoint: {}", label.trim()),
+                    ],
+                )?;
+            }
+            core.store()?.event(
+                Some(&name),
+                "restore_checkpoint",
+                &format!("Restored to {}", label.trim()),
+            )?;
+            core.notify();
+            Ok(json!({"restored": sha, "label": label.trim()}))
+        }
         "approve_direction" => {
             let (name, path) = project(core, p)?;
             let store = core.store()?;
@@ -1580,13 +2385,76 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.store()?.event(Some(&name), "ask", target)?;
             Ok(json!({"run":id}))
         }
+        "copilot_ask" => {
+            let (name, path) = project(core, p)?;
+            let question = required(p, "question")?.trim();
+            ensure!(
+                !question.is_empty() && question.chars().count() <= 4000,
+                "message must be between 1 and 4000 characters"
+            );
+            let context = copilot_context(core, &name, &path)?;
+            let history: Vec<Value> = core
+                .store()?
+                .runs(false)?
+                .into_iter()
+                .filter(|r| r.project == name && r.stage == "copilot" && r.status == "merged")
+                .take(8)
+                .filter_map(|r| {
+                    let req: Value = std::fs::read_to_string(
+                        core.home.join("requests").join(format!("{}.json", r.id)),
+                    )
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())?;
+                    Some(json!({
+                        "owner": req["question"],
+                        "copilot": req["answer"]["reply"],
+                        "actions": req["answer"]["actions"],
+                    }))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let route = if p["fast"] == true { "build" } else { "plan" };
+            let preferred_agent = p["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "auto");
+            let attachments: Vec<String> = p["attachments"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .take(4)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                "@copilot",
+                "copilot",
+                &json!({
+                    "target": "project",
+                    "question": question,
+                    "attachments": attachments,
+                    "context": context,
+                    "history": history,
+                    "route": route,
+                    "agent": preferred_agent,
+                    "frontier": route == "plan",
+                }),
+            )?;
+            core.store()?.event(Some(&name), "copilot", question)?;
+            Ok(json!({"run": id}))
+        }
         "answers" => {
             let (name, _) = project(core, p)?;
             let rows: Vec<Value> = core
                 .store()?
                 .runs(false)?
                 .into_iter()
-                .filter(|r| r.project == name && matches!(r.stage.as_str(), "take" | "ask"))
+                .filter(|r| r.project == name && matches!(r.stage.as_str(), "take" | "ask" | "copilot"))
                 .take(100)
                 .map(|r| {
                     let request: Value = std::fs::read_to_string(
@@ -1596,6 +2464,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     .and_then(|text| serde_json::from_str(&text).ok())
                     .unwrap_or(Value::Null);
                     json!({"run":r.id,"stage":r.stage,"status":r.status,"summary":r.summary,"agent":r.agent,
+                        "started":r.started,"ended":r.ended,
                         "target":request["target"],"question":request["question"],
                         "frontier":request["frontier"],"answer":request["answer"]})
                 })
@@ -1620,6 +2489,673 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let rows=q.query_map([],|r|Ok(json!({"account":r.get::<_,String>(0)?,"unit":if machine.accounts.get(&r.get::<_,String>(0)?).is_some_and(|a|a.monthly_cap_usd.is_some()) {"usd"}else{"tokens"},"units":r.get::<_,f64>(1)?,"input":r.get::<_,i64>(2)?,"output":r.get::<_,i64>(3)?})))?;
             Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
         }
+        "analyze_workflow" => {
+            let (name, _path) = project(core, p)?;
+            let id = foreman::stage::enqueue_owner(core, &name, "@workflow", "workflow", p)?;
+            core.store()?.event(Some(&name), "stage_requested", "workflow")?;
+            Ok(json!({"run": id}))
+        }
+        "write_workflow_prompt" => {
+            let (name, path) = project(core, p)?;
+            let text = required(p, "text")?;
+            ensure!(!text.trim().is_empty(), "workflow prompt cannot be empty");
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let wf_path = path.join(config::WORKFLOW_PROMPT_PATH);
+            records::write_atomic(&wf_path, text)?;
+            foreman::run::commit(
+                &path,
+                "Owner: update project workflow prompt",
+                &[config::WORKFLOW_PROMPT_PATH],
+            )?;
+            core.notify();
+            Ok(json!(true))
+        }
+        "write_project_memory" => {
+            let (name, path) = project(core, p)?;
+            let text = required(p, "text")?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let mem_path = path.join(config::MEMORY_PATH);
+            records::write_atomic(&mem_path, text)?;
+            foreman::run::commit(
+                &path,
+                "Owner: update project memory",
+                &[config::MEMORY_PATH],
+            )?;
+            core.notify();
+            Ok(json!(true))
+        }
+        "write_global_memory" => {
+            let text = required(p, "text")?;
+            records::write_atomic(&core.home.join(config::GLOBAL_MEMORY_FILE), text)?;
+            Ok(json!(true))
+        }
+        "terminal_run" => {
+            let (name, path) = project(core, p)?;
+            let command = required(p, "command")?;
+            let background = p["background"] == true;
+            let label = p["label"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(if background { "Background process" } else { "Command" });
+            let proc_val = core
+                .processes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
+                .spawn(&name, &path, label, command, background, None)?;
+            core.store()?.event(Some(&name), "terminal", command)?;
+            Ok(proc_val)
+        }
+        "terminal_list" => {
+            let (name, _) = project(core, p)?;
+            let (procs, running) = core
+                .processes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
+                .list(&name);
+            Ok(json!({"processes": procs, "running": running}))
+        }
+        "terminal_stop" => {
+            let id = p["id"].as_u64().context("process id required")?;
+            let proc_val = core
+                .processes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
+                .stop(id)?;
+            Ok(proc_val)
+        }
+        "start_dev_server" => {
+            let (name, path) = project(core, p)?;
+            let cfg = config::ProjectConfig::load(&path).ok();
+            let cmd = cfg
+                .as_ref()
+                .and_then(|c| c.preview.as_ref())
+                .map(|pv| pv.command.as_str());
+            let url = cfg
+                .as_ref()
+                .and_then(|c| c.preview.as_ref())
+                .and_then(|pv| pv.url.as_deref());
+            let proc_val = core
+                .processes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
+                .start_dev_server(&name, &path, cmd, url)?;
+            core.store()?.event(Some(&name), "dev_server", "started")?;
+            Ok(proc_val)
+        }
+        "quick_task" => {
+            let (name, path) = project(core, p)?;
+            let prompt_text = required(p, "prompt")?.trim();
+            ensure!(!prompt_text.is_empty(), "quick task prompt cannot be empty");
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let title: String = prompt_text
+                .lines()
+                .next()
+                .unwrap_or(prompt_text)
+                .chars()
+                .take(72)
+                .collect();
+            let id = records::item::new(
+                &path,
+                title.clone(),
+                records::item::Kind::Plan,
+                "owner".into(),
+            )?;
+            let items = records::item::load(&path)?;
+            let (item_path, mut item) = items
+                .into_iter()
+                .find(|(_, i)| i.id == id)
+                .context("quick task item missing")?;
+            item.status = Status::Planned;
+            item.done_when = vec![
+                "Requested change is implemented cleanly".into(),
+                "Existing project tests pass".into(),
+            ];
+            item.steps = vec![records::item::Step {
+                n: 1,
+                title: prompt_text.to_string(),
+                effort: records::item::Effort::S,
+                status: Status::Planned,
+                irreversible: None,
+                owner: false,
+            }];
+            item.validate()?;
+            let rendered = item.render(prompt_text)?;
+            records::write_atomic(&item_path, &rendered)?;
+            let _rel = item_path
+                .strip_prefix(&path)?
+                .to_str()
+                .context("item path")?;
+            foreman::run::commit(&path, &format!("Owner: quick task {id}"), &[".factory"])?;
+            let run_id = core.store()?.enqueue(&name, &id, 1)?;
+            core.store()?.owner_start(run_id)?;
+            core.store()?.event(Some(&name), "quick_task", &format!("{id}: {title}"))?;
+            core.notify();
+            Ok(json!({"id": id, "run": run_id}))
+        }
+        "comment_line" => {
+            let (name, path) = project(core, p)?;
+            let id = required(p, "id")?;
+            let file = required(p, "file")?.trim();
+            let line = p["line"].as_u64().unwrap_or(1);
+            let note = required(p, "note")?.trim();
+            ensure!(!note.is_empty(), "comment cannot be empty");
+            let formatted = format!("In `{file}` line {line}: {note}");
+            // If an active build exists for this item, steer it live; otherwise append a quick follow-up step.
+            let active = core.store()?.runs(true)?.into_iter().find(|r| {
+                r.project == name
+                    && r.item == id
+                    && r.stage == "build"
+                    && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
+            });
+            if let Some(live) = active {
+                foreman::owner::requeue(
+                    core,
+                    live.id,
+                    &formatted,
+                    &format!("line comment on {file}:{line}"),
+                    Some(&formatted),
+                )?;
+                core.notify();
+                return Ok(json!({"run": live.id, "steered": true}));
+            }
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let items = records::item::load(&path)?;
+            let (item_path, mut item) = items
+                .into_iter()
+                .find(|(_, i)| i.id == id)
+                .context("unknown item")?;
+            let next_n = item.steps.iter().map(|s| s.n).max().unwrap_or(0) + 1;
+            item.steps.push(records::item::Step {
+                n: next_n,
+                title: formatted.clone(),
+                effort: records::item::Effort::S,
+                status: Status::Planned,
+                irreversible: None,
+                owner: false,
+            });
+            if matches!(item.status, Status::Built | Status::Shipped) {
+                item.status = Status::Planned;
+            }
+            let raw = std::fs::read_to_string(&item_path)?;
+            let (_fm, body) = records::frontmatter::split(&raw)?;
+            let new_body = format!("{}\n\n### Line comment ({file}:{line})\n{note}\n", body.trim_end());
+            item.validate()?;
+            records::write_atomic(&item_path, &item.render(&new_body)?)?;
+            let rel = item_path.strip_prefix(&path)?.to_str().context("item path")?;
+            let commit_paths = vec![".factory"];
+            let _ = config::append_project_memory(&path, &format!("comment:{file}"), note);
+            let _ = rel;
+            foreman::run::commit(&path, &format!("Owner: comment {id} ({file}:{line})"), &commit_paths)?;
+            let run_id = core.store()?.enqueue(&name, id, next_n)?;
+            core.store()?.owner_start(run_id)?;
+            core.notify();
+            Ok(json!({"run": run_id, "step": next_n}))
+        }
+        "git_pull" => {
+            let (name, path) = project(core, p)?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let out = crate::git::git(&path, &["pull", "--ff-only"])?;
+            core.store()?.event(Some(&name), "git_pull", out.trim())?;
+            Ok(json!({"output": out.trim()}))
+        }
+        "git_push" => {
+            let (name, path) = project(core, p)?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let out = crate::git::git(&path, &["push"])?;
+            core.store()?.event(Some(&name), "git_push", out.trim())?;
+            Ok(json!({"output": out.trim()}))
+        }
+        "create_pr" => {
+            let (name, path) = project(core, p)?;
+            let title = p["title"].as_str().unwrap_or("Holt updates");
+            let body = p["body"].as_str().unwrap_or("Automated changes built and verified by Holt.");
+            let out = std::process::Command::new("gh")
+                .args(["pr", "create", "--title", title, "--body", body])
+                .current_dir(&path)
+                .output()
+                .context("run gh pr create (is GitHub CLI `gh` installed?)")?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            ensure!(out.status.success(), "gh pr create failed: {stderr}");
+            core.store()?.event(Some(&name), "pr_created", &stdout)?;
+            Ok(json!({"url": stdout}))
+        }
+        "project_workflow" => {
+            let (_name, path) = project(core, p)?;
+            let config = config::ProjectConfig::load(&path)?;
+            let detected = config::detect_profile(&path);
+            let checks = config
+                .level(config.default_level())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(n, r)| json!({"name": n, "run": r}))
+                .collect::<Vec<_>>();
+            Ok(json!({
+                "workflow": config.workflow,
+                "detected_profile": detected,
+                "review": config.review,
+                "preview": config.preview,
+                "git_merge": config.git.merge,
+                "research": config.research,
+                "release": config.release,
+                "checks": checks
+            }))
+        }
+        "set_project_workflow" => {
+            let (name, path) = project(core, p)?;
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let config_path = path.join(config::PATH);
+            let raw = std::fs::read_to_string(&config_path)?;
+            let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
+            let map = doc
+                .as_mapping_mut()
+                .context("config root must be a mapping")?;
+            let mut wf = map
+                .get(serde_yaml_ng::Value::String("workflow".into()))
+                .cloned()
+                .unwrap_or_else(|| serde_yaml_ng::Value::Mapping(Default::default()));
+            if let Some(wmap) = wf.as_mapping_mut() {
+                for key in ["profile", "default_recipe", "review_failure_policy"] {
+                    if let Some(v) = p[key].as_str() {
+                        wmap.insert(
+                            serde_yaml_ng::Value::String(key.into()),
+                            serde_yaml_ng::Value::String(v.into()),
+                        );
+                    }
+                }
+                for key in [
+                    "keep_code_on_retry",
+                    "preview_before_release",
+                    "merge_low_risk_after_checks",
+                ] {
+                    if let Some(v) = p[key].as_bool() {
+                        wmap.insert(
+                            serde_yaml_ng::Value::String(key.into()),
+                            serde_yaml_ng::Value::Bool(v),
+                        );
+                    }
+                }
+            }
+            map.insert(serde_yaml_ng::Value::String("workflow".into()), wf);
+            if p["review_timeout_seconds"].is_u64() || p["fast_track_low_risk"].is_boolean() {
+                let mut rev = map
+                    .get(serde_yaml_ng::Value::String("review".into()))
+                    .cloned()
+                    .unwrap_or_else(|| serde_yaml_ng::Value::Mapping(Default::default()));
+                if let Some(rmap) = rev.as_mapping_mut() {
+                    if let Some(secs) = p["review_timeout_seconds"].as_u64() {
+                        rmap.insert(
+                            serde_yaml_ng::Value::String("timeout_seconds".into()),
+                            serde_yaml_ng::Value::Number(secs.into()),
+                        );
+                    }
+                    if let Some(ft) = p["fast_track_low_risk"].as_bool() {
+                        rmap.insert(
+                            serde_yaml_ng::Value::String("fast_track_low_risk".into()),
+                            serde_yaml_ng::Value::Bool(ft),
+                        );
+                    }
+                }
+                map.insert(serde_yaml_ng::Value::String("review".into()), rev);
+            }
+            if let Some(cmd) = p["preview_command"].as_str() {
+                let trimmed = cmd.trim();
+                if trimmed.is_empty() {
+                    map.remove(serde_yaml_ng::Value::String("preview".into()));
+                } else {
+                    let mut prev = serde_yaml_ng::Mapping::new();
+                    prev.insert(
+                        serde_yaml_ng::Value::String("command".into()),
+                        serde_yaml_ng::Value::String(trimmed.into()),
+                    );
+                    if let Some(url) = p["preview_url"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        prev.insert(
+                            serde_yaml_ng::Value::String("url".into()),
+                            serde_yaml_ng::Value::String(url.into()),
+                        );
+                    }
+                    map.insert(
+                        serde_yaml_ng::Value::String("preview".into()),
+                        serde_yaml_ng::Value::Mapping(prev),
+                    );
+                }
+            }
+            let mut kick_wave = false;
+            if let Some(enabled) = p["research_enabled"].as_bool() {
+                if enabled {
+                    if !map.contains_key(serde_yaml_ng::Value::String("research".into())) {
+                        let mut rmap = serde_yaml_ng::Mapping::new();
+                        rmap.insert(
+                            serde_yaml_ng::Value::String("every_seconds".into()),
+                            serde_yaml_ng::Value::Number(3600u64.into()),
+                        );
+                        rmap.insert(
+                            serde_yaml_ng::Value::String("idea_floor".into()),
+                            serde_yaml_ng::Value::Number(3u64.into()),
+                        );
+                        map.insert(
+                            serde_yaml_ng::Value::String("research".into()),
+                            serde_yaml_ng::Value::Mapping(rmap),
+                        );
+                    }
+                    // Auto-research requires Full autonomy; switch machine autonomy when owner turns it on.
+                    let mut machine = MachineConfig::load(&core.home)?;
+                    if machine.autonomy != config::Autonomy::Full {
+                        machine.autonomy = config::Autonomy::Full;
+                        machine.save(&core.home)?;
+                    }
+                    kick_wave = true;
+                } else {
+                    map.remove(serde_yaml_ng::Value::String("research".into()));
+                }
+            }
+            if let Some(merge) = p["git_merge"].as_str() {
+                if matches!(merge, "local" | "pr") {
+                    let mut gmap = map
+                        .get(serde_yaml_ng::Value::String("git".into()))
+                        .cloned()
+                        .unwrap_or_else(|| serde_yaml_ng::Value::Mapping(Default::default()));
+                    if let Some(gm) = gmap.as_mapping_mut() {
+                        gm.insert(
+                            serde_yaml_ng::Value::String("merge".into()),
+                            serde_yaml_ng::Value::String(merge.into()),
+                        );
+                    }
+                    map.insert(serde_yaml_ng::Value::String("git".into()), gmap);
+                }
+            }
+            let updated = serde_yaml_ng::to_string(&doc)?;
+            config::ProjectConfig::parse(&updated)?;
+            records::write_atomic(&config_path, &updated)?;
+            foreman::run::commit(
+                &path,
+                "Owner: update workflow configuration",
+                &[config::PATH],
+            )?;
+            if kick_wave {
+                let waiting = records::item::load(&path)?
+                    .iter()
+                    .filter(|(_, i)| matches!(i.status, Status::Idea | Status::Considering))
+                    .count();
+                let running: i64 = core.store()?.db.query_row(
+                    "SELECT count(*) FROM run WHERE project=?1 AND stage='research' AND status NOT IN ('merged','cancelled','needs_owner')",
+                    [&name],
+                    |r| r.get(0),
+                )?;
+                if waiting < 3 && running == 0 {
+                    let _ = foreman::stage::enqueue_owner(
+                        core,
+                        &name,
+                        "@research",
+                        "research",
+                        &json!({"wave": true, "max_ideas": 5}),
+                    );
+                }
+            }
+            core.notify();
+            let config = config::ProjectConfig::load(&path)?;
+            Ok(json!({
+                "workflow": config.workflow,
+                "review": config.review,
+                "preview": config.preview,
+                "git_merge": config.git.merge,
+                "research": config.research
+            }))
+        }
+        "preview_branch" => {
+            let (name, path) = project(core, p)?;
+            let id = required(p, "id")?;
+            let open_external = p["open"].as_bool().unwrap_or(false);
+            let config = config::ProjectConfig::load(&path)?;
+            let runs = core.store()?.runs(false)?;
+            let latest_branch = runs
+                .iter()
+                .find(|r| r.project == name && r.item == id && r.branch.is_some())
+                .and_then(|r| r.branch.clone());
+            let worktree = latest_branch
+                .as_ref()
+                .map(|b| {
+                    core.home
+                        .join("worktrees")
+                        .join(&name)
+                        .join(b.replace('/', "-"))
+                })
+                .filter(|w| w.exists())
+                .unwrap_or_else(|| path.clone());
+            let index_file = worktree.join("index.html");
+            let mut url = config.preview.as_ref().and_then(|pr| pr.url.clone());
+            let mut command = config.preview.as_ref().map(|pr| pr.command.clone());
+            let mut opened = false;
+            if url.is_none() && index_file.exists() {
+                url = Some(format!("file://{}", index_file.display()));
+                if command.is_none() {
+                    command = Some(format!("open {}", index_file.display()));
+                }
+            }
+            if open_external {
+                if let Some(pr) = &config.preview {
+                    let _ = std::process::Command::new("sh")
+                        .arg("-c")
+                        .arg(&pr.command)
+                        .current_dir(&worktree)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    opened = true;
+                }
+                if let Some(target) = &url {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = std::process::Command::new("open").arg(target).spawn();
+                        opened = true;
+                    }
+                }
+            }
+            let preview_html = if index_file.exists() {
+                std::fs::read_to_string(&index_file).ok()
+            } else {
+                None
+            };
+            Ok(json!({
+                "worktree": worktree.display().to_string(),
+                "branch": latest_branch.unwrap_or_else(|| "main".into()),
+                "url": url,
+                "command": command,
+                "opened": opened,
+                "has_html": preview_html.is_some(),
+                "preview_html": preview_html
+            }))
+        }
+        "steer_run" => {
+            let (name, path) = project(core, p)?;
+            let item_id = required(p, "id")?;
+            let note = required(p, "note")?.trim();
+            ensure!(!note.is_empty(), "steering instruction cannot be empty");
+            let active = core
+                .store()?
+                .runs(true)?
+                .into_iter()
+                .find(|r| {
+                    r.project == name
+                        && r.item == item_id
+                        && r.stage == "build"
+                        && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
+                })
+                .context("no active build run to steer for this feature")?;
+            foreman::owner::requeue(
+                core,
+                active.id,
+                note,
+                &format!("owner steered live run: {note}"),
+                Some(note),
+            )?;
+            if let Ok(lock) = core.repo_lock(&name) {
+                if let Ok(_guard) = lock.try_lock() {
+                    if foreman::run::source_status(&path).is_ok_and(|s| s.trim().is_empty())
+                        && crate::git::git(&path, &["branch", "--show-current"])
+                            .is_ok_and(|b| b.trim() == "main")
+                        && config::append_project_memory(&path, &format!("steer:{item_id}"), note)
+                            .unwrap_or(false)
+                    {
+                        let _ = foreman::run::commit(
+                            &path,
+                            "Holt: remember steering preference",
+                            &[config::MEMORY_PATH],
+                        );
+                    }
+                }
+            }
+            core.store()?.event(Some(&name), "steered", &format!("{item_id}: {note}"))?;
+            core.notify();
+            Ok(json!({"run": active.id}))
+        }
+        "tweak_item" => {
+            let (name, path) = project(core, p)?;
+            let id = required(p, "id")?;
+            let note = required(p, "note")?.trim();
+            ensure!(!note.is_empty(), "tweak instruction cannot be empty");
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            let records_list = records::item::load(&path)?;
+            let (item_path, mut item) = records_list
+                .into_iter()
+                .find(|(_, i)| i.id == id)
+                .context("unknown item")?;
+            let next_n = item.steps.iter().map(|s| s.n).max().unwrap_or(0) + 1;
+            let iter_count = item
+                .steps
+                .iter()
+                .filter(|s| s.title.starts_with("[v") || s.title.starts_with("Tweak:"))
+                .count();
+            let iter_ver = iter_count + 2;
+            let short_note: String = note.chars().take(72).collect();
+            item.steps.push(records::item::Step {
+                n: next_n,
+                title: format!("[v{iter_ver}] {short_note}"),
+                effort: records::item::Effort::S,
+                status: Status::Planned,
+                irreversible: None,
+                owner: false,
+            });
+            if matches!(
+                item.status,
+                Status::Built | Status::Shipped | Status::Idea | Status::Considering
+            ) {
+                item.status = Status::Planned;
+            }
+            let raw = std::fs::read_to_string(&item_path)?;
+            let (_fm, body) = records::frontmatter::split(&raw)?;
+            let new_body = format!(
+                "{}\n\n### Follow-up tweak (step {next_n})\n{note}\n",
+                body.trim_end()
+            );
+            item.validate()?;
+            let rendered = item.render(&new_body)?;
+            records::write_atomic(&item_path, &rendered)?;
+            let rel = item_path
+                .strip_prefix(&path)?
+                .to_str()
+                .context("item path")?;
+            let _ = config::append_project_memory(&path, &format!("tweak:{id}"), note);
+            let _ = rel;
+            foreman::run::commit(&path, &format!("Owner: tweak {id} (step {next_n})"), &[".factory"])?;
+            let run_id = core.store()?.enqueue(&name, id, next_n)?;
+            core.store()?
+                .db
+                .execute("UPDATE run SET owner_started=1 WHERE id=?1", [run_id])?;
+            core.store()?.event(
+                Some(&name),
+                "tweak_requested",
+                &format!("{id}/{next_n}: {note}"),
+            )?;
+            core.notify();
+            Ok(json!({"run": run_id, "step": next_n}))
+        }
+        "propose_wave" => {
+            let (name, _path) = project(core, p)?;
+            let mut payload = p.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("wave".into(), json!(true));
+                obj.insert("max_ideas".into(), json!(5));
+            }
+            let id = foreman::stage::enqueue_owner(core, &name, "@research", "research", &payload)?;
+            core.store()?
+                .event(Some(&name), "stage_requested", "wave_research")?;
+            Ok(json!({"run": id}))
+        }
+        "run_log" => {
+            let run_id = p["id"].as_i64().context("run id required")?;
+            let store = core.store()?;
+            let run = store
+                .runs(false)?
+                .into_iter()
+                .find(|r| r.id == run_id)
+                .context("unknown run")?;
+            let path = store.project_path(&run.project)?;
+            let mut q = store.db.prepare(
+                "SELECT id,at,kind,detail,to_status FROM event WHERE run=?1 ORDER BY id DESC LIMIT 40",
+            )?;
+            let events = q
+                .query_map([run_id], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "at": r.get::<_, String>(1)?,
+                        "kind": r.get::<_, String>(2)?,
+                        "detail": r.get::<_, Option<String>>(3)?,
+                        "to_status": r.get::<_, Option<String>>(4)?
+                    }))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(q);
+            let mut work_log: Option<String> = None;
+            let mut diff_stat: Option<String> = None;
+            if let Some(branch) = &run.branch {
+                let wt = core
+                    .home
+                    .join("worktrees")
+                    .join(&run.project)
+                    .join(branch.replace('/', "-"));
+                let log_rel = format!(".factory/work/{}.md", branch.replace('/', "-"));
+                work_log = std::fs::read_to_string(wt.join(&log_rel))
+                    .ok()
+                    .or_else(|| std::fs::read_to_string(path.join(&log_rel)).ok());
+                diff_stat = git::git(
+                    &path,
+                    &[
+                        "diff",
+                        "--stat",
+                        &format!("main...{branch}"),
+                        "--",
+                        ".",
+                        ":!.factory",
+                    ],
+                )
+                .ok();
+            }
+            Ok(json!({
+                "run": run,
+                "events": events,
+                "work_log": work_log,
+                "diff_stat": diff_stat
+            }))
+        }
         _ => anyhow::bail!("unknown method {method}"),
     }
 }
@@ -1630,6 +3166,130 @@ fn tail(text: &str, chars: usize) -> String {
     let all: Vec<char> = text.chars().collect();
     all[all.len().saturating_sub(chars)..].iter().collect()
 }
+/// Full project-wide context for Holt's Project Copilot (troubleshooter + Foreman operator).
+fn copilot_context(core: &Foreman, name: &str, path: &Path) -> Result<Value> {
+    let store = core.store()?;
+    let paused: bool = store
+        .db
+        .query_row("SELECT paused FROM project WHERE name=?1", [name], |r| r.get(0))
+        .unwrap_or(false);
+    let clip = |text: String, max: usize| -> String {
+        text.chars().take(max).collect()
+    };
+    let direction = std::fs::read_to_string(path.join(".factory/direction.md"))
+        .map(|s| clip(s, 3000))
+        .unwrap_or_default();
+    let blueprint = std::fs::read_to_string(path.join(".factory/blueprint.md"))
+        .map(|s| clip(s, 4000))
+        .unwrap_or_default();
+    let ui_spec = std::fs::read_to_string(path.join(".factory/ui-spec.md"))
+        .map(|s| clip(s, 2500))
+        .unwrap_or_default();
+    let memory = std::fs::read_to_string(path.join(config::MEMORY_PATH))
+        .map(|s| clip(s, 2000))
+        .unwrap_or_default();
+    let items: Vec<Value> = records::item::load(path)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, it)| {
+            json!({
+                "id": it.id,
+                "title": it.title,
+                "status": it.status,
+                "impact": it.impact,
+                "effort": it.effort,
+                "depends_on": it.depends_on,
+                "done_when": it.done_when,
+                "steps": it.steps.iter().map(|s| json!({
+                    "n": s.n,
+                    "title": s.title,
+                    "effort": s.effort,
+                    "status": s.status,
+                    "owner": s.owner,
+                    "irreversible": s.irreversible,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let runs: Vec<Value> = store
+        .runs(false)?
+        .into_iter()
+        .filter(|r| r.project == name)
+        .take(25)
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "item": r.item,
+                "step": r.step,
+                "stage": r.stage,
+                "status": r.status,
+                "agent": r.agent,
+                "summary": r.summary,
+                "started": r.started,
+                "ended": r.ended,
+            })
+        })
+        .collect();
+    let mut nq = store.db.prepare(
+        "SELECT id,kind,item,step,payload FROM needs_you WHERE project=?1 AND answered_at IS NULL ORDER BY id DESC LIMIT 15",
+    )?;
+    let needs: Vec<Value> = nq
+        .query_map([name], |r| {
+            let payload_str: String = r.get(4)?;
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "item": r.get::<_, Option<String>>(2)?,
+                "step": r.get::<_, Option<u32>>(3)?,
+                "payload": payload_str.chars().take(400).collect::<String>(),
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut eq = store.db.prepare(
+        "SELECT at,run,kind,detail FROM event WHERE project=?1 ORDER BY id DESC LIMIT 25",
+    )?;
+    let events: Vec<Value> = eq
+        .query_map([name], |r| {
+            Ok(json!({
+                "at": r.get::<_, String>(0)?,
+                "run": r.get::<_, Option<i64>>(1)?,
+                "kind": r.get::<_, String>(2)?,
+                "detail": r.get::<_, String>(3)?.chars().take(240).collect::<String>(),
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let processes: Vec<Value> = core
+        .processes
+        .lock()
+        .map(|p| p.list(name).0)
+        .unwrap_or_default();
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten().take(40) {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname != ".git" && fname != "node_modules" && fname != "target" {
+                files.push(fname);
+            }
+        }
+    }
+    files.sort();
+    Ok(json!({
+        "project": name,
+        "path": path.display().to_string(),
+        "paused": paused,
+        "direction": direction,
+        "blueprint": blueprint,
+        "ui_spec": ui_spec,
+        "memory": memory,
+        "items": items,
+        "runs": runs,
+        "needs_you": needs,
+        "recent_events": events,
+        "processes": processes,
+        "top_files": files,
+    }))
+}
+
 /// What an Ask may see about one surface: built in code, each part capped, never the whole board (H-37).
 fn ask_context(core: &Foreman, name: &str, path: &Path, target: &str) -> Result<Value> {
     let (kind, id) = target
@@ -1939,36 +3599,68 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
         }
         "ideas" => {
             ensure!(
-                answer == "approve",
-                "approve selected ideas, or reject individual items with a reason"
+                matches!(answer, "approve" | "dismiss"),
+                "approve selected ideas, or dismiss the batch"
             );
-            let ids = p
-                .get("approved")
-                .unwrap_or(&payload["items"])
+            let batch_ids: Vec<String> = payload["items"]
                 .as_array()
-                .context("idea ids required")?;
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let approved_ids: Vec<String> = if answer == "dismiss" {
+                Vec::new()
+            } else {
+                p.get("approved")
+                    .unwrap_or(&payload["items"])
+                    .as_array()
+                    .context("idea ids required")?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            };
             let items = records::item::load(&path)?;
-            for id in ids {
-                let id = id.as_str().context("invalid idea id")?;
+            for id in &approved_ids {
                 ensure!(
-                    payload["items"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|i| i == id)),
+                    batch_ids.iter().any(|b| b == id),
                     "idea is not in this batch"
                 );
                 ensure!(
-                    items.iter().any(|(_, i)| i.id == id
+                    items.iter().any(|(_, i)| i.id == *id
                         && matches!(i.status, Status::Idea | Status::Considering)
                         && !records::item::reserved_elsewhere(i, &records::item::me(&path))),
                     "idea is no longer available"
                 );
             }
+            // Park any unapproved ideas in this batch so dismissed waves don't bounce back as standalone cards.
+            let mut parked_any = false;
+            for id in &batch_ids {
+                if approved_ids.iter().any(|a| a == id) {
+                    continue;
+                }
+                if items.iter().any(|(_, i)| {
+                    i.id == *id && matches!(i.status, Status::Idea | Status::Considering)
+                }) && records::item::move_item(
+                    &path,
+                    id,
+                    Status::Parked,
+                    Some("Dismissed by owner".to_string()),
+                )
+                .is_ok()
+                {
+                    parked_any = true;
+                }
+            }
+            if parked_any {
+                foreman::run::commit(&path, "Owner: dismiss idea batch", &[".factory"])?;
+            }
             let mut approval = p.clone();
             if let Some(o) = approval.as_object_mut() {
                 o.remove("changes");
             }
-            for id in ids {
-                let id = id.as_str().context("idea id")?;
+            for id in &approved_ids {
                 // An owner's "change this" note travels with the approval to the planner.
                 let mut request = json!({"approval":approval});
                 if let Some(note) = p["changes"][id].as_str().filter(|n| !n.trim().is_empty()) {
@@ -2209,6 +3901,40 @@ fn custom_endpoint(input: &str) -> Result<String> {
         url.set_path(&path);
     }
     Ok(url.to_string())
+}
+
+fn decode_base64_simple(input: &str) -> Result<Vec<u8>> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let val = |b: u8| -> Result<u8> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => anyhow::bail!("invalid base64 character"),
+        }
+    };
+    let mut out = Vec::with_capacity(cleaned.len() * 3 / 4);
+    let mut i = 0;
+    while i + 4 <= cleaned.len() {
+        let a = val(cleaned[i])?;
+        let b = val(cleaned[i + 1])?;
+        out.push((a << 2) | (b >> 4));
+        if cleaned[i + 2] != b'=' {
+            let c = val(cleaned[i + 2])?;
+            out.push((b << 4) | (c >> 2));
+            if cleaned[i + 3] != b'=' {
+                let d = val(cleaned[i + 3])?;
+                out.push((c << 6) | d);
+            }
+        }
+        i += 4;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

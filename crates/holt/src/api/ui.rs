@@ -3,16 +3,33 @@ use super::*;
 use crate::config::ProjectConfig;
 
 // Adapters own provider-specific protocols. Cache briefly so ordinary UI refreshes are inexpensive.
-fn provider_usage(adapter: &str) -> Value {
+fn provider_cache() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Value)>> {
     use std::{
         collections::BTreeMap,
         sync::{Mutex, OnceLock},
-        time::{Duration, Instant},
+        time::Instant,
     };
-    type Cache = BTreeMap<String, (Instant, Value)>;
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    if let Ok(cache) = cache.lock() {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, (Instant, Value)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Non-blocking lookup of the adapter's most recently observed CLI quota utilization (0..=100).
+pub fn cached_used_percent(adapter: &str) -> Option<f64> {
+    let cache = provider_cache().lock().ok()?;
+    let (at, report) = cache.get(adapter)?;
+    if at.elapsed() > std::time::Duration::from_secs(600) || report["available"] != true {
+        return None;
+    }
+    report["windows"]
+        .as_array()?
+        .iter()
+        .filter_map(|w| w["used_percent"].as_f64())
+        .reduce(f64::max)
+}
+
+fn provider_usage(adapter: &str) -> Value {
+    use std::time::{Duration, Instant};
+    if let Ok(cache) = provider_cache().lock() {
         if let Some((at, report)) = cache.get(adapter) {
             if at.elapsed() < Duration::from_secs(120) {
                 return report.clone();
@@ -22,7 +39,7 @@ fn provider_usage(adapter: &str) -> Value {
     let report = crate::adapter::call::<_, Value>(adapter, "quota", &json!({}))
         .ok().filter(|value| value.is_object())
         .unwrap_or_else(|| json!({"available":false,"reason":"Subscription limits unavailable from this adapter"}));
-    if let Ok(mut cache) = cache.lock() {
+    if let Ok(mut cache) = provider_cache().lock() {
         cache.insert(adapter.into(), (Instant::now(), report.clone()));
     }
     report
@@ -178,12 +195,83 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
         run["eligible_accounts"] = json!(accounts);
     }
     drop(store);
+    let detected_profile = config::detect_profile(&path);
+    let workflow_prompt_path = path.join(config::WORKFLOW_PROMPT_PATH);
+    let workflow_prompt_exists = workflow_prompt_path.exists();
+    let workflow_prompt = std::fs::read_to_string(&workflow_prompt_path).unwrap_or_default();
+    let blueprint_path = path.join(config::BLUEPRINT_PATH);
+    let blueprint = std::fs::read_to_string(&blueprint_path).ok();
+    let ui_spec = std::fs::read_to_string(path.join(config::UI_SPEC_PATH)).ok();
+    let memory = std::fs::read_to_string(path.join(config::MEMORY_PATH)).ok();
+    let global_memory = std::fs::read_to_string(core.home.join(config::GLOBAL_MEMORY_FILE)).ok();
+    config::ensure_default_skills(&core.home);
+    let mut skills = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(core.home.join(config::SKILLS_DIR)) {
+        let mut paths: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        paths.sort();
+        for sp in paths {
+            if let (Some(name), Ok(content)) = (
+                sp.file_stem().and_then(|s| s.to_str()),
+                std::fs::read_to_string(&sp),
+            ) {
+                skills.push(json!({"name": name, "content": content}));
+            }
+        }
+    }
+    let (processes, running_processes_count) = core
+        .processes
+        .lock()
+        .map(|pm| pm.list(project))
+        .unwrap_or_default();
+    let git_branch = crate::git::git(&path, &["branch", "--show-current"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let git_remote = crate::git::git(&path, &["remote", "get-url", "origin"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (git_ahead, git_behind) = if git_remote.is_some() {
+        crate::git::git(&path, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+            .ok()
+            .and_then(|s| {
+                let mut parts = s.split_whitespace();
+                let a = parts.next()?.parse::<u64>().ok()?;
+                let b = parts.next()?.parse::<u64>().ok()?;
+                Some((a, b))
+            })
+            .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    let git_info = json!({
+        "branch": git_branch,
+        "remote": git_remote,
+        "ahead": git_ahead,
+        "behind": git_behind,
+    });
+    let default_checks = config
+        .level(config.default_level())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(n, r)| json!({"name": n, "run": r}))
+        .collect::<Vec<_>>();
     Ok(
         json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"stages":stages,"projects_usage":projects_usage,"events":events,"run_details":details,"account_sessions":sessions,"routing_log":route_log,
         "reviews":reviews,"route_stats":route_stats,"health":foreman::health::view(core,project)?,"ready":records::ready::list(&path)?,
         "direction":std::fs::read_to_string(path.join(".factory/direction.md"))?,
         "decisions":foreman::report::decisions(&path)?,"budget_overhead":config.budget.overhead,
         "audit_rate":config.audit.rate,"limits":machine.limits,"sittings":machine.owner,
+        "workflow":config.workflow,"detected_profile":detected_profile,"preview":config.preview,
+        "workflow_prompt":workflow_prompt,"workflow_prompt_saved":workflow_prompt_exists,
+        "blueprint":blueprint,"ui_spec":ui_spec,"memory":memory,"global_memory":global_memory,"skills":skills,
+        "processes":processes,"running_processes_count":running_processes_count,"git_info":git_info,
+        "review_config":config.review,"git_merge":config.git.merge,"default_checks":default_checks,
+        "research_config":config.research,"release":config.release,
         "sample_limit":10000,"sample_truncated":samples.len()==10000}),
     )
 }
