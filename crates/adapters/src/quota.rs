@@ -219,6 +219,111 @@ fn reset_unix(when: &str, zone: &str) -> Option<u64> {
         .or_else(|| at(year + 1))
 }
 
+/// Parse RFC3339 UTC timestamp like `2026-12-15T14:09:38Z` into unix seconds without spawning a process.
+fn parse_utc_iso(s: &str) -> Option<u64> {
+    let s = s.trim().strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut dp = date.split('-');
+    let y: i64 = dp.next()?.parse().ok()?;
+    let m: i64 = dp.next()?.parse().ok()?;
+    let d: i64 = dp.next()?.parse().ok()?;
+    let time = time.split('.').next()?;
+    let mut tp = time.split(':');
+    let hh: i64 = tp.next()?.parse().ok()?;
+    let mm: i64 = tp.next()?.parse().ok()?;
+    let ss: i64 = tp.next()?.parse().ok()?;
+    // Howard Hinnant's days-from-civil algorithm.
+    let y_adj = y - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hh * 3_600 + mm * 60 + ss;
+    u64::try_from(secs).ok()
+}
+
+/// `agy usage --json` reads Antigravity account quota without making a model call.
+fn antigravity(executable: &str, timeout: Duration) -> Result<Value> {
+    let mut child = Server(
+        Command::new(executable)
+            .args(["usage", "--json"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("start agy")?,
+    );
+    let output = child.0.stdout.take().context("agy stdout")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = output.take(1024 * 1024).read_to_string(&mut text);
+        let _ = tx.send(text);
+    });
+    let text = rx.recv_timeout(timeout).context("agy usage timed out")?;
+    let result: Value = serde_json::from_str(&text).context("agy returned no usage JSON")?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    Ok(antigravity_windows(&result, now))
+}
+
+fn antigravity_windows(result: &Value, now: u64) -> Value {
+    let mut windows = Vec::new();
+    if let Some(groups) = result["command"]["data"]["groups"].as_array() {
+        for group in groups {
+            let group_name = group["name"].as_str().unwrap_or("");
+            let short = if group_name.to_lowercase().contains("gemini") {
+                "Gemini"
+            } else if group_name.to_lowercase().contains("claude") {
+                "Claude/GPT"
+            } else {
+                group_name
+            };
+            let Some(buckets) = group["buckets"].as_array() else {
+                continue;
+            };
+            // Put 5h before weekly so the primary clock shows the 5-hour window first.
+            let mut ordered: Vec<&Value> = buckets.iter().collect();
+            ordered.sort_by_key(|b| if b["window"].as_str() == Some("5h") { 0 } else { 1 });
+            for bucket in ordered {
+                let Some(rem) = bucket["remaining_fraction"].as_f64() else {
+                    continue;
+                };
+                if !(0. ..=1.).contains(&rem) {
+                    continue;
+                }
+                let win = bucket["window"].as_str().unwrap_or("window");
+                let (wlabel, seconds) = match win {
+                    "5h" => ("5h", 5 * 3600u64),
+                    "weekly" => ("7d", 7 * 86400u64),
+                    other => (other, 86400u64),
+                };
+                let used_percent = ((1.0 - rem) * 100.0).clamp(0.0, 100.0);
+                let reset_unix = bucket["reset_time"].as_str().and_then(parse_utc_iso);
+                let name = if short.is_empty() {
+                    wlabel.to_string()
+                } else {
+                    format!("{wlabel} ({short})")
+                };
+                windows.push(json!({
+                    "name": name,
+                    "seconds": seconds,
+                    "used_percent": (used_percent * 10.0).round() / 10.0,
+                    "reset_unix": reset_unix,
+                    "expired": reset_unix.is_some_and(|r| r <= now)
+                }));
+            }
+        }
+    }
+    json!({
+        "available": !windows.is_empty(),
+        "windows": windows,
+        "source": "Antigravity CLI (agy usage)",
+        "observed_at_unix": now,
+        "reason": if windows.is_empty() { Some("Antigravity CLI returned no quota windows") } else { None }
+    })
+}
+
 pub fn read(vendor: &str) -> Value {
     match vendor {
         "codex" => fetch("codex", Duration::from_secs(8)).unwrap_or_else(|_| {
@@ -226,6 +331,9 @@ pub fn read(vendor: &str) -> Value {
         }),
         "claude" => claude("claude", Duration::from_secs(20)).unwrap_or_else(|_| {
             json!({"available":false,"reason":"Could not read limits; check the Claude Code sign-in"})
+        }),
+        "antigravity" => antigravity("agy", Duration::from_secs(12)).unwrap_or_else(|_| {
+            json!({"available":false,"reason":"Could not read Antigravity limits; check agy login"})
         }),
         _ => json!({"available":false,"reason":"This adapter does not yet report subscription limits"}),
     }
@@ -283,6 +391,31 @@ mod tests {
         let t = reset_unix("Jan 1 at 12:00am", "UTC").unwrap();
         assert_eq!(t % 86400, 0, "midnight UTC");
         assert!(reset_unix("2pm", "UTC").is_some());
+    }
+
+    #[test]
+    fn antigravity_usage_json_becomes_windows() {
+        let sample = json!({
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.38, "reset_time": "2026-12-16T09:20:18Z"},
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.61, "reset_time": "2026-12-15T14:09:38Z"}
+                        ]
+                    }]
+                }
+            }
+        });
+        let report = antigravity_windows(&sample, 100);
+        assert_eq!(report["available"], true);
+        assert_eq!(report["windows"][0]["name"], "5h (Gemini)");
+        assert_eq!(report["windows"][0]["used_percent"], 39.0);
+        assert_eq!(report["windows"][1]["name"], "7d (Gemini)");
+        assert_eq!(report["windows"][1]["used_percent"], 62.0);
+        assert!(report["windows"][0]["reset_unix"].as_u64().is_some());
     }
 
     #[test]
