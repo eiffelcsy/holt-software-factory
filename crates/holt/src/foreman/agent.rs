@@ -310,12 +310,20 @@ fn run_agent(
                             }
                         }
                         Event::Text { s } => {
-                            summary = s;
-                            core.store()?.db.execute(
+                            let is_trace = s.starts_with("[think]") || s.starts_with("[tool:");
+                            if !is_trace {
+                                summary = s.clone();
+                            }
+                            let store = core.store()?;
+                            store.db.execute(
                                 "UPDATE run SET summary=?2 WHERE id=?1",
-                                params![id, summary],
+                                params![id, s],
                             )?;
-                            core.store()?.event(Some(project), "progress", &summary)?;
+                            store.db.execute(
+                                "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
+                                params![crate::state::now(), id, project, s],
+                            )?;
+                            drop(store);
                             core.notify();
                         }
                         Event::Done { ok, summary: s } => {
