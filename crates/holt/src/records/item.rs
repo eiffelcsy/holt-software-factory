@@ -111,6 +111,9 @@ pub struct Item {
     pub done_when: Vec<String>,
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// Files this feature expects to edit, used by the scheduler to run disjoint features in parallel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_touched: Vec<String>,
     /// Who is building this item; committed so other machines skip it once they pull.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_by: Option<String>,
@@ -233,6 +236,7 @@ pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<Str
         bug: false,
         done_when: vec![],
         steps: vec![],
+        files_touched: vec![],
         reserved_by: None,
     };
     i.validate()?;

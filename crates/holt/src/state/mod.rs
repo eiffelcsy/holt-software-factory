@@ -29,6 +29,8 @@ pub struct Run {
     pub owner_started: bool,
     /// A bug item that must be built or shipped before this queued run may start.
     pub hold: Option<String>,
+    pub started: Option<String>,
+    pub ended: Option<String>,
 }
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
@@ -173,7 +175,7 @@ PRAGMA user_version=1;COMMIT;")?;
         Ok(())
     }
     pub fn runs(&self, active: bool) -> Result<Vec<Run>> {
-        let mut q=self.db.prepare("SELECT id,project,item,step,stage,status,branch,agent,account,tries,summary,pid,force_start,hold FROM run WHERE ?1=0 OR status NOT IN ('merged','cancelled','needs_owner') ORDER BY id DESC")?;
+        let mut q=self.db.prepare("SELECT id,project,item,step,stage,status,branch,agent,account,tries,summary,pid,force_start,hold,started,ended FROM run WHERE ?1=0 OR status NOT IN ('merged','cancelled','needs_owner') ORDER BY id DESC")?;
         let rows = q.query_map([active], |r| {
             Ok(Run {
                 id: r.get(0)?,
@@ -190,6 +192,8 @@ PRAGMA user_version=1;COMMIT;")?;
                 pid: r.get(11)?,
                 owner_started: r.get(12)?,
                 hold: r.get(13)?,
+                started: r.get(14)?,
+                ended: r.get(15)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -321,6 +325,7 @@ pub fn can_move(from: &str, to: &str) -> bool {
             | ("merging", "failed")
             | ("failed", "queued")
             | ("failed", "needs_owner")
+            | ("queued", "needs_owner")
             | ("needs_owner", "queued")
             | ("interrupted", "queued")
             | ("interrupted", "needs_owner")

@@ -6,6 +6,229 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const PATH: &str = ".factory/config.yaml";
+pub const WORKFLOW_PROMPT_PATH: &str = ".factory/workflow.md";
+pub const BLUEPRINT_PATH: &str = ".factory/blueprint.md";
+pub const UI_SPEC_PATH: &str = ".factory/ui-spec.md";
+pub const MEMORY_PATH: &str = ".factory/memory.md";
+pub const GLOBAL_MEMORY_FILE: &str = "memory.md";
+pub const SKILLS_DIR: &str = "skills";
+
+const DEFAULT_SKILLS: &[(&str, &str)] = &[
+    (
+        "modern-web-craft.md",
+        r#"# Modern Web & Visual Craft Skill
+- **Real Artwork > Hand-Coded SVGs:** For rich scenes, atmospheric backgrounds, hero illustrations, or custom artwork, call `generate_image` to create a high-craft PNG/JPG under `public/` or `assets/` and display it with `object-fit: cover`. Layer interactive 2D `<canvas>` effects (rain, steam, particles, glow, film grain) on top using normalized cover-rect coordinates — NEVER hand-code complex illustrations out of raw `<svg>` rectangles.
+- **Modern Native Web Platform:** Prefer native HTML `[popover]`, `<dialog>`, CSS custom properties, `color-mix()`, `backdrop-filter`, CSS Grid/Flex, and clean ES modules (or Vite). Keep bundles lean and fast.
+- **Procedural Web Audio:** When sound/ambience fits the app, synthesize it cleanly with Web Audio API (`AudioContext`, filtered pink/brown noise, warm low-pass oscillators) with zero external MP3 dependencies.
+- **Craft-First, Zero Mock Bloat:** Spend 90% of effort on real visual polish, fluid interactions, and clean architecture. Keep automated tests small and focused strictly on pure logic — NEVER write hundreds of lines of fake DOM, fake Canvas, or fake AudioContext mocks. Holt runs real headless browser smoke checks automatically.
+"#,
+    ),
+    (
+        "ui-taste-and-layout.md",
+        r#"# UI Taste, Typography & Layout Skill
+- **Distinct Visual Identity:** Commit to a cohesive, domain-tailored palette and typography pairing — avoid generic neon-purple AI gradients or cluttered boxes-in-boxes.
+- **Hierarchy & Breathing Room:** Use a clear 4px/8px spacing scale, generous padding, readable line-height (1.5–1.7), and strong contrast (WCAG AA+).
+- **Thoughtful States:** Every interactive view needs crisp hover/focus-visible states, keyboard shortcuts, clear empty states, and smooth micro-transitions (`prefers-reduced-motion` aware).
+"#,
+    ),
+    (
+        "fullstack-and-api.md",
+        r#"# Full-Stack & API Craft Skill
+- **Clean Contracts:** Return consistent JSON envelopes (`{ ok, data, error }`) with proper HTTP status codes, strict input validation, and parameterized SQL (never string-interpolated queries).
+- **Zero-Friction Local Dev:** Support `PORT` env override, bind `127.0.0.1` by default, include a `/health` endpoint, and verify real routes using `api_smoke_test`.
+- **Secrets & Persistence:** Read secrets strictly from env/Keychain (never hardcode), and use atomic writes or SQLite WAL for local persistence.
+"#,
+    ),
+    (
+        "canvas-and-games.md",
+        r#"# Interactive Canvas & Games Skill
+- **60fps Loop Discipline:** Clamp frame `dt` (`Math.min(dt, 0.05)`), scale canvas backing store by `Math.min(window.devicePixelRatio || 1, 2)`, and suspend RAF when `document.hidden`.
+- **Aligned Overlays:** When layering `<canvas>` over an `object-fit: cover` image, compute exact cover rect `(offsetX, offsetY, drawW, drawH)` so particles, glow, and hitboxes stay locked at every aspect ratio.
+- **Juicy Feedback:** Pair visual micro-feedback (easing, hitstop, particles) with lightweight procedural Web Audio SFX.
+"#,
+    ),
+    (
+        "chrome-extension-mv3.md",
+        r#"# Chrome Extension (Manifest V3) Skill
+- **Manifest V3 Only:** Use `manifest_version: 3`, ES-module `background.service_worker`, `chrome.storage.local`/`sync`, and minimal least-privilege permissions (`activeTab` over broad `<all_urls>`).
+- **Clean Messaging:** Validate message shapes between popup/side-panel, content scripts, and service worker; never rely on persistent global variables in service workers.
+"#,
+    ),
+    (
+        "cli-and-scripts.md",
+        r#"# CLI & Automation Craft Skill
+- **Unix Ergonomics:** Clear `--help`, predictable exit codes (`0` success, non-zero errors), machine-readable `--json` flag, status logs to `stderr` and data to `stdout`.
+- **Fast & Lean:** Avoid heavy dependencies for simple tasks; handle `SIGINT` cleanly and give actionable error messages.
+"#,
+    ),
+    (
+        "security-and-debugging.md",
+        r#"# Security & Surgical Debugging Skill
+- **Defense by Default:** Escape all untrusted text before inserting into HTML (no raw `innerHTML` with user data), validate file paths stay inside project roots, and never commit secrets.
+- **Surgical Fixes:** Read the exact error/stack trace first, fix the root cause with minimal targeted edits, and call `ask_frontier` if you hit a tricky design or bug instead of guessing in circles.
+"#,
+    ),
+];
+
+/// Ensure `<home>/skills/*.md` default craft skills exist.
+pub fn ensure_default_skills(home: &Path) {
+    let dir = home.join(SKILLS_DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    for (name, content) in DEFAULT_SKILLS {
+        let target = dir.join(name);
+        if !target.exists() {
+            let _ = std::fs::write(target, content);
+        }
+    }
+}
+
+fn skill_matches_project(file_name: &str, repo: &Path, dir_hint: &str) -> bool {
+    let is_builtin = DEFAULT_SKILLS.iter().any(|(n, _)| *n == file_name);
+    if !is_builtin {
+        return true; // Always include custom user skills!
+    }
+    if file_name == "security-and-debugging.md" {
+        return true;
+    }
+    let has_manifest = repo.join("manifest.json").exists();
+    let has_html = repo.join("index.html").exists() || repo.join("public/index.html").exists();
+    let has_server = repo.join("server.js").exists()
+        || repo.join("app.py").exists()
+        || repo.join("main.py").exists()
+        || dir_hint.contains("api")
+        || dir_hint.contains("backend")
+        || dir_hint.contains("server");
+    let has_canvas = dir_hint.contains("canvas")
+        || dir_hint.contains("game")
+        || dir_hint.contains("scene")
+        || dir_hint.contains("timer")
+        || dir_hint.contains("visual")
+        || dir_hint.contains("lofi");
+    let is_cli = (repo.join("Cargo.toml").exists() || dir_hint.contains("cli")) && !has_html;
+    match file_name {
+        "chrome-extension-mv3.md" => has_manifest || dir_hint.contains("extension"),
+        "modern-web-craft.md" | "ui-taste-and-layout.md" => has_html || !is_cli,
+        "canvas-and-games.md" => has_canvas,
+        "fullstack-and-api.md" => has_server,
+        "cli-and-scripts.md" => is_cli,
+        _ => true,
+    }
+}
+
+/// Read auto-matched global (`<home>/skills/*.md`) and project (`.factory/skills/*.md`) skills up to `max_chars`.
+pub fn read_skills(home: Option<&Path>, repo: &Path, max_chars: usize) -> Option<String> {
+    let dir_hint = std::fs::read_to_string(repo.join(".factory/direction.md"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut dirs = Vec::new();
+    if let Some(h) = home {
+        ensure_default_skills(h);
+        dirs.push(h.join(SKILLS_DIR));
+    }
+    dirs.push(repo.join(".factory").join(SKILLS_DIR));
+    let mut combined = String::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        files.sort();
+        for f in files {
+            let fname = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if !skill_matches_project(fname, repo, &dir_hint) {
+                continue;
+            }
+            if let Ok(txt) = std::fs::read_to_string(&f) {
+                let t = txt.trim();
+                if !t.is_empty() {
+                    if !combined.is_empty() {
+                        combined.push_str("\n\n");
+                    }
+                    combined.push_str(t);
+                }
+            }
+        }
+    }
+    if combined.is_empty() {
+        None
+    } else if combined.chars().count() <= max_chars {
+        Some(combined)
+    } else {
+        Some(combined.chars().take(max_chars).collect())
+    }
+}
+
+/// Read the tail of global user memory (`<home>/memory.md`) for cross-project prompt injection.
+pub fn read_global_memory(home: &Path, max_chars: usize) -> Option<String> {
+    let text = std::fs::read_to_string(home.join(GLOBAL_MEMORY_FILE)).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let kept: String = trimmed
+            .chars()
+            .rev()
+            .take(max_chars)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        Some(format!("…\n{kept}"))
+    }
+}
+
+/// Read the tail of `.factory/memory.md` (up to `max_chars`) for prompt injection.
+pub fn read_project_memory(repo: &Path, max_chars: usize) -> Option<String> {
+    let text = std::fs::read_to_string(repo.join(MEMORY_PATH)).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let kept: String = trimmed
+            .chars()
+            .rev()
+            .take(max_chars)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        Some(format!("…\n{kept}"))
+    }
+}
+
+/// Append a concise learned rule/preference to `.factory/memory.md` (deduplicated by line).
+pub fn append_project_memory(repo: &Path, category: &str, entry: &str) -> Result<bool> {
+    let clean: String = entry
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        return Ok(false);
+    }
+    let short: String = clean.chars().take(280).collect();
+    let mem_path = repo.join(MEMORY_PATH);
+    let existing = std::fs::read_to_string(&mem_path).unwrap_or_else(|_| {
+        "# Project Memory\n\nLearned preferences, design rules, and review catches automatically remembered by Holt.\n".to_string()
+    });
+    if existing.contains(&short) {
+        return Ok(false);
+    }
+    let updated = format!("{}\n- **[{category}]** {short}\n", existing.trim_end());
+    crate::records::write_atomic(&mem_path, &updated)?;
+    Ok(true)
+}
 
 /// The project config. Unknown keys are an error, so a typo fails loudly.
 #[derive(Debug, Deserialize)]
@@ -47,6 +270,12 @@ pub struct ProjectConfig {
     /// Ask the owner to approve a release once items are built; `false` makes merge the end of the loop.
     #[serde(default = "default_release")]
     pub release: bool,
+    /// Project-type workflow profile, recipe defaults, and fast-track review guardrails.
+    #[serde(default)]
+    pub workflow: WorkflowConfig,
+    /// Optional local preview command/URL for one-click "Try it" on built branches.
+    #[serde(default)]
+    pub preview: Option<PreviewConfig>,
 }
 
 fn default_base() -> String {
@@ -350,7 +579,7 @@ impl Default for Account {
             reserve: 0.3,
             owner_hours: None,
             monthly_cap_usd: None,
-            guess: BTreeMap::from([("5h".into(), 2_000_000.), ("7d".into(), 20_000_000.)]),
+            guess: BTreeMap::from([("5h".into(), 25_000_000.), ("7d".into(), 250_000_000.)]),
         }
     }
 }
@@ -568,15 +797,161 @@ impl Default for GitConfig {
     }
 }
 
-#[derive(Debug, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Review {
     pub prune_after: usize,
+    /// Seconds a queued review may wait before Holt escalates to owner review / fallback (never auto-approves).
+    pub timeout_seconds: u64,
+    /// When true, low-risk changes with passing checks skip blocking model review (backed by Undo merge).
+    pub fast_track_low_risk: bool,
 }
 impl Default for Review {
     fn default() -> Self {
-        Self { prune_after: 10 }
+        Self {
+            prune_after: 10,
+            timeout_seconds: 120,
+            fast_track_low_risk: true,
+        }
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkflowConfig {
+    /// Detected or configured project archetype: auto, web, api, cli, mobile.
+    pub profile: String,
+    /// Default workflow recipe: fast, bug, careful.
+    pub default_recipe: String,
+    /// Preserve completed implementation commits on check/review retry.
+    pub keep_code_on_retry: bool,
+    /// Offer branch preview before release/merge when preview is available.
+    pub preview_before_release: bool,
+    /// Allow low-risk changes to merge once local checks (and any required review) pass.
+    pub merge_low_risk_after_checks: bool,
+    /// Review failure recovery: retry_keep_code or ask_owner.
+    pub review_failure_policy: String,
+}
+impl Default for WorkflowConfig {
+    fn default() -> Self {
+        Self {
+            profile: "auto".into(),
+            default_recipe: "fast".into(),
+            keep_code_on_retry: true,
+            preview_before_release: true,
+            merge_low_risk_after_checks: true,
+            review_failure_policy: "retry_keep_code".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewConfig {
+    /// Shell command to launch or build a local preview inside the worktree.
+    pub command: String,
+    /// Optional URL to open once the preview starts (e.g. http://127.0.0.1:4173).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Seconds to wait for the preview server to start before opening the URL.
+    #[serde(default = "default_preview_ready")]
+    pub ready_seconds: u64,
+}
+fn default_preview_ready() -> u64 {
+    2
+}
+
+/// Synthesize a project-specific workflow blueprint & system prompt by analyzing the repository.
+pub fn synthesize_workflow_prompt(repo: &Path, config: &ProjectConfig) -> String {
+    let profile = if config.workflow.profile == "auto" {
+        detect_profile(repo)
+    } else {
+        config.workflow.profile.as_str()
+    };
+    let checks: Vec<String> = config
+        .level(config.default_level())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(n, r)| format!("- `{n}`: `{r}`"))
+        .collect();
+    let checks_block = if checks.is_empty() {
+        "- Run the repository's local test suite before merging.".to_string()
+    } else {
+        checks.join("\n")
+    };
+    let (stack_notes, feature_rules, preview_rule) = match profile {
+        "web" => (
+            "Web / UI application (HTML/CSS/JS or frontend framework).",
+            "1. Keep UI and state changes small, semantic, and accessible.\n2. Update or add a focused automated test for every user-visible behavior.\n3. Verify layout responsiveness and avoid introducing unnecessary runtime dependencies.",
+            "Every built feature should be immediately previewable in the local browser/worktree.",
+        ),
+        "api" => (
+            "Backend API or service.",
+            "1. Define request/response contracts and error cases before coding.\n2. Write unit and integration tests covering happy paths and edge cases.\n3. Guard schema, auth, and migration paths with explicit review.",
+            "Expose curl/test verification evidence in the work log.",
+        ),
+        "cli" => (
+            "CLI tool, Rust crate, or library.",
+            "1. Keep public interfaces minimal and backward-compatible.\n2. Run formatting, lint/clippy, and unit/integration tests on every step.\n3. Keep steps strictly scoped to single modules or commands.",
+            "Verify CLI output and exit codes deterministically.",
+        ),
+        "mobile" => (
+            "Mobile application.",
+            "1. Keep UI components and navigation flows modular and testable.\n2. Verify build compilation and unit tests before handing off.\n3. Flag native permission or manifest changes as guarded.",
+            "Build a runnable local simulator/emulator artifact where configured.",
+        ),
+        _ => (
+            "General software project.",
+            "1. Break every feature into small, reversible steps.\n2. Pair every code change with a deterministic test.\n3. Keep unrelated files untouched.",
+            "Verify locally and merge cleanly once checks pass.",
+        ),
+    };
+    format!(
+        "# Project Workflow & System Prompt\n\n\
+         ## Detected Project Profile\n\
+         - **Profile:** `{profile}` — {stack_notes}\n\
+         - **Merge policy:** `{}` (fast-track low-risk green builds: `{}`)\n\
+         - **Review budget:** {}s\n\n\
+         ## Pipeline Stages\n\
+         1. **Scope (Smart Planner):** Read `direction.md` and this workflow. Break the idea into small (<10 min) micro-steps naming exact files, symbols, and acceptance checks.\n\
+         2. **Build (Coding Workhorse):** Implement each step in an isolated worktree following the feature rules below.\n\
+         3. **Verify (Local Runner):** Run deterministic project checks on the exact commit:\n{checks_block}\n\
+         4. **Review / Fast-Track:** Auto-merge normal reversible changes on green checks (Undo merge available); route guarded/sensitive changes to focused model or owner review.\n\
+         5. **Preview & Iterate:** {preview_rule}\n\n\
+         ## Feature Execution Rules (System Prompt)\n\
+         {feature_rules}\n",
+        config.git.merge,
+        config.workflow.merge_low_risk_after_checks,
+        config.review.timeout_seconds,
+    )
+}
+
+/// Detect the most suitable project workflow profile from repository files.
+pub fn detect_profile(repo: &Path) -> &'static str {
+    if repo.join("ios").exists()
+        || repo.join("android").exists()
+        || repo.join("app.json").exists()
+        || repo.join("pubspec.yaml").exists()
+    {
+        return "mobile";
+    }
+    if repo.join("index.html").exists()
+        || repo.join("vite.config.ts").exists()
+        || repo.join("vite.config.js").exists()
+        || repo.join("next.config.js").exists()
+        || repo.join("next.config.mjs").exists()
+        || repo.join("next.config.ts").exists()
+        || repo.join("app/src/index.html").exists()
+    {
+        return "web";
+    }
+    if repo.join("Cargo.toml").exists() || repo.join("go.mod").exists() {
+        return "cli";
+    }
+    if repo.join("package.json").exists() || repo.join("pyproject.toml").exists() {
+        return "api";
+    }
+    "web"
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
