@@ -216,10 +216,16 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
     if cfg!(test) {
         return Ok(String::new());
     }
-    let index_path = repo.join("index.html");
-    if !index_path.is_file() {
+    let index_path = if repo.join("index.html").is_file() {
+        repo.join("index.html")
+    } else if repo.join("public/index.html").is_file() {
+        repo.join("public/index.html")
+    } else if repo.join("dist/index.html").is_file() {
+        repo.join("dist/index.html")
+    } else {
         return Ok(String::new());
-    }
+    };
+    let asset_root = index_path.parent().unwrap_or(repo);
     let html = std::fs::read_to_string(&index_path).unwrap_or_default();
     let mut missing = Vec::new();
     let mut checked_assets = 0usize;
@@ -248,7 +254,7 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
             }
             let rel = clean.trim_start_matches("./").trim_start_matches('/');
             checked_assets += 1;
-            if !repo.join(rel).exists() {
+            if !asset_root.join(rel).exists() && !repo.join(rel).exists() {
                 missing.push(clean.to_string());
             }
         }
@@ -334,26 +340,44 @@ fn capture_headless_screenshot(
     let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
     drop(listener);
-    let serve_dir = if repo.join("dist/index.html").is_file() {
-        repo.join("dist")
+    let server_entry = [repo.join("server.js"), repo.join("src/server.js")]
+        .into_iter()
+        .find(|p| p.is_file());
+    let srv = if let Some(entry) = server_entry {
+        Command::new("node")
+            .arg(&entry)
+            .current_dir(repo)
+            .env("PORT", port.to_string())
+            .env("HOST", "127.0.0.1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?
     } else {
-        repo.to_path_buf()
+        let serve_dir = if repo.join("dist/index.html").is_file() {
+            repo.join("dist")
+        } else if repo.join("public/index.html").is_file() {
+            repo.join("public")
+        } else {
+            repo.to_path_buf()
+        };
+        Command::new("python3")
+            .args([
+                "-m",
+                "http.server",
+                &port.to_string(),
+                "--bind",
+                "127.0.0.1",
+                "--directory",
+                &serve_dir.display().to_string(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?
     };
-    let srv = Command::new("python3")
-        .args([
-            "-m",
-            "http.server",
-            &port.to_string(),
-            "--bind",
-            "127.0.0.1",
-            "--directory",
-            &serve_dir.display().to_string(),
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
     struct KillOnDrop(std::process::Child);
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
@@ -362,11 +386,11 @@ fn capture_headless_screenshot(
         }
     }
     let _guard = KillOnDrop(srv);
-    for _ in 0..15 {
+    for _ in 0..35 {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::thread::sleep(std::time::Duration::from_millis(75));
     }
     let shots_dir = home.join("screenshots");
     std::fs::create_dir_all(&shots_dir).ok()?;

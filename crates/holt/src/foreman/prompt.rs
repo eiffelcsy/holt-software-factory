@@ -118,7 +118,7 @@ pub fn build(repo: &Path, id: &str, step: u32, retry: &str) -> Result<String> {
         "\nCurrent step {id}/{step}: {}\nDone when: {:?}\nRetry note: {retry}\n\
          Ultra-fast execution rules:\n\
          - Target files are already pre-loaded above. Do NOT waste turns re-reading files you already have.\n\
-         - Apply ALL file creations/edits in ONE turn using `batch_write` (for new files) or surgical parallel `edit_file` calls (prefer `edit_file` over rewriting large existing files).\n\
+         - Apply file creations/edits concisely: cap `batch_write` to at most 2 files per call (or use parallel `write_file` / surgical `edit_file` calls) so large files never truncate JSON arguments.\n\
          {css_contract}\
          - Run the project's test command ONCE if needed; do NOT waste turns on `holt check`, `.factory/work/*.md`, or `git commit` — the foreman commits, logs, and verifies automatically as soon as you finish.\n\
          - Reply with a concise 2-3 bullet summary once the files are written.\n",
