@@ -190,7 +190,21 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
         } else {
             String::new()
         };
-        if later_steps.is_empty() {
+        let touches_visual = r.step == 1
+            || changed.lines().any(|f| {
+                let fl = f.to_ascii_lowercase();
+                fl.ends_with(".html")
+                    || fl.ends_with(".css")
+                    || fl.ends_with(".svg")
+                    || fl.ends_with(".png")
+                    || fl.ends_with(".jpg")
+                    || fl.ends_with(".webp")
+                    || fl.contains("render")
+                    || fl.contains("canvas")
+                    || fl.contains("style")
+                    || fl.contains("ui.")
+            });
+        if later_steps.is_empty() && touches_visual {
             payload["visual_qa"] = json!(true);
         }
         payload["instruction"] = json!(format!(

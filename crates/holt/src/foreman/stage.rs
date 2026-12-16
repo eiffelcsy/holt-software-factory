@@ -1708,10 +1708,12 @@ fn execute_one_copilot_action(
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(repo, false)?;
             super::run::commit(repo, &format!("Copilot: tweak {id}/{next_n}"), &[".factory"])?;
-            core.store()?
-                .event(Some(project), "copilot_action", &format!("tweak_item {id}/{next_n}"))?;
+            let store = core.store()?;
+            let run_id = store.enqueue(project, id, next_n)?;
+            store.owner_start(run_id)?;
+            store.event(Some(project), "copilot_action", &format!("tweak_item {id}/{next_n}"))?;
             core.notify();
-            Ok(format!("Added tweak step {next_n} to {id} and queued build"))
+            Ok(format!("Added tweak step {next_n} to {id} and started build #{run_id}"))
         }
         "move_item" => {
             let id = item_id()?;
