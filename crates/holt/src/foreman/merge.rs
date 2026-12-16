@@ -68,10 +68,13 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         .join("worktrees")
         .join(&r.project)
         .join(branch.replace('/', "-"));
+    let head_before_rebase = git::git(&worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
     if git::git(&worktree, &["rebase", "main"]).is_err() {
         let _ = git::git(&worktree, &["rebase", "--abort"]);
         anyhow::bail!("rebase conflict; resolve conflict with main on {branch}");
     }
+    let head_after_rebase = git::git(&worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let rebased = head_before_rebase.trim() != head_after_rebase.trim();
     let config = ProjectConfig::load(&repo)?;
     let (item_path, item) = records::item::load(&repo)?
         .into_iter()
@@ -85,7 +88,14 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         .context("step missing")?
         .effort;
     let stats = crate::check::size::measure(&worktree, "main", &branch)?;
-    crate::check::size::check(&stats, effort)?;
+    // Step size limits are advisory so working, verified builds aren't thrown away for rewrite loops.
+    if let Err(warning) = crate::check::size::check(&stats, effort) {
+        let _ = core.store()?.event(
+            Some(&r.project),
+            "size_warning",
+            &format!("{}/{}: {warning}", r.item, r.step),
+        );
+    }
     let findings = irreversible::detect(&repo, "main", &branch, &config)?;
     let changed = git::git(&repo, &["diff", "--name-only", &format!("main...{branch}")])?;
     let changed: Vec<_> = changed.lines().map(String::from).collect();
@@ -143,10 +153,12 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         core.change(id, "waiting_owner", "merge requires owner approval")?;
         return Ok(());
     }
-    if worktree.join(&log).exists() {
-        refresh_work_log(&worktree, &log)?;
+    if rebased {
+        if worktree.join(&log).exists() {
+            refresh_work_log(&worktree, &log)?;
+        }
+        run::check_for(&worktree, "standard", core, id)?;
     }
-    run::check_for(&worktree, "standard", core, id)?;
     let status: String =
         core.store()?
             .db
@@ -299,6 +311,37 @@ pub(super) fn finish(
             "undo",
             &format!("{}/{}: {reason}", r.item, r.step),
         )?;
+    } else if r.stage == "build" {
+        super::notify_desktop(
+            &format!("Holt · {} shipped", r.project),
+            &format!("{} step {} is ready to test.", r.item, r.step),
+        );
+        // Instant Auto Next Wave: if all planned/building features are now done and auto-research is on,
+        // immediately trigger the 4-lens next-wave critic instead of waiting for the periodic timer.
+        if let Ok(cfg) = crate::config::ProjectConfig::load(repo) {
+            if cfg.research.is_some() {
+                if let Ok(items) = crate::records::item::load(repo) {
+                    let any_remaining = items.iter().any(|(_, it)| {
+                        matches!(
+                            it.status,
+                            crate::records::item::Status::Planned | crate::records::item::Status::Building
+                        )
+                    });
+                    if !any_remaining {
+                        let _ = super::stage::enqueue(
+                            core,
+                            &r.project,
+                            "@research",
+                            "research",
+                            &serde_json::json!({
+                                "goal": "All current features shipped! Inspect the built app and propose 4 next-wave improvements across [Feature/UX], [UI Polish], [Security/Reliability], and [Efficiency].",
+                                "count": 4
+                            }),
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

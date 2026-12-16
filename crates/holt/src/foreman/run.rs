@@ -17,7 +17,7 @@ use std::{
 fn binary() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
-pub(super) fn source_status(repo: &Path) -> Result<String> {
+pub(crate) fn source_status(repo: &Path) -> Result<String> {
     // Polls run in the background; never take the index lock and race an owner's git command.
     git::git_env(
         repo,
@@ -208,6 +208,208 @@ pub fn check(repo: &Path, level: &str) -> Result<String> {
 }
 pub fn check_for(repo: &Path, level: &str, core: &Foreman, id: i64) -> Result<String> {
     check_inner(repo, level, Some((core, id)))
+}
+
+/// Fast runtime smoke check for web apps: verifies local HTML asset references exist,
+/// checks JS/MJS files for syntax errors, and snaps a real 1280×800 headless Chrome screenshot.
+fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> Result<String> {
+    if cfg!(test) {
+        return Ok(String::new());
+    }
+    let index_path = repo.join("index.html");
+    if !index_path.is_file() {
+        return Ok(String::new());
+    }
+    let html = std::fs::read_to_string(&index_path).unwrap_or_default();
+    let mut missing = Vec::new();
+    let mut checked_assets = 0usize;
+    for attr in ["src=\"", "href=\""] {
+        let mut rest = html.as_str();
+        while let Some(pos) = rest.find(attr) {
+            rest = &rest[pos + attr.len()..];
+            let Some(end) = rest.find('"') else { break };
+            let target = &rest[..end];
+            rest = &rest[end + 1..];
+            let clean = target.split(['?', '#']).next().unwrap_or("").trim();
+            if clean.is_empty()
+                || clean.starts_with("http://")
+                || clean.starts_with("https://")
+                || clean.starts_with("data:")
+                || clean.starts_with("mailto:")
+                || clean.starts_with("javascript:")
+                || clean.starts_with("//")
+                || clean.starts_with('#')
+            {
+                continue;
+            }
+            // Only validate local stylesheet/script/asset files (skip SPA routes without an extension).
+            if !clean.contains('.') {
+                continue;
+            }
+            let rel = clean.trim_start_matches("./").trim_start_matches('/');
+            checked_assets += 1;
+            if !repo.join(rel).exists() {
+                missing.push(clean.to_string());
+            }
+        }
+    }
+    ensure!(
+        missing.is_empty(),
+        "runtime smoke check failed: index.html references missing local asset(s): {}",
+        missing.join(", ")
+    );
+    // Syntax-check JS/MJS files quickly using `node --check` if node is available.
+    let mut js_files = Vec::new();
+    let mut stack = vec![repo.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if !matches!(name.as_str(), ".git" | "node_modules" | ".factory" | "target" | "dist" | "build") {
+                    stack.push(p);
+                }
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
+                js_files.push(p);
+            }
+        }
+    }
+    let mut checked_js = 0usize;
+    for js in js_files.iter().take(40) {
+        if let Ok(out) = Command::new("node").arg("--check").arg(js).output() {
+            checked_js += 1;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let rel = js.strip_prefix(repo).unwrap_or(js);
+                anyhow::bail!(
+                    "runtime smoke check failed: JS syntax error in {}: {}",
+                    rel.display(),
+                    err.trim()
+                );
+            }
+        }
+    }
+    let mut summary = format!(
+        "smoke: {checked_assets} HTML asset(s) & {checked_js} JS file(s) verified"
+    );
+    if let Some((desktop_path, mobile_path)) =
+        capture_headless_screenshot(repo, &core.home, project, run_id)
+    {
+        let _ = core.store()?.db.execute(
+            "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'screenshot',?4)",
+            params![
+                crate::state::now(),
+                run_id,
+                project,
+                desktop_path.display().to_string()
+            ],
+        );
+        summary.push_str(&format!(" · screenshot: {}", desktop_path.display()));
+        if let Some(mobile) = mobile_path {
+            let _ = core.store()?.db.execute(
+                "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'screenshot_mobile',?4)",
+                params![
+                    crate::state::now(),
+                    run_id,
+                    project,
+                    mobile.display().to_string()
+                ],
+            );
+        }
+    }
+    Ok(summary)
+}
+
+fn capture_headless_screenshot(
+    repo: &Path,
+    home: &Path,
+    project: &str,
+    run_id: i64,
+) -> Option<(std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    if !chrome.is_file() {
+        return None;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let port = listener.local_addr().ok()?.port();
+    drop(listener);
+    let serve_dir = if repo.join("dist/index.html").is_file() {
+        repo.join("dist")
+    } else {
+        repo.to_path_buf()
+    };
+    let srv = Command::new("python3")
+        .args([
+            "-m",
+            "http.server",
+            &port.to_string(),
+            "--bind",
+            "127.0.0.1",
+            "--directory",
+            &serve_dir.display().to_string(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _guard = KillOnDrop(srv);
+    for _ in 0..15 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    let shots_dir = home.join("screenshots");
+    std::fs::create_dir_all(&shots_dir).ok()?;
+    let out_path = shots_dir.join(format!("{project}-run-{run_id}.png"));
+    let mobile_path = shots_dir.join(format!("{project}-run-{run_id}-mobile.png"));
+    let url = format!("http://127.0.0.1:{port}/");
+    let snap_viewport = |size: &str, dest: &Path| -> bool {
+        let Ok(mut child) = Command::new(chrome)
+            .args([
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--hide-scrollbars",
+                &format!("--window-size={size}"),
+                "--virtual-time-budget=2500",
+                &format!("--screenshot={}", dest.display()),
+                &url,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return dest.is_file(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    };
+    let ok_desktop = snap_viewport("1280,800", &out_path);
+    let ok_mobile = snap_viewport("390,844", &mobile_path);
+    ok_desktop.then_some((out_path, ok_mobile.then_some(mobile_path)))
 }
 struct CheckProcess {
     child: std::process::Child,
@@ -448,15 +650,55 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         .account
         .as_deref()
         .is_some_and(|a| machine.billing(a) == crate::config::Billing::Subscription);
+    let transient = [
+        "index.lock",
+        "rebase conflict",
+        "work log",
+        "formatter failed",
+        "opencode stopped before finishing",
+        "Broken pipe",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle));
     // A check that fails only in files outside this branch is likely main's bug, not the worker's:
     // diagnose it instead of spending another blind retry.
     let diagnose = check_outside_diff(core, &run, detail);
-    if attempt < tries && !budget_stop && !subscription && !diagnose {
+    if (attempt < tries || (transient && attempt <= tries))
+        && !budget_stop
+        && !subscription
+        && !diagnose
+    {
         core.store()?.db.execute(
             "UPDATE run SET force_start=0,owner_at=NULL WHERE id=?1",
             [id],
         )?;
         core.change(id, "queued", detail)?;
+    } else if run.stage == "build"
+        && !budget_stop
+        && !subscription
+        && !diagnose
+        && super::schedule::build_route(&core.home, id) == "build"
+        && can_auto_escalate(core, &machine, &run)
+    {
+        // Magpie-style self-healing: escalate a struggling cheap-workhorse step to the frontier
+        // planner route once before interrupting the owner.
+        let req_path = core.home.join("requests").join(format!("{id}.json"));
+        let mut req: serde_json::Value = std::fs::read_to_string(&req_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        req["route"] = serde_json::json!("plan");
+        req["auto_escalated"] = serde_json::json!(true);
+        let _ = records::write_atomic(&req_path, &req.to_string());
+        if machine.autonomy == crate::config::Autonomy::Full {
+            let _ = core.store()?.owner_start(id);
+        }
+        let msg = format!(
+            "Auto-escalated {}/{} to frontier planner route after {attempt} workhorse failure(s): {detail}",
+            run.item, run.step
+        );
+        let _ = core.store()?.event(Some(&run.project), "escalated", &msg);
+        core.change(id, "queued", &msg)?;
     } else {
         core.change(id, "needs_owner", detail)?;
         let need = core.store()?.ask(
@@ -478,6 +720,23 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         }
     }
     Ok(())
+}
+/// True when the project's `plan` route has an enabled model distinct from the failed builder.
+fn can_auto_escalate(core: &Foreman, machine: &MachineConfig, run: &crate::state::Run) -> bool {
+    let Ok(repo) = core.store().and_then(|s| s.project_path(&run.project)) else {
+        return false;
+    };
+    let Ok(cfg) = crate::config::ProjectConfig::load(&repo) else {
+        return false;
+    };
+    let Some(crate::config::AgentRoute::Agents(plan_agents)) = cfg.route.get("plan") else {
+        return false;
+    };
+    let current = run.agent.as_deref().unwrap_or("");
+    plan_agents.iter().any(|entry| {
+        let name = entry.split(':').next().unwrap_or(entry);
+        name != current && machine.agents.get(name).is_some_and(|a| a.enabled)
+    })
 }
 /// Queue the read-only diagnose stage as auto work; H-15 keeps it off subscriptions, so it either
 /// runs on an api account or waits for the owner's Diagnose button.
@@ -698,7 +957,12 @@ pub fn execute(
             files.join(", ")
         );
     }
-    let prompt = super::prompt::build(&worktree, &run.item, run.step, &note)?;
+    let mut prompt = super::prompt::build(&worktree, &run.item, run.step, &note)?;
+    if let Some(gmem) = crate::config::read_global_memory(&core.home, 1500) {
+        prompt.push_str(&format!(
+            "\nGlobal Owner Preferences (~/.holt/memory.md):\n{gmem}\n"
+        ));
+    }
     let gitdir = git::git(&worktree, &["rev-parse", "--absolute-git-dir"])?;
     let prompt_file = PathBuf::from(gitdir.trim()).join("holt-prompt.txt");
     records::write_atomic(&prompt_file, &prompt)?;
@@ -709,7 +973,20 @@ pub fn execute(
         allow: Allow {
             read: vec![worktree.clone()],
             write: vec![worktree.clone()],
-            shell: vec!["git *".into(), "holt check *".into()],
+            shell: vec![
+                "git *".into(),
+                "holt check *".into(),
+                "npm *".into(),
+                "npx *".into(),
+                "node *".into(),
+                "pnpm *".into(),
+                "yarn *".into(),
+                "bun *".into(),
+                "cargo *".into(),
+                "pytest *".into(),
+                "python*".into(),
+                "go *".into(),
+            ],
         },
         caps: Caps {
             max_turns: 30,
@@ -730,10 +1007,33 @@ pub fn execute(
         return Ok(());
     };
     core.change(id, "checking", &summary)?;
-    ensure!(
-        std::fs::read_to_string(&log_path)? != starting_log,
-        "worker did not update its work log"
-    );
+    let worked = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?.trim() != "0"
+        || !source_status(&worktree)?.trim().is_empty();
+    let current_log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    if current_log == starting_log {
+        ensure!(worked, "worker made no changes and did not update its work log");
+        let done_summary = summary
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let done_text = if done_summary.is_empty() {
+            format!("Completed {}/{}", run.item, run.step)
+        } else {
+            done_summary.chars().take(600).collect()
+        };
+        records::write_atomic(
+            &log_path,
+            &format!(
+                "---\nitem: {}\nstep: {}\nagent: {}\nupdated: {}\n---\nDone: {done_text}\nNext: Foreman to verify and merge.\nOpen: none\n",
+                run.item,
+                run.step,
+                run.agent.as_deref().unwrap_or("worker"),
+                now()
+            ),
+        )?;
+    }
     let marked = git::git(&worktree, &["log", "--format=%s", "main..HEAD"])?
         .lines()
         .any(|s| s.starts_with(CONFLICT_COMMIT));
@@ -754,11 +1054,18 @@ pub fn execute(
             left.join(", ")
         );
     }
-    let worked = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?.trim() != "0"
-        || !source_status(&worktree)?.trim().is_empty();
     tidy(&worktree, &branch)?;
     let checks = match check_for(&worktree, "quick", core, id)
         .and_then(|_| check_for(&worktree, "standard", core, id))
+        .and_then(|out| {
+            web_smoke_check(&worktree, core, id, &run.project).map(|smoke| {
+                if smoke.is_empty() {
+                    out
+                } else {
+                    format!("{out}\n{smoke}")
+                }
+            })
+        })
     {
         Ok(checks) => checks,
         // A redirect may have requeued (or already re-dispatched) this run while its

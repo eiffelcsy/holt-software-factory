@@ -151,6 +151,45 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             let Some((_, item)) = items.iter().find(|(_, i)| i.id == run.item) else {
                 continue;
             };
+            // Conflict-aware parallel scheduling: serialize builds whose planned files_touched overlap
+            // with an already-active build in the same project; let disjoint features run in parallel.
+            if !item.files_touched.is_empty() {
+                let active_builds: Vec<_> = core
+                    .store()?
+                    .runs(true)?
+                    .into_iter()
+                    .filter(|r| {
+                        r.project == name
+                            && r.stage == "build"
+                            && r.item != run.item
+                            && matches!(
+                                r.status.as_str(),
+                                "starting" | "running" | "checking" | "passed" | "merging"
+                            )
+                    })
+                    .collect();
+                let conflict = active_builds.iter().find_map(|active_run| {
+                    let (_, other) = items.iter().find(|(_, i)| i.id == active_run.item)?;
+                    let shared: Vec<&str> = item
+                        .files_touched
+                        .iter()
+                        .filter(|f| other.files_touched.iter().any(|o| o == *f))
+                        .map(String::as_str)
+                        .collect();
+                    if shared.is_empty() {
+                        None
+                    } else {
+                        Some((other.id.as_str(), shared.join(", ")))
+                    }
+                });
+                if let Some((other_id, shared)) = conflict {
+                    core.waiting(
+                        run.id,
+                        &format!("Waiting for {other_id} to finish overlapping files ({shared})"),
+                    )?;
+                    continue;
+                }
+            }
             let Some(step) = item.steps.iter().find(|s| s.n == run.step) else {
                 continue;
             };
@@ -194,7 +233,13 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 [run.id],
                 |r| r.get(0),
             )?;
-            let route = build_route(&core.home, run.id);
+            let mut route = build_route(&core.home, run.id);
+            if route == "build"
+                && config.route.contains_key("ui_build")
+                && is_ui_build(item, step)
+            {
+                route = "ui_build".into();
+            }
             let (selected, due) =
                 select_with_pace(core, &machine, &config, &route, &effort, None, force_start)?;
             wait = wait.min(due);
@@ -272,10 +317,35 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 }
                 core.notify();
             });
-            break;
         }
     }
     Ok(wait)
+}
+
+/// True ONLY for initial UI foundation / design-system shell builds, full revamps,
+/// or explicit `[UI Polish]` waves — so Phase 2+ feature builds offload to the cheap `build` workhorse.
+fn is_ui_build(item: &crate::records::item::Item, step: &crate::records::item::Step) -> bool {
+    let step_lower = step.title.to_ascii_lowercase();
+    let title_lower = item.title.to_ascii_lowercase();
+    // Quick v2/v3 iterations go to the fast workhorse unless explicitly a full redesign/revamp.
+    if step_lower.starts_with("[v") || step_lower.starts_with("tweak:") {
+        return step_lower.contains("revamp") || step_lower.contains("redesign");
+    }
+    // Feature #1 (step 1) of a new blueprint establishes the UI design system & shell.
+    if item.id.ends_with("-1") && step.n == 1 && item.source.starts_with("blueprint") {
+        return true;
+    }
+    // Explicit UI-dedicated waves or revamps.
+    [
+        "[ui polish]",
+        "ui foundation",
+        "ui shell",
+        "design system",
+        "revamp",
+        "redesign",
+    ]
+    .iter()
+    .any(|kw| title_lower.contains(kw) || step_lower.contains(kw))
 }
 
 /// The route a build run uses: `build`, or the one an owner escalation stored in its request file (§7.8).
@@ -326,6 +396,7 @@ pub struct Selection {
 struct Ranking {
     dollars_last: bool,
     urgency: u64,
+    cli_used_pct: f64,
     order: usize,
     account_units: f64,
 }
@@ -388,6 +459,11 @@ pub fn select_with_pace(
                     continue;
                 }
             }
+            let cli_used = crate::api::ui::cached_used_percent(&agent.adapter);
+            if cli_used.is_some_and(|pct| pct >= 99.5) {
+                wait = wait.min(Duration::from_secs(300));
+                continue;
+            }
             let store = core.store()?;
             pace::initialise(&store, account_name, account, now)?;
             let estimate = pace::estimate_for(&store, account_name, account, effort)?;
@@ -403,6 +479,7 @@ pub fn select_with_pace(
                 let ranking = Ranking {
                     dollars_last: account.monthly_cap_usd.is_some(),
                     urgency,
+                    cli_used_pct: cli_used.unwrap_or(0.0),
                     order,
                     account_units: pace::telemetry(&store, account_name, account, now)?["windows"]
                         .as_array()
@@ -430,12 +507,23 @@ pub fn select_with_pace(
             }
         }
     }
+    let explicit_route = config.route.contains_key(stage);
     candidates.sort_by(|a, b| {
-        a.0.dollars_last
-            .cmp(&b.0.dollars_last)
-            .then_with(|| a.0.urgency.cmp(&b.0.urgency))
-            .then_with(|| b.0.account_units.total_cmp(&a.0.account_units))
-            .then_with(|| a.0.order.cmp(&b.0.order))
+        if explicit_route {
+            a.0.order
+                .cmp(&b.0.order)
+                .then_with(|| a.0.dollars_last.cmp(&b.0.dollars_last))
+                .then_with(|| a.0.urgency.cmp(&b.0.urgency))
+                .then_with(|| a.0.cli_used_pct.total_cmp(&b.0.cli_used_pct))
+                .then_with(|| b.0.account_units.total_cmp(&a.0.account_units))
+        } else {
+            a.0.dollars_last
+                .cmp(&b.0.dollars_last)
+                .then_with(|| a.0.urgency.cmp(&b.0.urgency))
+                .then_with(|| a.0.cli_used_pct.total_cmp(&b.0.cli_used_pct))
+                .then_with(|| b.0.account_units.total_cmp(&a.0.account_units))
+                .then_with(|| a.0.order.cmp(&b.0.order))
+        }
     });
     Ok((candidates.into_iter().next().map(|(_, s)| s), wait))
 }
