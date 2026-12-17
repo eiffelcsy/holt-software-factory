@@ -385,8 +385,24 @@ function directionSummary() {
 function renderTerminalDrawer() {
   const el = $('#terminal-drawer');
   if (!el) return;
-  el.innerHTML = '';
-  el.hidden = true;
+  if (!state.project) {
+    el.innerHTML = '';
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const procs = state.telemetry?.processes || [];
+  const activeServer = procs.find(p => p.running && p.url);
+  el.innerHTML = `
+    <div class="term-bar">
+      ${activeServer ? `<span class="inline mono muted" style="font-size:11px"><span class="dot green live"></span>${esc(activeServer.url)}</span>` : ''}
+      <span class="spacer"></span>
+      ${activeServer
+        ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(activeServer.url)}" title="Open dev server">${icon('external')} Open</button><button type="button" class="small danger" data-action="stop-term-proc" data-id="${activeServer.id}" title="Stop dev server">Stop</button>`
+        : `<button type="button" class="small subtle" data-action="start-dev-server" title="Start dev server">${icon('play')} Start dev server</button>`}
+      <button type="button" class="small subtle" data-action="run-quick-test" title="Run project tests & browser E2E check">${icon('check')} Test</button>
+      <button type="button" class="small subtle" data-action="open-deploy" title="One-click deploy & cloud databases (Cloudflare, Vercel, Supabase, Neon, Postgres)">${icon('external')} Deploy</button>
+    </div>`;
 }
 
 function renderFactory() {
@@ -400,14 +416,9 @@ function renderFactory() {
   const readyCount = state.items.filter(i => itemStage(i) === 'ready').length;
   const isCopilot = state.selected === '__copilot__';
   const copilotActive = projectRuns().some(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
-  const activeServer = (state.telemetry?.processes || []).find(p => p.running && p.url);
   const rightControls = `
     <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center">
       ${dirNeed ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}
-      ${activeServer
-        ? `<button type="button" class="small subtle dev-play-btn live" data-action="open-external-url" data-url="${esc(activeServer.url)}" title="Open dev server (${esc(activeServer.url)})">↗</button><button type="button" class="small danger dev-play-btn" data-action="stop-term-proc" data-id="${activeServer.id}" title="Stop dev server">■</button>`
-        : `<button type="button" class="small subtle dev-play-btn" data-action="start-dev-server" title="Start dev server">${icon('play')}</button>`}
-      <button type="button" class="small subtle" data-action="open-deploy" title="One-click deploy & cloud databases (Cloudflare, Vercel, Supabase, Neon, Postgres)">${icon('external')} Deploy</button>
       <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
       <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
       <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
@@ -2470,6 +2481,16 @@ async function handleAction(el) {
     await openCheckpointsModal();
   } else if (a === 'open-deploy') {
     await openDeployModal();
+  } else if (a === 'run-quick-test') {
+    if (!state.project) { toast('Select a project first.'); return; }
+    toast('Running tests…');
+    try {
+      await api('run_terminal', { project: state.project, command: 'npm test', label: 'Run tests', background: false });
+      toast('Tests finished — check Runs or Copilot for details.');
+      await refresh();
+    } catch (e) {
+      toast(e.message || e);
+    }
   } else if (a === 'cloud-install-cli') {
     const provider = d.provider;
     toast(`Installing ${provider} CLI…`);

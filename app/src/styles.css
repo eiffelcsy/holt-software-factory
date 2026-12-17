@@ -92,7 +92,7 @@ a{color:inherit;text-underline-offset:3px}
 .error-strip{display:flex;align-items:center;gap:10px;padding:9px clamp(12px,2vw,24px);border-bottom:1px solid #d16d6a40;background:#2a1d1c;color:#f0b6b4;font-size:12px}
 .error-strip[hidden]{display:none}
 .page{padding:clamp(20px,2.5vw,32px) clamp(20px,3vw,36px) 84px;width:100%;max-width:1600px;margin:auto;animation:enter .18s ease-out;min-width:0}
-.page:has(.factory-layout){padding:12px clamp(16px,2.4vw,28px) 16px;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.page:has(.factory-layout){padding:12px clamp(16px,2.4vw,28px) 50px;height:100vh;display:flex;flex-direction:column;overflow:hidden}
 .page-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:14px;flex-wrap:wrap}
 .page-head p{font-size:12.5px;color:var(--quiet);margin-top:8px;line-height:1.6}
 .page-head h1 .serif{font-family:var(--serif);font-style:italic;font-weight:400}
@@ -420,10 +420,10 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
 
 /* Bottom Terminal & Background Processes drawer */
 .shell{display:flex;flex-direction:column;min-height:100vh}
-.page{flex:1;padding-bottom:32px}
-.terminal-drawer,.terminal-drawer:empty,.terminal-drawer[hidden]{display:none}
-.dev-play-btn{width:28px;height:28px;padding:0;display:inline-grid;place-items:center;border-radius:7px;font-size:12px;line-height:1}
-.dev-play-btn.live{border-color:color-mix(in srgb,var(--green) 45%,transparent);color:var(--green)}
+.page{flex:1;padding-bottom:64px}
+.terminal-drawer{position:fixed;left:210px;right:0;bottom:0;z-index:20;background:#1a1918;border-top:1px solid var(--line);font-size:12px;box-shadow:0 -4px 20px #0006}
+.terminal-drawer:empty,.terminal-drawer[hidden]{display:none}
+.term-bar{display:flex;align-items:center;gap:8px;padding:7px clamp(16px,2.5vw,28px);min-height:42px;flex-wrap:wrap}
 .term-bar{display:flex;align-items:center;gap:12px;padding:9px clamp(16px,2.5vw,28px);min-height:44px;flex-wrap:wrap}
 .term-title{font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--quiet);display:inline-flex;align-items:center;gap:7px}
 .term-body{border-top:1px solid var(--rule);padding:10px clamp(12px,2vw,24px) 14px;background:#161514}
