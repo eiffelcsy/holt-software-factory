@@ -1036,6 +1036,22 @@ pub fn execute(
     core.change(id, "checking", &summary)?;
     let worked = git::git(&worktree, &["rev-list", "--count", "main..HEAD"])?.trim() != "0"
         || !source_status(&worktree)?.trim().is_empty();
+    // Deterministic zero-code-diff guard: a build run must modify at least one real
+    // project file outside `.factory/` and `.holt-qa/` (editing only the work log is not a build).
+    let committed_real = git::git(&worktree, &["diff", "--name-only", "main..HEAD"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .any(|p| !p.is_empty() && !p.starts_with(".factory/") && !p.starts_with(".holt-qa/"));
+    let dirty_real = source_status(&worktree)?
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .map(str::trim)
+        .any(|p| !p.is_empty() && !p.starts_with(".factory/") && !p.starts_with(".holt-qa/"));
+    ensure!(
+        committed_real || dirty_real,
+        "worker made no code changes (only .factory/ metadata was touched)"
+    );
     let current_log = std::fs::read_to_string(&log_path).unwrap_or_default();
     if current_log == starting_log {
         ensure!(worked, "worker made no changes and did not update its work log");

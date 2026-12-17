@@ -1092,9 +1092,12 @@ fn apply(
                     records::write_atomic(&repo.join(".factory/direction.md"), dir_md)?;
                 }
             }
-            let mut created_ids: Vec<String> = Vec::new();
+            let fast_plan = bp.features.len() <= 2
+                && matches!(request["mode"].as_str(), Some("new" | "revamp"));
+            let mut created_ids: Vec<(String, bool)> = Vec::new();
             for feat in bp.features {
                 ensure!(!feat.title.trim().is_empty(), "empty feature title");
+                let feat_title = feat.title.clone();
                 let id = records::item::new(
                     repo,
                     feat.title,
@@ -1115,18 +1118,50 @@ fn apply(
                 }
                 if let Some(dep_idx) = feat.depends_on_index {
                     if dep_idx >= 1 && dep_idx <= created_ids.len() {
-                        item.depends_on.push(created_ids[dep_idx - 1].clone());
+                        item.depends_on.push(created_ids[dep_idx - 1].0.clone());
                     }
+                }
+                // For small 1-2 phase blueprints with explicit files & spec, skip the redundant
+                // per-feature `plan` LLM call and go straight to `Planned` with a 1-step build.
+                let preplanned = fast_plan
+                    && !item.files_touched.is_empty()
+                    && !feat.body.trim().is_empty();
+                if preplanned {
+                    let files_hint = item
+                        .files_touched
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    item.kind = Kind::Plan;
+                    item.status = Status::Planned;
+                    item.steps = vec![Step {
+                        n: 1,
+                        title: format!("Implement {feat_title} ({files_hint})"),
+                        effort: item.effort,
+                        status: Status::Planned,
+                        irreversible: None,
+                        owner: false,
+                    }];
                 }
                 let rendered = item.render(&feat.body)?;
                 records::write_atomic(&path, &rendered)?;
-                created_ids.push(id);
+                created_ids.push((id, preplanned));
             }
             // For brand-new apps and owner-requested revamps, automatically kick off Feature #1
             // so the new UI foundation / core refactor starts building immediately without extra clicks.
             if matches!(request["mode"].as_str(), Some("new" | "revamp")) {
-                if let Some(first_id) = created_ids.first() {
-                    let _ = enqueue_owner(core, &r.project, first_id, "plan", &json!({}));
+                if let Some((first_id, preplanned)) = created_ids.first() {
+                    if *preplanned {
+                        if let Ok(store) = core.store() {
+                            if let Ok(run_id) = store.enqueue(&r.project, first_id, 1) {
+                                let _ = store.owner_start(run_id);
+                            }
+                        }
+                    } else {
+                        let _ = enqueue_owner(core, &r.project, first_id, "plan", &json!({}));
+                    }
                 }
             }
         }

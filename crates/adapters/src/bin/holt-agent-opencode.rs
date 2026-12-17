@@ -919,6 +919,7 @@ struct StreamResult {
     content: String,
     reasoning: String,
     tool_calls: Vec<Value>,
+    finish_reason: Option<String>,
     usage: Option<Value>,
     error: Option<String>,
     rate_limited: bool,
@@ -975,6 +976,7 @@ fn stream_chat_completions(
     let mut think_buf = String::new();
     let mut last_think_emit = std::time::Instant::now();
     let mut usage: Option<Value> = None;
+    let mut finish_reason: Option<String> = None;
     let mut raw_non_sse = String::new();
     let mut saw_sse = false;
     let mut tc_map: std::collections::BTreeMap<usize, (String, String, String)> =
@@ -1000,6 +1002,14 @@ fn stream_chat_completions(
         };
         if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
             usage = Some(u.clone());
+        }
+        if let Some(fr) = chunk["choices"]
+            .get(0)
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            finish_reason = Some(fr.to_string());
         }
         if let Some(delta) = chunk["choices"].get(0).and_then(|c| c.get("delta")) {
             if let Some(r) = delta["reasoning_content"]
@@ -1084,6 +1094,7 @@ fn stream_chat_completions(
                     content: String::new(),
                     reasoning: String::new(),
                     tool_calls: vec![],
+                    finish_reason: None,
                     usage: None,
                     error: Some(msg),
                     rate_limited,
@@ -1102,10 +1113,15 @@ fn stream_chat_completions(
                 let _ = emit(out, json!({"t": "text", "s": format!("[think] {snippet}")}));
             }
             let tcs = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+            let fr = parsed["choices"][0]["finish_reason"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             return Ok(StreamResult {
                 content: c,
                 reasoning: r,
                 tool_calls: tcs,
+                finish_reason: fr,
                 usage: parsed.get("usage").cloned(),
                 error: None,
                 rate_limited: false,
@@ -1128,6 +1144,7 @@ fn stream_chat_completions(
         content,
         reasoning,
         tool_calls,
+        finish_reason,
         usage,
         error: None,
         rate_limited: false,
@@ -1212,9 +1229,9 @@ fn run_native_inner(args: &[String]) -> Result<()> {
 
     let system_prompt = if writes {
         "You are a thorough, precise senior engineer working inside an isolated workspace.\n\
-         Reason carefully through architecture, edge cases, math/physics tuning, and error handling before writing code.\n\
+         THINKING BUDGET RULE: Keep internal thinking concise (under 250 words per turn). NEVER draft or rehearse full file contents inside your thinking trace — write code directly via tool calls.\n\
          Target files are pre-loaded in the prompt — start editing on Turn 1 without unnecessary read calls.\n\
-         Use `batch_write` (at most 2 files per call) or surgical `edit_file` calls, and use `run_shell`, `api_smoke_test`, or `browser_interact` to click/type/test the live app and verify zero console errors.\n\
+         Use `batch_write` (at most 2 files per call), `write_file`, or surgical `edit_file` calls one or two files per turn, and use `run_shell`, `api_smoke_test`, or `browser_interact` to verify zero console errors.\n\
          Do NOT run `git commit` or `holt check` — the foreman commits and verifies automatically. Reply concisely once done."
     } else {
         "You are a concise, decisive analyst inspecting a read-only repository.\n\
@@ -1238,11 +1255,14 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         "off" | "false" | "0" => use_low_reasoning,
         _ => use_low_reasoning && !writes,
     };
-    let turn_max_tokens: u64 = if writes { 10240 } else { 3072 };
+    let turn_max_tokens: u64 = if writes { 16384 } else { 3072 };
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut last_text = String::new();
+    let mut wrote_any_file = false;
+    let mut truncation_nudges: u32 = 0;
+    let mut empty_build_nudges: u32 = 0;
     let _ = emit(
         &mut out,
         json!({"t": "text", "s": "[think] Reading pre-loaded context and planning edits…"}),
@@ -1324,6 +1344,9 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 let parsed_args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
                 let (ok, label, result_text) =
                     exec_tool(&worktree, fname, &parsed_args, writes, shell);
+                if ok && matches!(fname, "write_file" | "edit_file" | "batch_write") {
+                    wrote_any_file = true;
+                }
                 let mark = if ok { " ✓" } else { " ✗" };
                 let short_kind = fname
                     .strip_suffix("_file")
@@ -1342,6 +1365,53 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                     "content": result_text
                 }));
             }
+            continue;
+        }
+
+        let truncated = res.finish_reason.as_deref() == Some("length")
+            || (content.is_empty() && !res.reasoning.is_empty());
+        if truncated {
+            if truncation_nudges < 2 {
+                truncation_nudges += 1;
+                if truncation_nudges >= 2 && use_low_reasoning {
+                    // Second truncation in a row: disable thinking so the model immediately emits tool calls / output.
+                    disable_thinking = true;
+                }
+                let _ = emit(
+                    &mut out,
+                    json!({"t": "text", "s": format!("[think] Response hit token limit mid-thought (retry {truncation_nudges}/2) — nudging direct tool calls…")}),
+                );
+                messages.push(json!({
+                    "role": "user",
+                    "content": if writes {
+                        "Your previous response was cut off at the token limit during thinking before emitting any tool call. Stop drafting code in your head and immediately call `write_file`, `batch_write` (1-2 files), or `edit_file` for the first file right now."
+                    } else {
+                        "Your previous response was cut off at the token limit during thinking. Stop analyzing and output ONLY the final requested JSON object right now."
+                    }
+                }));
+                continue;
+            }
+            emit(
+                &mut out,
+                json!({"t": "done", "ok": false, "summary": "worker output truncated at token limit before completing edits"}),
+            )?;
+            return Ok(());
+        }
+
+        if writes && !wrote_any_file && empty_build_nudges < 1 {
+            empty_build_nudges += 1;
+            let _ = emit(
+                &mut out,
+                json!({"t": "text", "s": "[think] No files modified yet — prompting worker to apply code edits…"}),
+            );
+            messages.push(json!({
+                "role": "assistant",
+                "content": content
+            }));
+            messages.push(json!({
+                "role": "user",
+                "content": "You finished without modifying any files. Apply the required code and test changes now using `write_file`, `batch_write`, or `edit_file`."
+            }));
             continue;
         }
 
