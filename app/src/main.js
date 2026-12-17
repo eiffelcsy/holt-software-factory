@@ -2086,35 +2086,55 @@ function render(force = false) {
     models: renderModels,
     routing: renderRouting,
   };
+  const sameView = state._lastMainView === state.view;
+  const nextHtml = (pages[state.view] || renderFactory)();
+  if (!force && sameView && nextHtml === state._lastMainHtml) {
+    return;
+  }
   const detailsKey = (el) => el.dataset?.detailsKey || el.querySelector?.('summary')?.textContent?.trim().slice(0, 60) || '';
   if (!state.openDetails) state.openDetails = new Map();
   main.querySelectorAll?.('details')?.forEach((el) => {
     const k = detailsKey(el);
     if (k) state.openDetails.set(`${state.view}:${k}`, Boolean(el.open));
   });
+  const scrollSelector = '[data-scroll-key], textarea, pre, .rail, .tool-feed, .code, .md-body';
   const prevScrolls = new Map();
-  main.querySelectorAll?.('[data-scroll-key]')?.forEach((el) => {
-    const k = el.dataset?.scrollKey;
-    if (k) prevScrolls.set(k, el.scrollTop);
-  });
-  const prevThread = main.querySelector?.('.workspace .thread') || null;
+  const prevWinY = sameView && typeof window !== 'undefined' ? window.scrollY : 0;
+  const prevMainY = sameView ? main.scrollTop : 0;
+  if (sameView) {
+    main.querySelectorAll?.(scrollSelector)?.forEach((el, idx) => {
+      if (el.scrollTop > 0) {
+        const k = el.dataset?.scrollKey || (el.id ? `#${el.id}` : `${el.tagName}:${idx}`);
+        prevScrolls.set(k, el.scrollTop);
+      }
+    });
+  }
+  const prevThread = sameView ? (main.querySelector?.('.workspace .thread') || null) : null;
   const prevScrollTop = prevThread ? prevThread.scrollTop : null;
   const wasNearBottom = prevThread
     ? (prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight) < 40
     : true;
-  main.innerHTML = (pages[state.view] || renderFactory)();
+  state._lastMainHtml = nextHtml;
+  state._lastMainView = state.view;
+  main.innerHTML = nextHtml;
   main.querySelectorAll?.('details')?.forEach((el) => {
     const k = detailsKey(el);
     if (k && state.openDetails.has(`${state.view}:${k}`)) {
       el.open = state.openDetails.get(`${state.view}:${k}`);
     }
   });
-  main.querySelectorAll?.('[data-scroll-key]')?.forEach((el) => {
-    const k = el.dataset?.scrollKey;
-    if (k && prevScrolls.has(k)) {
-      el.scrollTop = prevScrolls.get(k);
+  if (sameView) {
+    main.querySelectorAll?.(scrollSelector)?.forEach((el, idx) => {
+      const k = el.dataset?.scrollKey || (el.id ? `#${el.id}` : `${el.tagName}:${idx}`);
+      if (prevScrolls.has(k)) {
+        el.scrollTop = prevScrolls.get(k);
+      }
+    });
+    main.scrollTop = prevMainY;
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, prevWinY);
     }
-  });
+  }
   const nextThread = main.querySelector?.('.workspace .thread') || null;
   if (nextThread) {
     if (wasNearBottom || prevScrollTop === null) {

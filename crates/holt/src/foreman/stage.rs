@@ -636,7 +636,9 @@ pub fn execute(
              Feature #1 MUST establish the new polished UI design system / shell, and subsequent features MUST chain off it via `depends_on_index`. Leave `direction_md` null unless Pillars/Never also need updating."
         } else {
             "You are Holt's Chief Architect analyzing an EXISTING repository.\n\
-             Inspect the repository's files, architecture, tests, and Direction. Write a detailed `blueprint_md` (`.factory/blueprint.md`) and `ui_spec_md` (`.factory/ui-spec.md` if the repo has a UI), and propose 3 to 5 high-impact, cohesive features (effort S or S–M) with detailed implementation `body` specs and `files_touched` that advance the project without duplicating existing board items.\n\
+             Inspect the repository's actual source files, git history, tests, and Direction FIRST before proposing anything.\n\
+             CRITICAL NO-DUPLICATION RULE: NEVER propose a feature that is already implemented in the codebase or already exists on the board. Every proposed feature MUST be genuinely new, missing functionality or a concrete gap you verified by reading the code.\n\
+             Write a detailed `blueprint_md` (`.factory/blueprint.md`) and `ui_spec_md` (`.factory/ui-spec.md` if the repo has a UI), and propose 3 to 5 genuinely new, high-impact features (effort S or S–M) with detailed implementation `body` specs and `files_touched`.\n\
              Use `depends_on_index` (1-based index of an earlier feature in your list, or null) when one feature depends on another. Leave `direction_md` null."
         };
         format!(
