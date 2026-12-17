@@ -482,13 +482,22 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 })
                 .collect::<Result<_>>()?;
             let mut machine = MachineConfig::load(&core.home)?;
+            let had_input = !workers.is_empty();
+            // Automatically prune any deleted/stale model names from incoming route chains
+            // so removing a model never locks the user out of editing project routes.
+            let mut workers: Vec<String> = workers
+                .into_iter()
+                .filter(|w| {
+                    let agent = w.split(':').next().unwrap_or(w);
+                    machine.agents.contains_key(agent)
+                })
+                .collect();
+            if had_input && workers.is_empty() {
+                anyhow::bail!("route contains unknown model (none of the selected models exist in Models)");
+            }
             let mut machine_changed = false;
             for worker in &workers {
                 let agent = worker.split(':').next().unwrap_or(worker);
-                ensure!(
-                    machine.agents.contains_key(agent),
-                    "route contains unknown model {agent}"
-                );
                 if let Some(a) = machine.agents.get_mut(agent) {
                     if let Some(stages) = &mut a.stages {
                         if !stages.iter().any(|s| s == stage) {
@@ -503,9 +512,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
             let original = std::fs::read_to_string(path.join(crate::config::PATH))?;
             let mut project = crate::config::ProjectConfig::parse(&original)?;
+            // Also prune deleted models from other stages so stale entries never linger.
+            for route_val in project.route.values_mut() {
+                if let crate::config::AgentRoute::Agents(list) = route_val {
+                    list.retain(|w| {
+                        let a = w.split(':').next().unwrap_or(w);
+                        machine.agents.contains_key(a)
+                    });
+                }
+            }
+            project.route.retain(|_, v| {
+                !matches!(v, crate::config::AgentRoute::Agents(list) if list.is_empty())
+            });
+            workers.dedup();
             if workers.is_empty() {
                 project.route.remove(stage);
             } else {

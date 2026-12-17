@@ -2688,11 +2688,13 @@ async function handleAction(el) {
     const curChain = (Array.isArray(state.routes?.[d.pickStage]) && state.routes[d.pickStage].length
       ? state.routes[d.pickStage]
       : [routeModel(d.pickStage)]).map(x => String(x).split(':')[0]);
+    const validAgents = new Set(Object.keys(state.config?.agents || {}));
+    const cleanChain = curChain.filter(m => validAgents.has(m));
     let nextChain;
-    if (curChain.includes(d.pickModel)) {
-      nextChain = curChain.length > 1 ? curChain.filter(m => m !== d.pickModel) : curChain;
+    if (cleanChain.includes(d.pickModel)) {
+      nextChain = cleanChain.length > 1 ? cleanChain.filter(m => m !== d.pickModel) : cleanChain;
     } else {
-      nextChain = [...curChain, d.pickModel];
+      nextChain = [...cleanChain, d.pickModel];
     }
     await api('set_project_route', { project: state.project, stage: d.pickStage, workers: nextChain });
     toast(`${d.pickStage} chain: ${nextChain.join(' → ')}.`);
