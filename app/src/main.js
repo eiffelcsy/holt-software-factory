@@ -500,7 +500,6 @@ function renderFactory() {
   const rightControls = `
     <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center">
       ${dirNeed ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}
-      <button type="button" class="copilot-icon-btn ${state.tab === 'live' && isCopilot ? 'active' : ''}" data-feature="__copilot__" title="Project Copilot (⌘/)" aria-label="Project Copilot">${icon('spark')}${copilotActive ? '<span class="dot blue live"></span>' : ''}</button>
       <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
       <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
       <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
@@ -528,7 +527,14 @@ function renderFactory() {
         <section class="workspace">
           ${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
         </section>
-        ${state.railOpen ? `<aside class="rail" aria-label="Features and live run">
+        ${state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
+          <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
+            <button type="button" class="chat-row copilot-row ${isCopilot ? 'active' : ''}" data-feature="__copilot__" style="border-bottom:0">
+              <span class="agent-avatar brain" style="width:26px;height:26px;flex-shrink:0">${mark}</span>
+              <span class="chat-row-body"><strong>Project Copilot</strong><small>${copilotActive ? 'Working…' : 'Whole project control'}</small></span>
+              <span class="mono muted" style="font-size:10px">⌘/</span>
+            </button>
+          </section>
           <section class="panel chat-list">
             <div class="between pad-head"><h3>Features</h3><span class="mono muted">${visibleItems.length}</span></div>
             <div class="chat-list-items">
@@ -1621,58 +1627,58 @@ function renderDirection() {
   const mem = state.memoryDraft ?? (state.telemetry?.memory || '');
   const gmem = state.globalMemoryDraft ?? (state.telemetry?.global_memory || '');
   const bpRunning = projectRuns().some(r => r.stage === 'blueprint' && activeRunStatus(r.status));
-  return pageHead('Direction', 'The project brief, blueprint, and learned rules guiding every run.', `<button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing…' : 'Analyze blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft brief</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
-    + `<div class="split">
+  return pageHead('Direction', 'The project brief, blueprint, UI spec, and learned rules guiding every run.', `<button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing…' : 'Analyze blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft brief</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
+    + `<div class="stack" style="gap:18px">
         <section class="panel pad">
           <h2>Project brief</h2>
           <p class="quiet" style="font-size:12px;margin-top:6px">Vision, pillars, what to build now, and what never to do.</p>
           <form id="direction-form">
             <label class="sr-only" for="direction-text">Project direction</label>
-            <textarea id="direction-text" class="editor" required>${esc(text)}</textarea>
+            <textarea id="direction-text" class="editor" style="min-height:320px" required>${esc(text)}</textarea>
             <div class="flex" style="margin-top:14px">
               <button type="submit" class="primary small">Save direction</button>
               <span class="muted" style="font-size:11px">Editing pauses the project until approved.</span>
             </div>
           </form>
         </section>
-        <aside class="stack">
-          <div class="panel pad">
-            <div class="between">
-              <h3>Blueprint &amp; roadmap</h3>
-              ${bp ? `<button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button>` : ''}
-            </div>
-            ${bp ? renderStructuredBlueprint(bp) : `<p class="muted" style="font-size:12px;margin-top:10px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
+        <section class="panel pad">
+          <div class="between">
+            <h2>Blueprint &amp; roadmap</h2>
+            ${bp ? `<button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button>` : ''}
           </div>
-          ${uiSpec ? `<div class="panel pad">
-            <div class="between">
-              <h3>UI Design Spec</h3>
-              <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button>
-            </div>
-            ${renderStructuredUiSpec(uiSpec)}
-          </div>` : ''}
-          <div class="panel pad">
-            <h3>Project memory</h3>
-            <p class="quiet" style="font-size:11px;margin-top:4px">Auto-learned rules and review catches injected into every run for this repo.</p>
-            <form id="memory-form" style="margin-top:10px">
+          ${bp ? renderStructuredBlueprint(bp) : `<p class="muted" style="font-size:12px;margin-top:10px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
+        </section>
+        ${uiSpec ? `<section class="panel pad">
+          <div class="between">
+            <h2>UI Design Spec</h2>
+            <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button>
+          </div>
+          ${renderStructuredUiSpec(uiSpec)}
+        </section>` : ''}
+        <details data-details-key="dir-project-memory" class="panel">
+          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Project memory <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Auto-learned rules and review catches for this repo</span></summary>
+          <div class="pad" style="padding-top:4px">
+            <form id="memory-form">
               <label class="sr-only" for="memory-text">Project memory</label>
-              <textarea id="memory-text" name="memory" rows="5" placeholder="- Prefer dark minimal UI with crisp borders">${esc(mem)}</textarea>
+              <textarea id="memory-text" name="memory" rows="4" style="width:100%" placeholder="- Prefer dark minimal UI with crisp borders">${esc(mem)}</textarea>
               <div class="flex" style="margin-top:10px">
                 <button type="submit" class="small subtle">Save memory</button>
               </div>
             </form>
           </div>
-          <div class="panel pad">
-            <h3>Global memory</h3>
-            <p class="quiet" style="font-size:11px;margin-top:4px">Personal standards shared across all projects.</p>
-            <form id="global-memory-form" style="margin-top:10px">
+        </details>
+        <details data-details-key="dir-global-memory" class="panel">
+          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Global memory <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Personal coding &amp; UI standards shared across all projects</span></summary>
+          <div class="pad" style="padding-top:4px">
+            <form id="global-memory-form">
               <label class="sr-only" for="global-memory-text">Global user memory</label>
-              <textarea id="global-memory-text" name="global_memory" rows="4" placeholder="- Keep functions small and readable">${esc(gmem)}</textarea>
+              <textarea id="global-memory-text" name="global_memory" rows="4" style="width:100%" placeholder="- Keep functions small and readable">${esc(gmem)}</textarea>
               <div class="flex" style="margin-top:10px">
                 <button type="submit" class="small subtle">Save global memory</button>
               </div>
             </form>
           </div>
-        </aside>
+        </details>
       </div>`;
 }
 

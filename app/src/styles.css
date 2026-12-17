@@ -293,7 +293,7 @@ a{color:inherit;text-underline-offset:3px}
 .periods button.selected{background:var(--lift);border-color:var(--line)}
 
 .editor{display:block;min-height:240px;width:100%;resize:vertical;background:#201f1d;border:1px solid var(--line);border-radius:6px;padding:16px;line-height:1.8;font-size:12px;font-family:var(--mono);margin-top:12px}
-#direction-text.editor{min-height:max(540px,calc(100vh - 300px))}
+#direction-text.editor{min-height:320px}
 .field{display:block;font-size:12px;margin-bottom:16px}
 .field span{display:block;color:var(--quiet);font-size:11px;margin-bottom:6px}
 .field input,.field select,.field textarea{width:100%;border:1px solid var(--line);border-radius:3px;background:#201f1d;padding:9px 10px}
