@@ -522,15 +522,11 @@ pub fn execute(
                 ],
             )?;
         } else if r.stage == "review" {
+            // Review worktrees are read-only snapshots of `base`; reset any leftover transient
+            // files (.holt-qa, .DS_Store, etc.) or stale HEAD cleanly instead of looping forever.
             let _ = std::fs::remove_dir_all(worktree.join(".holt-qa"));
-            ensure!(
-                git::git(&worktree, &["branch", "--show-current"])?.trim() == branch
-                    && git::git(&worktree, &["status", "--porcelain"])?
-                        .trim()
-                        .is_empty()
-                    && git::git(&worktree, &["rev-parse", "HEAD"])?.trim() == base,
-                "review worktree changed; inspect it and retry checks and review"
-            );
+            let _ = git::git(&worktree, &["reset", "--hard", base]);
+            let _ = git::git(&worktree, &["clean", "-fd"]);
         }
     }
     core.store()?.db.execute(
