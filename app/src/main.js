@@ -1455,7 +1455,7 @@ function renderStructuredBlueprint(bp) {
         </div>`;
       }).join('')}
     </div>
-    <details style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/blueprint.md</summary><pre class="code" style="margin-top:8px;max-height:220px;overflow:auto">${esc(bp)}</pre></details>
+    <details data-details-key="raw-blueprint" style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/blueprint.md</summary><pre class="code" style="margin-top:8px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(bp)}</pre></details>
   `;
 }
 
@@ -1473,7 +1473,7 @@ function renderStructuredUiSpec(uiSpec) {
         ${sec.body ? `<div class="md-body" style="font-size:12.5px">${renderMarkdown(sec.body)}</div>` : ''}
       </div>`).join('')}
     </div>
-    <details style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/ui-spec.md</summary><pre class="code" style="margin-top:8px;max-height:220px;overflow:auto">${esc(uiSpec)}</pre></details>
+    <details data-details-key="raw-ui-spec" style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/ui-spec.md</summary><pre class="code" style="margin-top:8px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(uiSpec)}</pre></details>
   `;
 }
 
@@ -1555,50 +1555,72 @@ function renderDirection() {
 function renderWorkflow() {
   const wf = state.telemetry?.workflow || { profile: 'auto', default_recipe: 'fast', keep_code_on_retry: true, preview_before_release: true, merge_low_risk_after_checks: true, review_failure_policy: 'retry_keep_code' };
   const rev = state.telemetry?.review_config || { timeout_seconds: 120, fast_track_low_risk: true };
-  const prev = state.telemetry?.preview || {};
   const maxW = state.config?.limits?.max_parallel_runs || 2;
   const researchOn = Boolean(state.telemetry?.research_config);
   const detected = state.telemetry?.detected_profile || 'web';
   const activeProfile = wf.profile === 'auto' ? detected : wf.profile;
   const wfText = state.workflowDraft ?? (state.telemetry?.workflow_prompt || '');
   const saved = Boolean(state.telemetry?.workflow_prompt_saved);
+  const curRecipe = wf.default_recipe || 'fast';
+  const curTimeout = Number(rev.timeout_seconds ?? 120);
+  const curAutonomy = state.config?.autonomy || 'split';
 
   const analyzing = projectRuns().some(r => r.stage === 'workflow' && activeRunStatus(r.status));
-  const modeLabel = wf.default_recipe === 'straight' ? 'Straight through (test yourself)' : wf.default_recipe === 'careful' ? 'Detailed (full review loop)' : 'Fast-track (1 focused review)';
+  const modeLabel = curRecipe === 'straight' ? 'Straight through' : curRecipe === 'careful' ? 'Detailed review' : 'Fast-track (1 review)';
   return pageHead(
     'Workflow. <span class="serif">Fast by default.</span>',
-    'Built-in fast single-pass workflow delegates planning to your smart brain and coding to your cheapest available model.',
+    'Smart planner scopes the blueprint and UI foundation; fast workhorse handles implementation and ships cleanly.',
     tag(modeLabel, 'blue')
   )
     + `<section class="panel pad">
-        <div class="between">
+        <div class="between" style="flex-wrap:wrap;gap:10px">
           <div>
             <span class="eyebrow">Default feature harness · ${esc(activeProfile)}</span>
             <h2 style="font-size:20px;margin-top:6px">Smart planner → Cheap workhorse → Fast ship</h2>
           </div>
-          ${saved ? tag('Custom prompt active', 'green') : tag('Using built-in default')}
+          ${saved ? tag('Custom prompt active', 'green') : tag('Built-in default')}
         </div>
-        <div class="workflow-line">${['Scope', 'Build', 'Local checks', wf.default_recipe === 'straight' ? 'Auto-merge' : wf.default_recipe === 'careful' ? 'Full review' : '1 Focused review', 'Preview'].map((s, i) => `${i ? '<span class="wf-edge"></span>' : ''}<div class="workflow-stage"><span class="circle">${i === 4 ? icon('external') : i === 2 ? icon('check') : String(i + 1).padStart(2, '0')}</span>${s}<small>${[routeModel('plan'), routeModel('build'), 'LOCAL RUNNER', wf.default_recipe === 'straight' ? 'FAST-TRACK' : routeModel('review'), 'YOU'][i]}</small></div>`).join('')}</div>
+        <div class="workflow-line">${['Scope', 'Build', 'Local checks', curRecipe === 'straight' ? 'Auto-merge' : curRecipe === 'careful' ? 'Full review' : '1 Focused review', 'Preview'].map((s, i) => `${i ? '<span class="wf-edge"></span>' : ''}<div class="workflow-stage"><span class="circle">${i === 4 ? icon('external') : i === 2 ? icon('check') : String(i + 1).padStart(2, '0')}</span>${s}<small>${[routeModel('plan'), routeModel('build'), 'LOCAL RUNNER', curRecipe === 'straight' ? 'FAST-TRACK' : routeModel('review'), 'YOU'][i]}</small></div>`).join('')}</div>
       </section>
       <div class="split section-space">
         <section class="panel pad">
-          <h3>Keep work moving</h3>
-          <div class="setting-row"><div><strong>Review & merge mode</strong><small>Choose how features ship after local checks pass: straight to preview, 1 focused review, or a full review loop.</small></div><select aria-label="Review and merge mode" data-wf-str-select="default_recipe">${[['straight', 'Straight through (test yourself)'], ['fast', 'Fast-track (1 focused review)'], ['careful', 'Detailed (full review loop)']].map(([v, l]) => `<option value="${v}" ${(wf.default_recipe || 'fast') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div class="setting-row"><div><strong>Focused review time budget</strong><small>When it expires, escalate to owner review or fallback. Never auto-approves.</small></div><select aria-label="Review time budget" data-wf-select="review_timeout_seconds">${[[120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes'], [0, 'No timeout']].map(([v, l]) => `<option value="${v}" ${Number(rev.timeout_seconds) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div class="setting-row"><div><strong>Keep completed code on retry</strong><small>Retry a failed check or review without throwing away the build.</small></div>${toggle('Keep code on retry', wf.keep_code_on_retry, 'keep_code_on_retry')}</div>
-          <div class="setting-row"><div><strong>Preview before release</strong><small>Offer one-click branch preview before shipping.</small></div>${toggle('Preview before release', wf.preview_before_release, 'preview_before_release')}</div>
+          <div class="between" style="margin-bottom:6px"><h3>Execution &amp; review</h3><span class="mono muted" style="font-size:10px">PIPELINE</span></div>
+          <div class="setting-row">
+            <div><strong>Review & merge mode</strong><small>How features ship after local checks pass.</small></div>
+            <div class="seg-group" role="group" aria-label="Review and merge mode">
+              ${[['straight', 'Straight'], ['fast', 'Fast-track'], ['careful', 'Detailed']].map(([v, l]) => `<button type="button" class="seg-btn ${curRecipe === v ? 'active' : ''}" data-wf-recipe="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row">
+            <div><strong>Review time budget</strong><small>Escalate stalled reviews instead of waiting forever.</small></div>
+            <div class="seg-group" role="group" aria-label="Review time budget">
+              ${[[120, '2m'], [300, '5m'], [600, '10m'], [0, 'Off']].map(([v, l]) => `<button type="button" class="seg-btn ${curTimeout === v ? 'active' : ''}" data-wf-timeout="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row"><div><strong>Keep completed code on retry</strong><small>Retry a failed check or review without discarding work.</small></div>${toggle('Keep code on retry', wf.keep_code_on_retry, 'keep_code_on_retry')}</div>
+          <div class="setting-row"><div><strong>Preview before release</strong><small>Offer one-click live dev server preview before shipping.</small></div>${toggle('Preview before release', wf.preview_before_release, 'preview_before_release')}</div>
         </section>
         <section class="panel pad">
-          <h3>Autonomy, on your terms</h3>
-          <div class="setting-row"><div><strong>Autonomy mode</strong><small>Full enables automatic next-wave idea discovery and unattended API runs; Split waits for your click.</small></div><select aria-label="Autonomy mode" id="wf-autonomy-select">${[['full', 'Full (autonomous)'], ['split', 'Split (manual brain)']].map(([v, l]) => `<option value="${v}" ${(state.config?.autonomy || 'split') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div class="setting-row"><div><strong>Discover next-wave ideas automatically</strong><small>Propose 3–5 small features from direction.md when fewer than 3 ideas are waiting.</small></div>${toggle('Auto research', researchOn, 'research_enabled')}</div>
-          <div class="setting-row"><div><strong>Maximum parallel workers</strong><small>Global cap across build and stage runs (currently ${maxW}).</small></div><select aria-label="Maximum workers" id="max-workers-select">${[1, 2, 4, 8, 16].map(n => `<option value="${n}" ${maxW === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="between" style="margin-bottom:6px"><h3>Autonomy &amp; concurrency</h3><span class="mono muted" style="font-size:10px">CAPACITY</span></div>
+          <div class="setting-row">
+            <div><strong>Autonomy mode</strong><small>Full runs unattended next-wave discovery; Split waits for your approval.</small></div>
+            <div class="seg-group" role="group" aria-label="Autonomy mode">
+              ${[['full', 'Full (auto)'], ['split', 'Split (manual)']].map(([v, l]) => `<button type="button" class="seg-btn ${curAutonomy === v ? 'active' : ''}" data-autonomy-set="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row"><div><strong>Auto next-wave discovery</strong><small>Automatically propose 4 high-impact upgrades when planned work finishes.</small></div>${toggle('Auto research', researchOn, 'research_enabled')}</div>
+          <div class="setting-row">
+            <div><strong>Parallel workers</strong><small>Max concurrent build &amp; stage workers across projects.</small></div>
+            <div class="seg-group" role="group" aria-label="Maximum parallel workers">
+              ${[1, 2, 4, 8, 16].map(n => `<button type="button" class="seg-btn ${maxW === n ? 'active' : ''}" data-workers-set="${n}">${n}</button>`).join('')}
+            </div>
+          </div>
         </section>
       </div>
-      <details class="section-space panel">
-        <summary style="padding:16px 20px;cursor:pointer;font-size:12px">Craft skills &amp; tools <span class="muted" style="font-size:11px;margin-left:8px">${(state.telemetry?.skills || []).length} auto-matched skill(s) · generate_image, ask_frontier, fetch_url, api_smoke_test, headless Chrome</span></summary>
+      <details data-details-key="wf-skills" class="section-space panel">
+        <summary style="padding:16px 20px;cursor:pointer;font-size:12px">Craft skills &amp; tools <span class="muted" style="font-size:11px;margin-left:8px">${(state.telemetry?.skills || []).length} auto-matched skill(s) · generate_image, browser_interact, ask_frontier, api_smoke_test</span></summary>
         <div class="pad">
-          <p class="quiet" style="font-size:12px;margin-bottom:12px">Skills in <code>~/.holt/skills/</code> are automatically injected into every blueprint, plan, and build run alongside <code>generate_image</code> (powered by Antigravity), <code>search_web</code>, and headless Chrome smoke checks.</p>
+          <p class="quiet" style="font-size:12px;margin-bottom:12px">Skills in <code>~/.holt/skills/</code> are automatically injected into every blueprint, plan, and build run alongside <code>generate_image</code>, <code>browser_interact</code>, <code>search_web</code>, and headless Chrome Vision QA.</p>
           <div class="stack" style="gap:10px;margin-bottom:14px">
             ${(state.telemetry?.skills || []).map(sk => `<div class="spec-card">
               <div class="between" style="margin-bottom:6px"><strong class="mono">${esc(sk.name)}.md</strong><button type="button" class="small ghost" data-action="edit-skill" data-name="${esc(sk.name)}">Edit</button></div>
@@ -1608,39 +1630,22 @@ function renderWorkflow() {
           <button type="button" class="small subtle" data-action="edit-skill" data-name="">${icon('plus')} New skill</button>
         </div>
       </details>
-      <details class="section-space panel" ${saved || analyzing ? 'open' : ''}>
+      <details data-details-key="wf-custom-prompt" class="section-space panel" ${saved || analyzing ? 'open' : ''}>
         <summary style="padding:16px 20px;cursor:pointer;font-size:12px">Customise workflow prompt (optional) <span class="muted" style="font-size:11px;margin-left:8px">${saved ? '.factory/workflow.md active' : 'Generate with planner or paste your own'}</span></summary>
         <div class="pad">
-          <div class="between" style="margin-bottom:12px">
+          <div class="between" style="margin-bottom:12px;flex-wrap:wrap;gap:10px">
             <p class="quiet" style="font-size:12px">Leave blank to use Holt's built-in fast workflow, or let your smart planner draft a custom prompt from <code>direction.md</code> and your codebase.</p>
             <button type="button" class="subtle small inline" data-action="analyze-workflow" ${analyzing ? 'disabled' : ''}>${icon('spark')} ${analyzing ? 'Planner analyzing…' : 'Generate with planner'}</button>
           </div>
           <form id="workflow-prompt-form">
             <label class="sr-only" for="workflow-prompt-text">Custom workflow prompt</label>
-            <textarea id="workflow-prompt-text" class="editor" style="min-height:180px" placeholder="Optional: paste custom workflow instructions or click Generate with planner…">${esc(wfText)}</textarea>
+            <textarea id="workflow-prompt-text" class="editor" style="min-height:200px" placeholder="Optional: paste custom workflow instructions or click Generate with planner…">${esc(wfText)}</textarea>
             <div class="flex" style="margin-top:12px">
               <button type="submit" class="primary small">Save custom prompt</button>
               <span class="muted" style="font-size:11px">Saved to .factory/workflow.md and injected into every planning run.</span>
             </div>
           </form>
         </div>
-      </details>
-      <details class="section-space panel">
-        <summary style="padding:16px 20px;cursor:pointer;font-size:12px">Developer controls <span class="muted" style="font-size:11px;margin-left:8px">Project profile override, preview command, merge policy</span></summary>
-        <form id="dev-workflow-form" class="pad">
-          <div class="split">
-            <div>
-              <label class="field"><span>Project profile</span><select name="profile">${[['auto', `Auto (${detected})`], ['web', 'Web application'], ['api', 'API or service'], ['cli', 'CLI / Rust / Library'], ['mobile', 'Mobile application']].map(([v, l]) => `<option value="${v}" ${wf.profile === v ? 'selected' : ''}>${l}</option>`).join('')}</select><small>Planner adapts micro-specs, tests, and preview steps to this profile.</small></label>
-              <label class="field"><span>Preview command (optional)</span><input name="preview_command" value="${esc(prev.command || '')}" placeholder="e.g. npm run dev or open index.html"><small>Runs inside the feature's worktree when you click Try the feature.</small></label>
-              <label class="field"><span>Preview URL (optional)</span><input name="preview_url" value="${esc(prev.url || '')}" placeholder="e.g. http://127.0.0.1:5173"></label>
-            </div>
-            <div>
-              <label class="field"><span>Merge policy</span><select name="git_merge">${[['local', 'Local checks + merge to main'], ['pr', 'GitHub pull request (requires host adapter)']].map(([v, l]) => `<option value="${v}" ${(state.telemetry?.git_merge || 'local') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-              <label class="field"><span>Review failure recovery</span><select name="review_failure_policy">${[['retry_keep_code', 'Retry review, keep implementation'], ['ask_owner', 'Ask me for a decision']].map(([v, l]) => `<option value="${v}" ${wf.review_failure_policy === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-            </div>
-          </div>
-          <button type="submit" class="primary small">Save developer settings</button>
-        </form>
       </details>`;
 }
 
@@ -1843,12 +1848,24 @@ function render(force = false) {
     models: renderModels,
     routing: renderRouting,
   };
+  const detailsKey = (el) => el.dataset?.detailsKey || el.querySelector?.('summary')?.textContent?.trim().slice(0, 60) || '';
+  if (!state.openDetails) state.openDetails = new Map();
+  main.querySelectorAll?.('details')?.forEach((el) => {
+    const k = detailsKey(el);
+    if (k) state.openDetails.set(`${state.view}:${k}`, Boolean(el.open));
+  });
   const prevThread = main.querySelector?.('.workspace .thread') || null;
   const prevScrollTop = prevThread ? prevThread.scrollTop : null;
   const wasNearBottom = prevThread
     ? (prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight) < 40
     : true;
   main.innerHTML = (pages[state.view] || renderFactory)();
+  main.querySelectorAll?.('details')?.forEach((el) => {
+    const k = detailsKey(el);
+    if (k && state.openDetails.has(`${state.view}:${k}`)) {
+      el.open = state.openDetails.get(`${state.view}:${k}`);
+    }
+  });
   const nextThread = main.querySelector?.('.workspace .thread') || null;
   if (nextThread) {
     if (wasNearBottom || prevScrollTop === null) {
@@ -2243,7 +2260,30 @@ async function handleAction(el) {
   if (d.routingStage) { state.routingStage = d.routingStage; render(true); return; }
   if (d.wfRecipe) {
     await api('set_project_workflow', { project: state.project, default_recipe: d.wfRecipe });
-    toast(`Workflow recipe set to ${d.wfRecipe}.`);
+    toast(`Workflow mode set to ${d.wfRecipe}.`);
+    await refresh();
+    return;
+  }
+  if (d.wfTimeout !== undefined) {
+    await api('set_project_workflow', { project: state.project, review_timeout_seconds: Number(d.wfTimeout) });
+    toast(Number(d.wfTimeout) ? `Review budget set to ${Math.round(Number(d.wfTimeout) / 60)}m.` : 'Review timeout disabled.');
+    await refresh();
+    return;
+  }
+  if (d.autonomySet) {
+    const cfg = structuredClone(state.config);
+    cfg.autonomy = d.autonomySet;
+    await api('write_machine_config', cfg);
+    toast(`Autonomy mode set to ${d.autonomySet}.`);
+    await refresh();
+    return;
+  }
+  if (d.workersSet) {
+    const cfg = structuredClone(state.config);
+    cfg.limits = cfg.limits || {};
+    cfg.limits.max_parallel_runs = Number(d.workersSet);
+    await api('write_machine_config', cfg);
+    toast(`Max parallel workers set to ${d.workersSet}.`);
     await refresh();
     return;
   }
@@ -2640,6 +2680,14 @@ async function handleAction(el) {
     `, `<button type="button" class="primary small" data-action="close-modal">Got it</button>`);
   }
 }
+
+document.addEventListener('toggle', e => {
+  const el = e.target;
+  if (!el || el.tagName !== 'DETAILS') return;
+  if (!state.openDetails) state.openDetails = new Map();
+  const k = el.dataset?.detailsKey || el.querySelector?.('summary')?.textContent?.trim().slice(0, 60) || '';
+  if (k) state.openDetails.set(`${state.view}:${k}`, Boolean(el.open));
+}, true);
 
 document.addEventListener('click', e => {
   const el = e.target.closest('button,[data-feature],[data-select-project],[data-action]');
