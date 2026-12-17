@@ -46,9 +46,7 @@ pub struct Foreman {
 }
 impl Foreman {
     pub fn open(home: &Path) -> Result<Arc<Self>> {
-        std::fs::create_dir_all(home)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+        crate::platform::private_dir(home)?;
         let mut store = Store::open(home)?;
         recovery::recover(&mut store)?;
         Ok(Arc::new(Self {
@@ -130,13 +128,17 @@ pub fn notify_desktop(title: &str, body: &str) {
     if cfg!(test) || !cfg!(target_os = "macos") {
         return;
     }
-    let clean = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
+    let clean = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', " ")
+    };
     let script = format!(
         "display notification \"{}\" with title \"{}\"",
         clean(body),
         clean(title)
     );
-    let _ = std::process::Command::new("osascript")
+    let _ = holt_platform::command("osascript")
         .args(["-e", &script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

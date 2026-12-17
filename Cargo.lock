@@ -278,6 +278,7 @@ dependencies = [
  "anyhow",
  "clap",
  "globset",
+ "holt-platform",
  "jiff",
  "libc",
  "rusqlite",
@@ -293,9 +294,19 @@ name = "holt-adapters"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "holt-platform",
  "serde_json",
  "tempfile",
  "url",
+]
+
+[[package]]
+name = "holt-platform"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

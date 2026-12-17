@@ -351,11 +351,17 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
         "plan" => drop(serde_json::from_value::<Plan>(value.clone())?),
         "workflow" => {
             let wf: WorkflowPrompt = serde_json::from_value(value.clone())?;
-            ensure!(!wf.workflow_md.trim().is_empty(), "workflow_md cannot be empty");
+            ensure!(
+                !wf.workflow_md.trim().is_empty(),
+                "workflow_md cannot be empty"
+            );
         }
         "blueprint" => {
             let bp: BlueprintOutput = serde_json::from_value(value.clone())?;
-            ensure!(!bp.blueprint_md.trim().is_empty(), "blueprint_md cannot be empty");
+            ensure!(
+                !bp.blueprint_md.trim().is_empty(),
+                "blueprint_md cannot be empty"
+            );
             ensure!(
                 !bp.features.is_empty() && bp.features.len() <= 10,
                 "blueprint requires 1 to 10 features"
@@ -363,8 +369,14 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
         }
         "kickoff" => {
             let ko: KickoffOutput = serde_json::from_value(value.clone())?;
-            ensure!(!ko.summary.trim().is_empty(), "kickoff summary cannot be empty");
-            ensure!(!ko.recommended_features.is_empty(), "kickoff needs recommended features");
+            ensure!(
+                !ko.summary.trim().is_empty(),
+                "kickoff summary cannot be empty"
+            );
+            ensure!(
+                !ko.recommended_features.is_empty(),
+                "kickoff needs recommended features"
+            );
         }
         "research" => drop(serde_json::from_value::<Research>(value.clone())?),
         "prioritise" => drop(serde_json::from_value::<Vec<Priority>>(
@@ -418,13 +430,19 @@ fn schema(stage: &str) -> &'static str {
             r#"{"fit":"how it serves or conflicts with the direction","overlaps":["H-1"],"effort":"S","risks":["..."],"rewrite":"the idea restated as one sharp, buildable sentence"}"#
         }
         "ask" => r#"{"answer":"..."}"#,
-        "copilot" => r#"{"reply":"Clear, concise response explaining what you found and what actions you took.","actions":[]}"#,
+        "copilot" => {
+            r#"{"reply":"Clear, concise response explaining what you found and what actions you took.","actions":[]}"#
+        }
         "plan" => {
             r#"{"done_when":["verifiable outcome"],"steps":[{"n":1,"title":"contained step","effort":"S","irreversible":null,"owner":false}],"files_touched":["src/app.js"],"body":"short design"}"#
         }
         "workflow" => r##"{"workflow_md":"# Project Workflow & System Prompt\n..."}"##,
-        "blueprint" => r##"{"blueprint_md":"# Project Blueprint\n...","ui_spec_md":"# UI Design System & Spec\n...","direction_md":null,"features":[{"title":"...","body":"...","impact":"H","effort":"S","pillar":null,"depends_on_index":null,"files_touched":["index.html","css/app.css"]}]}"##,
-        "kickoff" => r##"{"summary":"1-sentence product positioning","ui_direction":"Specific palette, typography, layout structure and aesthetic feel","phases":[{"phase":1,"name":"UI Foundation & Core Shell","goal":"..."}],"recommended_features":[{"title":"...","why":"Why this makes the product great","phase":1,"recommended":true}]}"##,
+        "blueprint" => {
+            r##"{"blueprint_md":"# Project Blueprint\n...","ui_spec_md":"# UI Design System & Spec\n...","direction_md":null,"features":[{"title":"...","body":"...","impact":"H","effort":"S","pillar":null,"depends_on_index":null,"files_touched":["index.html","css/app.css"]}]}"##
+        }
+        "kickoff" => {
+            r##"{"summary":"1-sentence product positioning","ui_direction":"Specific palette, typography, layout structure and aesthetic feel","phases":[{"phase":1,"name":"UI Foundation & Core Shell","goal":"..."}],"recommended_features":[{"title":"...","why":"Why this makes the product great","phase":1,"recommended":true}]}"##
+        }
         "direction" => {
             r#"{"vision":"...","pillars":[{"name":"clarity","description":"..."}],"now":"...","never":"...","questions":[]}"#
         }
@@ -730,9 +748,10 @@ pub fn execute(
             .as_ref()
             .map(|c| c.workflow.default_recipe.as_str())
             .unwrap_or("fast");
-        let workflow_prompt = std::fs::read_to_string(repo.join(crate::config::WORKFLOW_PROMPT_PATH))
-            .ok()
-            .unwrap_or_default();
+        let workflow_prompt =
+            std::fs::read_to_string(repo.join(crate::config::WORKFLOW_PROMPT_PATH))
+                .ok()
+                .unwrap_or_default();
         let blueprint_doc = std::fs::read_to_string(repo.join(crate::config::BLUEPRINT_PATH))
             .ok()
             .unwrap_or_default();
@@ -1085,13 +1104,29 @@ fn apply(
         "blueprint" => {
             crate::check::stale::no_time_estimate(&serde_json::to_string(&value)?)?;
             let bp: BlueprintOutput = serde_json::from_value(value)?;
-            ensure!(!bp.blueprint_md.trim().is_empty(), "blueprint_md cannot be empty");
-            ensure!(!bp.features.is_empty() && bp.features.len() <= 10, "blueprint requires 1 to 10 features");
+            ensure!(
+                !bp.blueprint_md.trim().is_empty(),
+                "blueprint_md cannot be empty"
+            );
+            ensure!(
+                !bp.features.is_empty() && bp.features.len() <= 10,
+                "blueprint requires 1 to 10 features"
+            );
             records::write_atomic(&repo.join(crate::config::BLUEPRINT_PATH), &bp.blueprint_md)?;
-            if let Some(ui_md) = bp.ui_spec_md.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(ui_md) = bp
+                .ui_spec_md
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 records::write_atomic(&repo.join(crate::config::UI_SPEC_PATH), ui_md)?;
             }
-            if let Some(dir_md) = bp.direction_md.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(dir_md) = bp
+                .direction_md
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if records::direction::Direction::parse(dir_md).is_ok() {
                     records::write_atomic(&repo.join(".factory/direction.md"), dir_md)?;
                 }
@@ -1127,9 +1162,8 @@ fn apply(
                 }
                 // For small 1-2 phase blueprints with explicit files & spec, skip the redundant
                 // per-feature `plan` LLM call and go straight to `Planned` with a 1-step build.
-                let preplanned = fast_plan
-                    && !item.files_touched.is_empty()
-                    && !feat.body.trim().is_empty();
+                let preplanned =
+                    fast_plan && !item.files_touched.is_empty() && !feat.body.trim().is_empty();
                 if preplanned {
                     let files_hint = item
                         .files_touched
@@ -1171,8 +1205,14 @@ fn apply(
         }
         "workflow" => {
             let wf: WorkflowPrompt = serde_json::from_value(value)?;
-            ensure!(!wf.workflow_md.trim().is_empty(), "workflow_md cannot be empty");
-            records::write_atomic(&repo.join(crate::config::WORKFLOW_PROMPT_PATH), &wf.workflow_md)?;
+            ensure!(
+                !wf.workflow_md.trim().is_empty(),
+                "workflow_md cannot be empty"
+            );
+            records::write_atomic(
+                &repo.join(crate::config::WORKFLOW_PROMPT_PATH),
+                &wf.workflow_md,
+            )?;
         }
         "direction" => {
             let get = |key: &str| -> Result<&str> {
@@ -1369,7 +1409,19 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             |r| r.get(0),
         )?;
         // Questions change no records, so the owner gets an answer even while paused.
-        if paused && !matches!(r.stage.as_str(), "direction" | "workflow" | "blueprint" | "kickoff" | "take" | "ask" | "copilot" | "diagnose") {
+        if paused
+            && !matches!(
+                r.stage.as_str(),
+                "direction"
+                    | "workflow"
+                    | "blueprint"
+                    | "kickoff"
+                    | "take"
+                    | "ask"
+                    | "copilot"
+                    | "diagnose"
+            )
+        {
             core.waiting(r.id, "Waiting: project is paused")?;
             continue;
         }
@@ -1649,9 +1701,16 @@ fn execute_one_copilot_action(
             }
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(repo, false)?;
-            super::run::commit(repo, &format!("Copilot: complete {id}/{step_n}"), &[".factory"])?;
-            core.store()?
-                .event(Some(project), "copilot_action", &format!("complete_step {id}/{step_n}"))?;
+            super::run::commit(
+                repo,
+                &format!("Copilot: complete {id}/{step_n}"),
+                &[".factory"],
+            )?;
+            core.store()?.event(
+                Some(project),
+                "copilot_action",
+                &format!("complete_step {id}/{step_n}"),
+            )?;
             core.notify();
             Ok(format!("Marked {id} step {step_n} done"))
         }
@@ -1664,7 +1723,10 @@ fn execute_one_copilot_action(
             let raw = std::fs::read_to_string(&full)?;
             let body = records::frontmatter::split(&raw)?.1.to_string();
             let mut item = Item::parse(&raw)?;
-            let has_built = item.steps.iter().any(|s| matches!(s.status, Status::Built | Status::Shipped));
+            let has_built = item
+                .steps
+                .iter()
+                .any(|s| matches!(s.status, Status::Built | Status::Shipped));
             for s in &mut item.steps {
                 if s.owner {
                     s.owner = false;
@@ -1684,8 +1746,11 @@ fn execute_one_copilot_action(
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(repo, false)?;
             super::run::commit(repo, &format!("Copilot: unblock {id}"), &[".factory"])?;
-            core.store()?
-                .event(Some(project), "copilot_action", &format!("unblock_item {id}"))?;
+            core.store()?.event(
+                Some(project),
+                "copilot_action",
+                &format!("unblock_item {id}"),
+            )?;
             core.notify();
             Ok(format!("Unblocked {id} (status: {})", item.status.as_str()))
         }
@@ -1699,7 +1764,8 @@ fn execute_one_copilot_action(
             let lock = core.repo_lock(project)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             super::owner::clean_main(repo)?;
-            let id = records::item::new(repo, title.to_string(), Kind::Idea, "copilot".to_string())?;
+            let id =
+                records::item::new(repo, title.to_string(), Kind::Idea, "copilot".to_string())?;
             if !body.is_empty() && body != title {
                 let full = repo.join(format!(".factory/items/{id}.md"));
                 let parsed = Item::parse(&std::fs::read_to_string(&full)?)?;
@@ -1709,9 +1775,14 @@ fn execute_one_copilot_action(
             super::run::commit(repo, &format!("Copilot: add {id}"), &[".factory"])?;
             if kind == "create_and_build" {
                 let run_id = enqueue_owner(core, project, &id, "plan", &json!({}))?;
-                core.store()?
-                    .event(Some(project), "copilot_action", &format!("create_and_build {id}"))?;
-                Ok(format!("Created {id} ({title}) and started planning (run #{run_id})"))
+                core.store()?.event(
+                    Some(project),
+                    "copilot_action",
+                    &format!("create_and_build {id}"),
+                )?;
+                Ok(format!(
+                    "Created {id} ({title}) and started planning (run #{run_id})"
+                ))
             } else {
                 core.store()?
                     .event(Some(project), "copilot_action", &format!("add_idea {id}"))?;
@@ -1721,8 +1792,11 @@ fn execute_one_copilot_action(
         "approve_idea" => {
             let id = item_id()?;
             let run_id = enqueue_owner(core, project, id, "plan", &json!({}))?;
-            core.store()?
-                .event(Some(project), "copilot_action", &format!("approve_idea {id}"))?;
+            core.store()?.event(
+                Some(project),
+                "copilot_action",
+                &format!("approve_idea {id}"),
+            )?;
             Ok(format!("Approved {id} and queued planning (run #{run_id})"))
         }
         "tweak_item" => {
@@ -1760,13 +1834,23 @@ fn execute_one_copilot_action(
             body.push_str(&format!("\n\nCopilot tweak (step {next_n}): {note}\n"));
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(repo, false)?;
-            super::run::commit(repo, &format!("Copilot: tweak {id}/{next_n}"), &[".factory"])?;
+            super::run::commit(
+                repo,
+                &format!("Copilot: tweak {id}/{next_n}"),
+                &[".factory"],
+            )?;
             let store = core.store()?;
             let run_id = store.enqueue(project, id, next_n)?;
             store.owner_start(run_id)?;
-            store.event(Some(project), "copilot_action", &format!("tweak_item {id}/{next_n}"))?;
+            store.event(
+                Some(project),
+                "copilot_action",
+                &format!("tweak_item {id}/{next_n}"),
+            )?;
             core.notify();
-            Ok(format!("Added tweak step {next_n} to {id} and started build #{run_id}"))
+            Ok(format!(
+                "Added tweak step {next_n} to {id} and started build #{run_id}"
+            ))
         }
         "move_item" => {
             let id = item_id()?;
@@ -1782,7 +1866,11 @@ fn execute_one_copilot_action(
             item.status = status;
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(repo, false)?;
-            super::run::commit(repo, &format!("Copilot: move {id} to {status_str}"), &[".factory"])?;
+            super::run::commit(
+                repo,
+                &format!("Copilot: move {id} to {status_str}"),
+                &[".factory"],
+            )?;
             core.notify();
             Ok(format!("Moved {id} to {status_str}"))
         }
@@ -1802,7 +1890,9 @@ fn execute_one_copilot_action(
                 if let Some(pid) = pid {
                     super::recovery::stop(pid, None);
                 }
-                let _ = core.store()?.change(rid, "cancelled", "item deleted by copilot");
+                let _ = core
+                    .store()?
+                    .change(rid, "cancelled", "item deleted by copilot");
             }
             core.store()?.db.execute(
                 "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
@@ -1833,9 +1923,16 @@ fn execute_one_copilot_action(
             }
             {
                 let store = core.store()?;
-                store.db.execute("DELETE FROM lock WHERE run=?1", [run_id])?;
-                store.db.execute("DELETE FROM review WHERE build_run=?1 OR review_run=?1", [run_id])?;
-                store.db.execute("DELETE FROM event WHERE run=?1", [run_id])?;
+                store
+                    .db
+                    .execute("DELETE FROM lock WHERE run=?1", [run_id])?;
+                store.db.execute(
+                    "DELETE FROM review WHERE build_run=?1 OR review_run=?1",
+                    [run_id],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM event WHERE run=?1", [run_id])?;
                 store.db.execute("DELETE FROM run WHERE id=?1", [run_id])?;
             }
             let _ = std::fs::remove_file(core.home.join("requests").join(format!("{run_id}.json")));
@@ -1865,7 +1962,8 @@ fn execute_one_copilot_action(
             if let Some(p) = pid {
                 super::recovery::stop(p, None);
             }
-            core.store()?.change(run_id, "cancelled", "stopped by copilot")?;
+            core.store()?
+                .change(run_id, "cancelled", "stopped by copilot")?;
             core.notify();
             Ok(format!("Stopped run #{run_id}"))
         }
@@ -1874,7 +1972,11 @@ fn execute_one_copilot_action(
                 .as_i64()
                 .or_else(|| act["id"].as_i64())
                 .context("need_id required")?;
-            let choice = if kind == "retry_need" { "retry" } else { "park" };
+            let choice = if kind == "retry_need" {
+                "retry"
+            } else {
+                "park"
+            };
             let store = core.store()?;
             let row: Option<(String, Option<String>, Option<u32>, String)> = store
                 .db
@@ -1908,7 +2010,11 @@ fn execute_one_copilot_action(
                             parsed.status = Status::Parked;
                             let _ = std::fs::write(&full, parsed.render(&body)?);
                             let _ = crate::views::run(repo, false);
-                            let _ = super::run::commit(repo, &format!("Copilot: park {it}"), &[".factory"]);
+                            let _ = super::run::commit(
+                                repo,
+                                &format!("Copilot: park {it}"),
+                                &[".factory"],
+                            );
                         }
                     }
                 }
@@ -1997,7 +2103,8 @@ fn execute_one_copilot_action(
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             super::owner::clean_main(repo)?;
             let mem_path = repo.join(crate::config::MEMORY_PATH);
-            let mut existing = std::fs::read_to_string(&mem_path).unwrap_or_else(|_| "# Project Memory\n".into());
+            let mut existing =
+                std::fs::read_to_string(&mem_path).unwrap_or_else(|_| "# Project Memory\n".into());
             if !existing.ends_with('\n') {
                 existing.push('\n');
             }
@@ -2023,7 +2130,7 @@ fn execute_one_copilot_action(
                 .start_dev_server(project, repo, cmd, url)?;
             let shown_url = proc_val["url"].as_str().unwrap_or("").to_string();
             ensure!(!shown_url.is_empty(), "dev server URL not available yet");
-            let _ = std::process::Command::new("open").arg(&shown_url).spawn();
+            let _ = crate::platform::open(&shown_url);
             Ok(format!("Opened {shown_url} in browser"))
         }
         "browser_test" => {
@@ -2041,7 +2148,7 @@ fn execute_one_copilot_action(
             if let Some(sc) = act["start_command"].as_str() {
                 spec["start_command"] = json!(sc);
             }
-            let mut child = std::process::Command::new("node")
+            let mut child = holt_platform::command("node")
                 .arg(&script_path)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -2054,10 +2161,17 @@ fn execute_one_copilot_action(
             }
             let out = child.wait_with_output()?;
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let parsed: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
+            let parsed: Value = serde_json::from_str(&stdout)
+                .unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
             let ok = parsed["ok"].as_bool().unwrap_or(false);
-            let errs = parsed["consoleErrors"].as_array().map(|a| a.len()).unwrap_or(0);
-            let fails = parsed["failedRequests"].as_array().map(|a| a.len()).unwrap_or(0);
+            let errs = parsed["consoleErrors"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let fails = parsed["failedRequests"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
             let overflow = parsed["overflowX"].as_bool().unwrap_or(false);
             let title = parsed["title"].as_str().unwrap_or("");
             Ok(format!(
@@ -2085,7 +2199,11 @@ fn execute_one_copilot_action(
                 super::run::source_status(repo)?.trim().is_empty(),
                 "commit or stash uncommitted changes before switching branch"
             );
-            let exists = git::git(repo, &["show-ref", "--verify", &format!("refs/heads/{branch}")]).is_ok();
+            let exists = git::git(
+                repo,
+                &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+            )
+            .is_ok();
             if exists {
                 git::git(repo, &["switch", branch])?;
             } else {
@@ -2110,7 +2228,11 @@ fn execute_one_copilot_action(
                         serde_yaml_ng::Value::Mapping(gm),
                     );
                     records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
-                    let _ = super::run::commit(repo, &format!("Copilot: set target branch to {branch}"), &[crate::config::PATH]);
+                    let _ = super::run::commit(
+                        repo,
+                        &format!("Copilot: set target branch to {branch}"),
+                        &[crate::config::PATH],
+                    );
                 }
             }
             core.notify();
@@ -2126,8 +2248,10 @@ fn execute_one_copilot_action(
         }
         "create_pr" => {
             let title = act["title"].as_str().unwrap_or("Holt updates");
-            let body = act["body"].as_str().unwrap_or("Automated changes built by Holt.");
-            let out = std::process::Command::new("gh")
+            let body = act["body"]
+                .as_str()
+                .unwrap_or("Automated changes built by Holt.");
+            let out = holt_platform::command("gh")
                 .args(["pr", "create", "--title", title, "--body", body])
                 .current_dir(repo)
                 .output()
@@ -2144,7 +2268,7 @@ fn execute_one_copilot_action(
             const CDP_JS: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
             let script_path = std::env::temp_dir().join("holt-browser-cdp.mjs");
             std::fs::write(&script_path, CDP_JS)?;
-            let out = std::process::Command::new("node")
+            let out = holt_platform::command("node")
                 .arg(&script_path)
                 .arg("--spec")
                 .arg(&spec_path)
@@ -2152,12 +2276,17 @@ fn execute_one_copilot_action(
                 .output()
                 .context("run node for E2E spec")?;
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let parsed: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
+            let parsed: Value = serde_json::from_str(&stdout)
+                .unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
             let ok = parsed["ok"].as_bool().unwrap_or(false);
             let steps = parsed["steps"].as_array().map_or(0, Vec::len);
             let passed = parsed["steps"]
                 .as_array()
-                .map(|a| a.iter().filter(|s| s["ok"].as_bool() != Some(false)).count())
+                .map(|a| {
+                    a.iter()
+                        .filter(|s| s["ok"].as_bool() != Some(false))
+                        .count()
+                })
                 .unwrap_or(0);
             let errs = parsed["consoleErrors"].as_array().map_or(0, Vec::len);
             Ok(format!(
@@ -2166,7 +2295,7 @@ fn execute_one_copilot_action(
             ))
         }
         "fetch_ci_logs" => {
-            let list = std::process::Command::new("gh")
+            let list = holt_platform::command("gh")
                 .args([
                     "run",
                     "list",
@@ -2193,7 +2322,7 @@ fn execute_one_copilot_action(
             let Some(gh_run_id) = target_id else {
                 return Ok("No GitHub Actions runs found for this repository.".into());
             };
-            let logs = std::process::Command::new("gh")
+            let logs = holt_platform::command("gh")
                 .args(["run", "view", &gh_run_id.to_string(), "--log-failed"])
                 .current_dir(repo)
                 .output()
@@ -2208,20 +2337,20 @@ fn execute_one_copilot_action(
                 .rev()
                 .collect();
             if tail.trim().is_empty() {
-                Ok(format!("GitHub Actions run #{gh_run_id} has no failed step logs."))
+                Ok(format!(
+                    "GitHub Actions run #{gh_run_id} has no failed step logs."
+                ))
             } else {
                 Ok(format!("CI run #{gh_run_id} failed logs:\n{}", tail.trim()))
             }
         }
         "deploy" => {
-            let requested = act["provider"].as_str().unwrap_or("auto").to_ascii_lowercase();
+            let requested = act["provider"]
+                .as_str()
+                .unwrap_or("auto")
+                .to_ascii_lowercase();
             let prod = act["prod"].as_bool().unwrap_or(false);
-            let has_bin = |bin: &str| {
-                std::process::Command::new("which")
-                    .arg(bin)
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-            };
+            let has_bin = |bin: &str| crate::platform::find_executable(bin).is_some();
             let chosen = match requested.as_str() {
                 "vercel" | "cloudflare" | "wrangler" | "fly" | "flyctl" => requested.as_str(),
                 _ => {
@@ -2247,15 +2376,16 @@ fn execute_one_copilot_action(
                     if prod {
                         args.push("--prod");
                     }
-                    std::process::Command::new("vercel")
+                    holt_platform::command("vercel")
                         .args(&args)
                         .current_dir(repo)
                         .output()
                         .context("run vercel")?
                 }
                 "cloudflare" | "wrangler" => {
-                    if repo.join("wrangler.toml").is_file() || repo.join("wrangler.jsonc").is_file() {
-                        std::process::Command::new("wrangler")
+                    if repo.join("wrangler.toml").is_file() || repo.join("wrangler.jsonc").is_file()
+                    {
+                        holt_platform::command("wrangler")
                             .args(["deploy"])
                             .current_dir(repo)
                             .output()
@@ -2268,14 +2398,14 @@ fn execute_one_copilot_action(
                         } else {
                             "."
                         };
-                        std::process::Command::new("wrangler")
+                        holt_platform::command("wrangler")
                             .args(["pages", "deploy", pub_dir, "--project-name", project])
                             .current_dir(repo)
                             .output()
                             .context("run wrangler pages deploy")?
                     }
                 }
-                _ => std::process::Command::new("flyctl")
+                _ => holt_platform::command("flyctl")
                     .args(["deploy"])
                     .current_dir(repo)
                     .output()
@@ -2294,7 +2424,10 @@ fn execute_one_copilot_action(
                 if let Some(u) = live_url {
                     Ok(format!("Deployed live via {chosen}: {u}"))
                 } else {
-                    Ok(format!("Deployed via {chosen}: {}", combined.trim().chars().take(300).collect::<String>()))
+                    Ok(format!(
+                        "Deployed via {chosen}: {}",
+                        combined.trim().chars().take(300).collect::<String>()
+                    ))
                 }
             } else {
                 anyhow::bail!(
@@ -2304,7 +2437,10 @@ fn execute_one_copilot_action(
             }
         }
         "provision_db" => {
-            let provider = act["provider"].as_str().unwrap_or("postgres").to_ascii_lowercase();
+            let provider = act["provider"]
+                .as_str()
+                .unwrap_or("postgres")
+                .to_ascii_lowercase();
             let res = crate::api::provision_database(core, project, repo, &provider)?;
             Ok(res["message"]
                 .as_str()
@@ -2341,7 +2477,11 @@ fn execute_one_copilot_action(
             route_map.insert(
                 serde_yaml_ng::Value::String(stage_name.into()),
                 serde_yaml_ng::Value::Sequence(
-                    models.iter().cloned().map(serde_yaml_ng::Value::String).collect(),
+                    models
+                        .iter()
+                        .cloned()
+                        .map(serde_yaml_ng::Value::String)
+                        .collect(),
                 ),
             );
             map.insert(
@@ -2349,9 +2489,16 @@ fn execute_one_copilot_action(
                 serde_yaml_ng::Value::Mapping(route_map),
             );
             records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
-            let _ = super::run::commit(repo, &format!("Copilot: route {stage_name}"), &[crate::config::PATH]);
+            let _ = super::run::commit(
+                repo,
+                &format!("Copilot: route {stage_name}"),
+                &[crate::config::PATH],
+            );
             core.notify();
-            Ok(format!("Updated `{stage_name}` route to [{}]", models.join(", ")))
+            Ok(format!(
+                "Updated `{stage_name}` route to [{}]",
+                models.join(", ")
+            ))
         }
         "toggle_model" => {
             let agent_name = act["agent"]
@@ -2405,7 +2552,11 @@ fn execute_one_copilot_action(
                 serde_yaml_ng::Value::Mapping(wf),
             );
             records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
-            let _ = super::run::commit(repo, "Copilot: update workflow settings", &[crate::config::PATH]);
+            let _ = super::run::commit(
+                repo,
+                "Copilot: update workflow settings",
+                &[crate::config::PATH],
+            );
             core.notify();
             Ok("Updated project workflow settings".into())
         }

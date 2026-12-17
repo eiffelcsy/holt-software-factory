@@ -10,7 +10,10 @@ CI and release shipping can be enabled per project. Public packaging and product
 
 ## Clone and build
 
-Prerequisites: macOS 11 or newer for the preview app, Rust stable, Cargo, Node.js 22+, Git and Xcode Command Line Tools. The portable `holt` core and its tests also build on Linux, but the native desktop bundle is currently macOS-only. Optional
+Native Windows local preview: see [Windows setup](docs/windows.md). Build with `scripts/build-app.ps1`, then
+open the paused demo with `scripts/start-trial-windows.ps1`; it uses the Windows CLIs and Credential Manager.
+
+Prerequisites for the macOS bundle below: macOS 11 or newer, Rust stable, Cargo, Node.js 22+, Git and Xcode Command Line Tools. The `holt` core and its tests also build on Linux; the separate native Windows preview uses the setup linked above. Optional
 provider CLIs (`codex`, `agy`, `claude`, `gemini`) or an OpenAI-compatible API connection may be used.
 
 ```sh

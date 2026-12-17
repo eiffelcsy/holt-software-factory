@@ -2,6 +2,7 @@
 
 const invoke = (...args) => window.__TAURI__.core.invoke(...args);
 const api = (method, params = {}) => invoke('api', { method, params });
+const credentialStore = /Windows/i.test(globalThis.navigator?.userAgent || '') ? 'Windows Credential Manager' : 'the system credential store';
 const $ = s => document.querySelector(s);
 
 const icons = {
@@ -357,7 +358,7 @@ function renderNav() {
   const dot = $('#connection .dot');
   if (dot) dot.className = `dot ${!state.online ? 'red' : isPaused() ? 'amber' : 'blue'}`;
   const maxW = state.config?.limits?.max_parallel_runs || 2;
-  if ($('#machine-sub')) $('#machine-sub').textContent = !state.online ? 'Start foreman to connect' : `${activeWorkers} / ${maxW} workers · on your Mac`;
+  if ($('#machine-sub')) $('#machine-sub').textContent = !state.online ? 'Start foreman to connect' : `${activeWorkers} / ${maxW} workers · on this computer`;
   const pb = $('#pause-btn');
   if (pb) {
     pb.innerHTML = icon(isPaused() ? 'play' : 'pause');
@@ -2467,7 +2468,7 @@ function openProjectModal(mode = 'new') {
 
 function openProviderModal() {
   showModal('Connect an OpenAI-compatible API', `
-    <p class="quiet" style="font-size:12px;margin-bottom:16px">Your API key is stored in macOS Keychain — never in config files, logs, or Git.</p>
+    <p class="quiet" style="font-size:12px;margin-bottom:16px">Your API key is stored in ${credentialStore}; it stays out of config files, logs, and Git.</p>
     <form id="provider-form">
       <label class="field"><span>Connection name</span><input name="name" required maxlength="64" placeholder="e.g. deepseek-coder" autofocus></label>
       <label class="field"><span>Base URL</span><input name="base_url" type="url" required placeholder="https://api.deepseek.com/v1"></label>
@@ -2478,7 +2479,7 @@ function openProviderModal() {
         <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" placeholder="optional"></label>
       </div>
       <label class="field"><span>Assign to project route</span><select name="route"><option value="build" selected>Build (workhorse)</option><option value="build_review">Build and review</option><option value="plan">Planning only</option><option value="review">Review only</option><option value="0">Save connection only</option></select></label>
-      <button type="submit" class="primary small">Save to Keychain & connect</button>
+      <button type="submit" class="primary small">Save & connect</button>
     </form>
   `);
 }

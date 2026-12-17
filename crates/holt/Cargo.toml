@@ -9,8 +9,8 @@ description = "A lean, agent-agnostic software factory"
 # Dependencies are irreversible changes (SPEC §6): each one is added by the milestone that needs it,
 # as listed in .factory/items/, never ahead of it.
 [dependencies]
+holt-platform = { path = "../platform" }
 rusqlite = { version = "0.38", features = ["bundled"] }
-libc = "0.2"
 jiff = "0.2"
 anyhow = "1.0.105"
 clap = { version = "4.5.61", features = ["derive"] }
@@ -22,3 +22,6 @@ url = "2.5.7"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

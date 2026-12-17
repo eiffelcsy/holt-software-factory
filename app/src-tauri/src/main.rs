@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use serde_json::Value;
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
 use tauri::{Emitter, Manager};
 #[tauri::command]
 fn show_main_now(app: tauri::AppHandle) {
@@ -19,11 +19,11 @@ fn binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .path()
         .resource_dir()
         .map_err(|e| e.to_string())?
-        .join("bin/holt");
+        .join(format!("bin/holt{}", std::env::consts::EXE_SUFFIX));
     if resource.exists() {
         return Ok(resource);
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/holt");
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/release/holt{}", std::env::consts::EXE_SUFFIX));
     if dev.exists() {
         return Ok(dev);
     }
@@ -35,10 +35,15 @@ async fn start_foreman(app: tauri::AppHandle) -> Result<(), String> {
         let binary=binary(&app)?;
         let bin=binary.parent().ok_or("binary folder missing")?;
         let path=std::env::var("PATH").unwrap_or_default();
-        let home=std::env::var("HOME").map_err(|e|e.to_string())?;
+        let home=std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|e|e.to_string())?;
         let app_codex="/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
+        #[cfg(unix)]
         let path=format!("{}:{home}/.cargo/bin:{home}/.local/bin:/usr/local/bin:/opt/homebrew/bin:{app_codex}:{path}",bin.display());
-        let out=Command::new(&binary).args(["foreman","install"]).env("PATH",path).output().map_err(|e|e.to_string())?;
+        #[cfg(windows)]
+        let path=format!("{};{home}\\.cargo\\bin;{home}\\AppData\\Roaming\\npm;{path}",bin.display());
+        #[cfg(windows)]
+        let _ = app_codex;
+        let out=holt::platform::command(&binary).args(["foreman","install"]).env("PATH",path).output().map_err(|e|e.to_string())?;
         if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).into_owned());}
         for _ in 0..50 {if holt::api::call("status",serde_json::json!({})).is_ok(){return Ok(());}std::thread::sleep(std::time::Duration::from_millis(100));}
         Err("Foreman did not start; check ~/.holt/foreman.log".into())
@@ -56,7 +61,7 @@ fn subscribe(app: tauri::AppHandle) {
         loop {
             if let Ok(home) = holt::config::home() {
                 if let Ok(mut stream) =
-                    std::os::unix::net::UnixStream::connect(home.join("holt.sock"))
+                    holt::api::connect_at(&home)
                 {
                     let request =
                         serde_json::json!({"id":1,"method":"subscribe","params":{"after":cursor}});

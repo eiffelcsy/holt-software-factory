@@ -598,6 +598,10 @@ Its other docs get a header (§4.6): DESIGN and REQUIREMENTS are `reference`; AU
 
 ## 15. Roadmap
 
+Native Windows preview (M): keep the owner workflow and adapters on Windows, using owner-only named pipes, Windows process identity/termination, Credential Manager, native CLI discovery and PowerShell commands; build a local Tauri executable with isolated paused trial state. Retain Unix behavior and do not start provider work or publish during setup.
+
+Windows records (S): accept CRLF and optional UTF-8 BOM in record headers, preserving line endings, comments, body and field/step edit offsets.
+
 The canonical milestone plans, implementation detail and acceptance evidence live in
 [.factory/items/](.factory/items/). See the [generated roadmap](.factory/views/roadmap.md),
 [build conventions](docs/building.md) and [code layout](docs/architecture.md).

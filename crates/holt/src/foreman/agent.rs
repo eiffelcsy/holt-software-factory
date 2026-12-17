@@ -1,5 +1,6 @@
 //! Shared external-agent execution: stream logs, usage accounting, caps and timeouts.
 use super::Foreman;
+use crate::platform::CommandExt;
 use crate::{
     adapter::{self, AgentCommand, CommandRequest, Event},
     config::MachineConfig,
@@ -9,9 +10,8 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{mpsc, Arc},
     time::{Duration, Instant},
 };
@@ -30,9 +30,7 @@ impl std::ops::DerefMut for Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if self.1 {
-            unsafe {
-                libc::kill(-(self.0.id() as i32), libc::SIGKILL);
-            }
+            holt_platform::kill_tree(self.0.id(), true);
         }
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -153,13 +151,32 @@ fn run_agent(
         adapter::call(adapter_name, "command", &request)?
     };
     ensure!(!command.argv.is_empty(), "adapter returned empty command");
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = holt_platform::command(std::env::current_exe()?);
     cmd.arg("__worker")
         .current_dir(&worktree)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    for key in ["PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR"] {
+    for key in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "TERM",
+        "TMPDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMDATA",
+    ] {
         if let Some(value) = std::env::var_os(key) {
             cmd.env(key, value);
         }
@@ -205,7 +222,7 @@ fn run_agent(
             }
         }
     }
-    let mut parser_command = Command::new(adapter::executable(adapter_name));
+    let mut parser_command = holt_platform::command(adapter::executable(adapter_name));
     parser_command
         .arg("parse")
         .stdin(Stdio::piped())
@@ -253,9 +270,7 @@ fn run_agent(
     let mut done = false;
     loop {
         if Instant::now() > deadline {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            };
+            holt_platform::kill_tree(pid, true);
             let _ = child.wait();
             let _ = parser.kill();
             let _ = parser.wait();
@@ -300,9 +315,7 @@ fn run_agent(
                             core.store()?.db.execute("INSERT INTO usage(at,run,account,stage,effort,input,output,cache_read,cache_write,units,cost_usd) VALUES(?1,?2,?3,?10,?4,?5,?6,?7,?8,?9,?11)",params![now(),id,run.account,effort,input as i64,output as i64,cache_read as i64,cache_write as i64,units,run.stage,cost])?;
                             let budget = machine.limits.effective_run_tokens();
                             if tokens > budget && budget < 100_000_000 {
-                                unsafe {
-                                    libc::kill(-(pid as i32), libc::SIGKILL);
-                                };
+                                holt_platform::kill_tree(pid, true);
                                 let _ = child.wait();
                                 let _ = parser.kill();
                                 let _ = parser.wait();
@@ -315,10 +328,9 @@ fn run_agent(
                                 summary = s.clone();
                             }
                             let store = core.store()?;
-                            store.db.execute(
-                                "UPDATE run SET summary=?2 WHERE id=?1",
-                                params![id, s],
-                            )?;
+                            store
+                                .db
+                                .execute("UPDATE run SET summary=?2 WHERE id=?1", params![id, s])?;
                             store.db.execute(
                                 "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
                                 params![crate::state::now(), id, project, s],
@@ -414,12 +426,9 @@ pub fn worker() -> Result<()> {
     let mut header = Vec::new();
     let mut byte = [0u8; 1];
     loop {
-        let n = unsafe { libc::read(libc::STDIN_FILENO, byte.as_mut_ptr().cast(), 1) };
+        let n = crate::platform::stdin_byte(&mut byte)?;
         if n == 0 {
             return Ok(());
-        }
-        if n < 0 {
-            return Err(std::io::Error::last_os_error().into());
         }
         if byte[0] == b'\n' {
             break;
@@ -429,7 +438,7 @@ pub fn worker() -> Result<()> {
     }
     let argv: Vec<String> = serde_json::from_slice(&header)?;
     ensure!(!argv.is_empty(), "empty worker command");
-    let error = Command::new(&argv[0])
+    let error = holt_platform::command(&argv[0])
         .args(&argv[1..])
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())

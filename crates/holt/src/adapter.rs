@@ -1,12 +1,12 @@
 //! Vendor-neutral external command protocol. Vendor details live in adapter executables.
+use crate::platform::CommandExt;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    os::unix::process::CommandExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,8 +80,14 @@ pub fn executable(adapter: &str) -> PathBuf {
 }
 fn resolve(dir: Option<&std::path::Path>, adapter: &str) -> PathBuf {
     let sibling = dir
-        .filter(|_| !adapter.contains('/'))
-        .map(|d| d.join(adapter))
+        .filter(|_| !adapter.contains(['/', '\\']))
+        .map(|d| {
+            if std::path::Path::new(adapter).extension().is_none() {
+                d.join(format!("{adapter}{}", std::env::consts::EXE_SUFFIX))
+            } else {
+                d.join(adapter)
+            }
+        })
         .filter(|p| p.is_file());
     sibling.unwrap_or_else(|| PathBuf::from(adapter))
 }
@@ -115,7 +121,7 @@ fn call_bounded_env<T: Serialize, R: serde::de::DeserializeOwned>(
     timeout: Duration,
     env: &[(&str, &str)],
 ) -> Result<R> {
-    let mut command = Command::new(executable(adapter));
+    let mut command = holt_platform::command(executable(adapter));
     command
         .arg(method)
         .process_group(0)
@@ -158,17 +164,13 @@ fn call_bounded_env<T: Serialize, R: serde::de::DeserializeOwned>(
         }
         if start.elapsed() >= timeout {
             timed_out = true;
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            holt_platform::kill_tree(pid, true);
             break child.wait()?;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     // A command adapter must not leave background descendants holding its output pipes.
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
+    holt_platform::kill_tree(pid, true);
     let written = write
         .join()
         .map_err(|_| anyhow::anyhow!("adapter input thread failed"))?;
@@ -194,15 +196,16 @@ fn call_bounded_env<T: Serialize, R: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     #[test]
     fn bare_adapter_names_prefer_the_bundled_sibling() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("holt-agent-x"), "").unwrap();
-        assert_eq!(
-            resolve(Some(d.path()), "holt-agent-x"),
-            d.path().join("holt-agent-x")
-        );
+        let sibling = d
+            .path()
+            .join(format!("holt-agent-x{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&sibling, "").unwrap();
+        assert_eq!(resolve(Some(d.path()), "holt-agent-x"), sibling);
         assert_eq!(
             resolve(Some(d.path()), "holt-agent-y"),
             PathBuf::from("holt-agent-y")
@@ -212,8 +215,19 @@ mod tests {
     #[test]
     fn a_hung_adapter_is_terminated() {
         let d = tempfile::tempdir().unwrap();
-        let script = d.path().join("hung");
-        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        let script = d
+            .path()
+            .join(if cfg!(windows) { "hung.ps1" } else { "hung" });
+        std::fs::write(
+            &script,
+            if cfg!(windows) {
+                "Start-Sleep -Seconds 30\n"
+            } else {
+                "#!/bin/sh\nsleep 30\n"
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = Instant::now();
         let result: Result<serde_json::Value> = call_bounded(

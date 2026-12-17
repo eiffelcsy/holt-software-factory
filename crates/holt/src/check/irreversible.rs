@@ -2,12 +2,7 @@
 use crate::{config::ProjectConfig, git};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::{
-    collections::BTreeSet,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{collections::BTreeSet, io::Write, path::Path, process::Stdio};
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
     pub kind: String,
@@ -16,7 +11,7 @@ pub struct Finding {
     pub fingerprint: String,
 }
 fn hash(text: &str) -> Result<String> {
-    let mut child = Command::new("git")
+    let mut child = holt_platform::command("git")
         .args(["hash-object", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

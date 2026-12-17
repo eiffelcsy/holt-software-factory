@@ -10,7 +10,6 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 const DIR: &str = ".factory/baselines";
 
@@ -357,10 +356,7 @@ pub fn findings(
     for file in files {
         cmd.push_str(&format!(" '{}'", file.replace('\'', r"'\''")));
     }
-    let run = Command::new("sh")
-        .args(["-c", &cmd])
-        .current_dir(repo)
-        .output()?;
+    let run = holt_platform::shell(&cmd).current_dir(repo).output()?;
     let stdout = String::from_utf8_lossy(&run.stdout);
     let found = match parse(f.format, &stdout, repo) {
         Ok(found) if !(found.is_empty() && !run.status.success()) => found,

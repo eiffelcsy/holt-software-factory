@@ -235,9 +235,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 |r| r.get(0),
             )?;
             let mut route = build_route(&core.home, run.id);
-            if route == "build"
-                && config.route.contains_key("ui_build")
-                && is_ui_build(item, step)
+            if route == "build" && config.route.contains_key("ui_build") && is_ui_build(item, step)
             {
                 route = "ui_build".into();
             }

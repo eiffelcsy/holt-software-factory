@@ -217,7 +217,17 @@ pub fn run(repo: &Path, check: bool) -> Result<()> {
     let target = Path::new("../.agents/skills");
     if std::fs::symlink_metadata(&link).is_ok() {
         ensure!(
-            std::fs::read_link(&link).ok().as_deref() == Some(target),
+            std::fs::read_link(&link).ok().as_deref() == Some(target)
+                || (cfg!(windows)
+                    && std::fs::canonicalize(&link)
+                        .ok()
+                        .zip(
+                            std::fs::canonicalize(
+                                link.parent().context("no link parent")?.join(target)
+                            )
+                            .ok()
+                        )
+                        .is_some_and(|(a, b)| a == b)),
             "refusing to replace {} (expected skill symlink)",
             link.display()
         );
@@ -241,7 +251,7 @@ pub fn run(repo: &Path, check: bool) -> Result<()> {
         }
         if std::fs::symlink_metadata(&link).is_err() {
             std::fs::create_dir_all(link.parent().context("no link parent")?)?;
-            std::os::unix::fs::symlink(target, &link)?;
+            crate::platform::directory_link(target, &link)?;
         }
     }
     Ok(())

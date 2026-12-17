@@ -1,0 +1,18 @@
+{
+  "app": {
+    "windows": [{"label":"main","title":"Holt","width":1280,"height":820,"minWidth":960,"minHeight":640,"decorations":true}]
+  },
+  "bundle": {
+    "icon": ["icons/icon.ico"],
+    "targets": ["nsis"],
+    "resources": {
+      "../../target/release/holt.exe": "bin/holt.exe",
+      "../../target/release/holt-agent-codex.exe": "bin/holt-agent-codex.exe",
+      "../../target/release/holt-agent-claude.exe": "bin/holt-agent-claude.exe",
+      "../../target/release/holt-agent-gemini.exe": "bin/holt-agent-gemini.exe",
+      "../../target/release/holt-agent-antigravity.exe": "bin/holt-agent-antigravity.exe",
+      "../../target/release/holt-agent-opencode.exe": "bin/holt-agent-opencode.exe",
+      "../../target/release/holt-host-github.exe": "bin/holt-host-github.exe"
+    }
+  }
+}

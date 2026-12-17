@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -54,7 +54,7 @@ fn normalize(result: &Value, now: u64) -> Value {
 
 fn fetch(executable: &str, timeout: Duration) -> Result<Value> {
     let mut server = Server(
-        Command::new(executable)
+        holt_platform::command(executable)
             .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -120,7 +120,7 @@ fn fetch(executable: &str, timeout: Duration) -> Result<Value> {
 /// `claude -p /usage` is a local command: it reads the account's limits with no model call and no tokens.
 fn claude(executable: &str, timeout: Duration) -> Result<Value> {
     let mut child = Server(
-        Command::new(executable)
+        holt_platform::command(executable)
             .args(["-p", "/usage", "--output-format", "json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -180,7 +180,7 @@ fn claude_windows(text: &str, now: u64, reset: &dyn Fn(&str, &str) -> Option<u64
 /// "Dec 10 at 1:59pm" or "1:59pm" in an IANA zone → unix seconds, through macOS date(1).
 fn reset_unix(when: &str, zone: &str) -> Option<u64> {
     let date = |args: &[&str]| -> Option<String> {
-        let out = Command::new("/bin/date")
+        let out = holt_platform::command("/bin/date")
             .env("TZ", zone)
             .args(args)
             .output()
@@ -246,7 +246,7 @@ fn parse_utc_iso(s: &str) -> Option<u64> {
 /// `agy usage --json` reads Antigravity account quota without making a model call.
 fn antigravity(executable: &str, timeout: Duration) -> Result<Value> {
     let mut child = Server(
-        Command::new(executable)
+        holt_platform::command(executable)
             .args(["usage", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -284,7 +284,13 @@ fn antigravity_windows(result: &Value, now: u64) -> Value {
             };
             // Put 5h before weekly so the primary clock shows the 5-hour window first.
             let mut ordered: Vec<&Value> = buckets.iter().collect();
-            ordered.sort_by_key(|b| if b["window"].as_str() == Some("5h") { 0 } else { 1 });
+            ordered.sort_by_key(|b| {
+                if b["window"].as_str() == Some("5h") {
+                    0
+                } else {
+                    1
+                }
+            });
             for bucket in ordered {
                 let Some(rem) = bucket["remaining_fraction"].as_f64() else {
                     continue;

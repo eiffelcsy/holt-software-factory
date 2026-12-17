@@ -1341,6 +1341,7 @@ dependencies = [
  "anyhow",
  "clap",
  "globset",
+ "holt-platform",
  "jiff 0.2.46",
  "libc",
  "rusqlite",
@@ -1348,6 +1349,14 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "url",
+]
+
+[[package]]
+name = "holt-platform"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

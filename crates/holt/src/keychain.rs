@@ -4,14 +4,13 @@
 //! to a rebuilt Holt binary makes macOS prompt after every build. Items written via
 //! `/usr/bin/security` are instead trusted to Apple's stably signed tool, while Holt
 //! never puts a secret in an argv, config file, log or adapter event.
-use anyhow::{bail, Result};
+#[cfg(not(windows))]
+use anyhow::bail;
+use anyhow::Result;
 #[cfg(target_os = "macos")]
 use anyhow::{ensure, Context};
 #[cfg(target_os = "macos")]
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
+use std::{io::Write, process::Stdio};
 
 #[cfg(target_os = "macos")]
 const SECURITY: &str = "/usr/bin/security";
@@ -20,25 +19,45 @@ const CUSTOM_PREFIX: &str = "dev.holt.custom.";
 #[cfg(target_os = "macos")]
 const STABLE_PREFIX: &str = "dev.holt.custom.v2.";
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn get(_: &str, _: &str) -> Result<String> {
     bail!("custom model Keychain storage requires macOS")
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn set(_: &str, _: &str, _: &str) -> Result<()> {
     bail!("custom model Keychain storage requires macOS")
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn has(_: &str, _: &str) -> bool {
     false
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn delete(_: &str, _: &str) -> Result<()> {
     Ok(())
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn ensure_stable(_: &str, _: &str) -> Result<()> {
     get("", "").map(drop)
+}
+#[cfg(windows)]
+pub fn get(service: &str, account: &str) -> Result<String> {
+    Ok(crate::platform::credential_get(service, account)?)
+}
+#[cfg(windows)]
+pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
+    Ok(crate::platform::credential_set(service, account, secret)?)
+}
+#[cfg(windows)]
+pub fn has(service: &str, account: &str) -> bool {
+    get(service, account).is_ok()
+}
+#[cfg(windows)]
+pub fn delete(service: &str, account: &str) -> Result<()> {
+    Ok(crate::platform::credential_delete(service, account)?)
+}
+#[cfg(windows)]
+pub fn ensure_stable(service: &str, account: &str) -> Result<()> {
+    get(service, account).map(drop)
 }
 
 #[cfg(target_os = "macos")]
@@ -65,7 +84,7 @@ fn legacy_service(service: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn metadata_exists(service: &str, account: &str) -> bool {
-    Command::new(SECURITY)
+    holt_platform::command(SECURITY)
         .args(["find-generic-password", "-s", service, "-a", account])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -76,7 +95,7 @@ fn metadata_exists(service: &str, account: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 fn read_through_security(service: &str, account: &str) -> Result<Option<String>> {
-    let output = Command::new(SECURITY)
+    let output = holt_platform::command(SECURITY)
         .args(["find-generic-password", "-s", service, "-a", account, "-w"])
         .stdin(Stdio::null())
         .output()
@@ -111,7 +130,7 @@ fn write_through_security(service: &str, account: &str, secret: &str) -> Result<
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let command = format!("add-generic-password -U -s {service} -a {account} -X {encoded}\n");
-    let mut child = Command::new(SECURITY)
+    let mut child = holt_platform::command(SECURITY)
         .arg("-i")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -134,7 +153,7 @@ fn write_through_security(service: &str, account: &str, secret: &str) -> Result<
 
 #[cfg(target_os = "macos")]
 fn delete_exact(service: &str, account: &str) -> Result<()> {
-    let output = Command::new(SECURITY)
+    let output = holt_platform::command(SECURITY)
         .args(["delete-generic-password", "-s", service, "-a", account])
         .stdin(Stdio::null())
         .output()?;
@@ -233,7 +252,7 @@ mod tests {
         let stable = super::stable_service(legacy).unwrap();
         let account = "migration-test";
         let _ = super::delete(legacy, account);
-        let output = std::process::Command::new(super::SECURITY)
+        let output = holt_platform::command(super::SECURITY)
             .args([
                 "add-generic-password",
                 "-U",
@@ -248,7 +267,7 @@ mod tests {
             .unwrap();
         assert!(output.status.success());
         assert_eq!(super::get(legacy, account).unwrap(), "legacy-secret");
-        let first = std::process::Command::new(super::SECURITY)
+        let first = holt_platform::command(super::SECURITY)
             .args(["find-generic-password", "-s", &stable, "-a", account, "-w"])
             .output()
             .unwrap();

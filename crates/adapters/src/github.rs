@@ -3,13 +3,13 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().with_context(|| format!("{key} required"))
 }
 fn gh(v: &Value, args: &[&str], body: Option<&str>) -> Result<String> {
-    let mut child = Command::new("gh")
+    let mut child = holt_platform::command("gh")
         .args(args)
         .current_dir(string(v, "repo")?)
         .env("GH_PROMPT_DISABLED", "true")
@@ -171,7 +171,7 @@ pub fn run(method: &str, v: &Value) -> Result<Value> {
         }
         "tag_release" => {
             let version = string(v, "version")?;
-            let missing = Command::new("git")
+            let missing = holt_platform::command("git")
                 .args([
                     "show-ref",
                     "--verify",

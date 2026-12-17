@@ -319,6 +319,12 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
         }
         Cli::Ui => {
             let exe = std::env::current_exe()?;
+            #[cfg(windows)]
+            let candidates = [
+                exe.parent().map(|p| p.join("../Holt.exe")),
+                exe.parent().map(|p| p.join("../../dist/windows/Holt.exe")),
+            ];
+            #[cfg(unix)]
             let candidates = [
                 exe.parent()
                     .and_then(|p| p.parent())
@@ -326,12 +332,17 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
                 exe.parent().map(|p| p.join("../../MacOS/Holt")),
             ];
             if let Some(path) = candidates.into_iter().flatten().find(|p| p.exists()) {
-                std::process::Command::new(path).spawn()?;
+                holt_platform::command(path).spawn()?;
             } else {
-                let status = std::process::Command::new("open")
-                    .args(["-a", "Holt"])
-                    .status()?;
-                anyhow::ensure!(status.success(), "build or install the native app first");
+                #[cfg(windows)]
+                anyhow::bail!("build or install Holt.exe first: scripts/build-app.ps1");
+                #[cfg(unix)]
+                {
+                    let status = holt_platform::command("open")
+                        .args(["-a", "Holt"])
+                        .status()?;
+                    anyhow::ensure!(status.success(), "build or install the native app first");
+                }
             }
             Ok(0)
         }
@@ -348,6 +359,11 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             Ok(0)
         }
         Cli::Api { method, params } => {
+            let params = if params == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                params
+            };
             println!(
                 "{}",
                 serde_json::to_string_pretty(&holt::api::call(

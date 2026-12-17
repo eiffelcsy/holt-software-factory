@@ -626,10 +626,12 @@ pub fn home() -> Result<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("HOLT_HOME") {
         return Ok(path.into());
     }
-    Ok(
-        std::path::PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
-            .join(".holt"),
+    Ok(std::path::PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .context("HOME or USERPROFILE is not set")?,
     )
+    .join(".holt"))
 }
 impl MachineConfig {
     /// An account's billing; unlabelled, it fails safe: any CLI agent using it makes it a subscription,

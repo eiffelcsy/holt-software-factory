@@ -3,9 +3,25 @@ use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 
 pub fn split(text: &str) -> Result<(&str, &str)> {
-    let rest = text.strip_prefix("---\n").context("missing YAML header")?;
-    let end = rest.find("\n---\n").context("unterminated YAML header")?;
-    Ok((&rest[..end], &rest[end + 5..]))
+    let start = header_start(text)?;
+    let mut offset = start;
+    for line in text[start..].split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            let yaml = text[start..offset].trim_end_matches(['\r', '\n']);
+            return Ok((yaml, &text[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    bail!("unterminated YAML header")
+}
+fn header_start(text: &str) -> Result<usize> {
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let end = clean.find('\n').context("missing YAML header")?;
+    anyhow::ensure!(
+        clean[..end].trim_end_matches('\r') == "---",
+        "missing YAML header"
+    );
+    Ok(text.len() - clean.len() + end + 1)
 }
 pub fn parse<T: DeserializeOwned>(text: &str) -> Result<T> {
     Ok(serde_yaml_ng::from_str(split(text)?.0)?)
@@ -32,9 +48,10 @@ fn comment_at(line: &str) -> usize {
 }
 pub fn set_field(text: &str, key: &str, value: &str) -> Result<String> {
     let (yaml, _) = split(text)?;
-    let mut offset = 4;
+    let start = header_start(text)?;
+    let mut offset = start;
     for raw in yaml.split_inclusive('\n') {
-        let line = raw.trim_end_matches('\n');
+        let line = raw.trim_end_matches(['\r', '\n']);
         if let Some(rest) = line.strip_prefix(&format!("{key}:")) {
             let start = key.len() + 1;
             let comment = comment_at(line);
@@ -53,16 +70,21 @@ pub fn set_field(text: &str, key: &str, value: &str) -> Result<String> {
         offset += raw.len();
     }
     let mut out = text.to_string();
-    out.insert_str(4 + yaml.len(), &format!("\n{key}: {value}"));
+    let newline = if text[..start].ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    out.insert_str(start + yaml.len(), &format!("{newline}{key}: {value}"));
     Ok(out)
 }
 /// Step records use one YAML flow map per line. Locate separators outside strings and nested collections.
 pub fn set_step_field(text: &str, n: u32, key: &str, value: &str) -> Result<String> {
     let (yaml, _) = split(text)?;
-    let mut offset = 4;
+    let mut offset = header_start(text)?;
     let mut in_steps = false;
     for raw in yaml.split_inclusive('\n') {
-        let line = raw.trim_end_matches('\n');
+        let line = raw.trim_end_matches(['\r', '\n']);
         let line_offset = offset;
         offset += raw.len();
         if line.starts_with("steps:") {
@@ -125,4 +147,28 @@ pub fn set_step_field(text: &str, n: u32, key: &str, value: &str) -> Result<Stri
         return Ok(out);
     }
     bail!("no flow-map step {n}")
+}
+
+#[cfg(test)]
+mod windows_text_tests {
+    use super::*;
+    #[test]
+    fn crlf_and_bom_headers_keep_edit_offsets_and_comments() {
+        let text = "\u{feff}---\r\nstatus: idea # keep\r\n---\r\nBody\r\n";
+        let next = set_field(text, "status", "planned").unwrap();
+        assert_eq!(
+            next,
+            "\u{feff}---\r\nstatus: planned # keep\r\n---\r\nBody\r\n"
+        );
+        assert_eq!(split(&next).unwrap().1, "Body\r\n");
+        let next = set_field(&next, "impact", "H").unwrap();
+        assert!(next.contains("\r\nimpact: H\r\n---\r\n"));
+    }
+    #[test]
+    fn crlf_step_edits_preserve_the_body() {
+        let text = "---\r\nsteps:\r\n  - { n: 1, title: Test, status: planned }\r\n---\r\nBody\r\n";
+        let next = set_step_field(text, 1, "status", "built").unwrap();
+        assert!(next.contains("status: built }\r\n"));
+        assert_eq!(split(&next).unwrap().1, "Body\r\n");
+    }
 }

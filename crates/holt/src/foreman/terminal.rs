@@ -1,13 +1,13 @@
 //! Managed terminal commands and background dev servers with live output capture.
+use crate::platform::CommandExt;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{BufRead, BufReader},
     net::TcpListener,
-    os::unix::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Arc, Mutex},
 };
 
@@ -39,9 +39,7 @@ impl Drop for ProcessManager {
         for entry in self.procs.values() {
             if let Ok(mut p) = entry.lock() {
                 if p.running {
-                    unsafe {
-                        libc::kill(-(p.pid as i32), libc::SIGTERM);
-                    }
+                    holt_platform::kill_tree(p.pid, false);
                     p.running = false;
                 }
             }
@@ -52,7 +50,10 @@ impl Drop for ProcessManager {
 fn detect_url(line: &str) -> Option<String> {
     for token in line.split_whitespace() {
         let cleaned = token.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>')
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>'
+            )
         });
         if cleaned.starts_with("http://localhost:")
             || cleaned.starts_with("http://127.0.0.1:")
@@ -106,8 +107,7 @@ impl ProcessManager {
         ensure!(!trimmed.is_empty(), "command cannot be empty");
         // Merge stderr into stdout so one reader thread captures ordered terminal output.
         let wrapped = format!("({trimmed}) 2>&1");
-        let mut child = Command::new("sh")
-            .args(["-c", &wrapped])
+        let mut child = holt_platform::shell(&wrapped)
             .current_dir(cwd)
             .process_group(0)
             .stdin(Stdio::null())
@@ -268,10 +268,7 @@ impl ProcessManager {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        entry
-            .lock()
-            .map(|p| snapshot_proc(&p))
-            .unwrap_or(initial)
+        entry.lock().map(|p| snapshot_proc(&p)).unwrap_or(initial)
     }
 
     pub fn stop(&mut self, id: u64) -> Result<Value> {
@@ -280,9 +277,7 @@ impl ProcessManager {
             .lock()
             .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
         if p.running {
-            unsafe {
-                libc::kill(-(p.pid as i32), libc::SIGTERM);
-            }
+            holt_platform::kill_tree(p.pid, false);
             p.running = false;
             p.lines.push_back("[stopped by owner]".into());
         }
@@ -297,9 +292,7 @@ impl ProcessManager {
                 let mut p = entry.lock().ok()?;
                 if p.project == project {
                     if p.running {
-                        unsafe {
-                            libc::kill(-(p.pid as i32), libc::SIGTERM);
-                        }
+                        holt_platform::kill_tree(p.pid, false);
                         p.running = false;
                     }
                     Some(*id)

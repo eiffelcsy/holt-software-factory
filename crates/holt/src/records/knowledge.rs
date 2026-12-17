@@ -32,9 +32,8 @@ pub fn import_memory(dir: &Path, repo: &Path) -> Result<u8> {
 
 /// The knowledge type and body of one memory file.
 fn memory(text: &str) -> Result<(&'static str, &str)> {
-    let rest = text.strip_prefix("---\n").context("no front matter")?;
-    let end = rest.find("\n---\n").context("front matter doesn't end")?;
-    let front: serde_yaml_ng::Value = serde_yaml_ng::from_str(&rest[..end])?;
+    let (header, body) = super::frontmatter::split(text)?;
+    let front: serde_yaml_ng::Value = serde_yaml_ng::from_str(header)?;
     let ty = front
         .get("type")
         .or_else(|| front.get("metadata").and_then(|m| m.get("type")));
@@ -44,7 +43,7 @@ fn memory(text: &str) -> Result<(&'static str, &str)> {
         Some("reference") => "reference",
         other => bail!("unknown memory type {other:?}"),
     };
-    Ok((kind, &rest[end + 5..]))
+    Ok((kind, body))
 }
 
 #[cfg(test)]

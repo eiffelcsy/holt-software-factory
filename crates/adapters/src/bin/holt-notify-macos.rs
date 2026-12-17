@@ -17,7 +17,7 @@ fn main() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
     let v: Value = serde_json::from_str(&input)?;
-    let out = std::process::Command::new("osascript")
+    let out = holt_platform::command("osascript")
         .args([
             "-e",
             &script(

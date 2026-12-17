@@ -13,3 +13,4 @@ pub mod records;
 pub mod state;
 pub mod sync_agents;
 pub mod views;
+pub use holt_platform as platform;

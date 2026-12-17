@@ -1188,7 +1188,7 @@ mod clean_main_tests {
                 "initial",
             ],
         ] {
-            assert!(std::process::Command::new("git")
+            assert!(holt_platform::command("git")
                 .args(args)
                 .current_dir(dir.path())
                 .status()

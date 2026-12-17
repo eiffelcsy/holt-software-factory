@@ -5,9 +5,7 @@ use crate::git;
 use anyhow::Result;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::os::fd::AsFd;
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
 /// `holt check [level] [--routes]`: run every command of the level (one failure doesn't hide another), print the
@@ -39,9 +37,8 @@ pub fn run(
             println!("\n▶ {name}: {cmd}");
             let started = Instant::now();
             // Each check's stderr stays under its own header, where the failed-file scan reads it.
-            let stderr = std::process::Stdio::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-            let ok = Command::new("sh")
-                .args(["-c", cmd])
+            let stderr = crate::platform::stdout_stdio()?;
+            let ok = holt_platform::shell(cmd)
                 .current_dir(repo)
                 .env("FORCE_COLOR", "0")
                 .stderr(stderr)
@@ -129,7 +126,7 @@ pub fn stop(repo: &Path) -> Result<u8> {
     if last.split_whitespace().nth(1) == Some(hash.as_str()) {
         return Ok(0);
     }
-    let out = Command::new(std::env::current_exe()?)
+    let out = holt_platform::command(std::env::current_exe()?)
         .args(["check", "quick"])
         .current_dir(repo)
         .output()?;

@@ -1,5 +1,6 @@
 //! Execute one isolated step, stream normalized usage, enforce caps and verify before merging.
 use super::Foreman;
+use crate::platform::CommandExt;
 use crate::{
     adapter::{Allow, Caps, CommandRequest},
     config::MachineConfig,
@@ -11,7 +12,6 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
 };
 fn binary() -> Result<PathBuf> {
@@ -59,7 +59,7 @@ pub(super) mod source_status_tests {
                 "initial",
             ],
         ] {
-            assert!(std::process::Command::new("git")
+            assert!(holt_platform::command("git")
                 .args(args)
                 .current_dir(repo)
                 .status()
@@ -270,12 +270,17 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
     let mut js_files = Vec::new();
     let mut stack = vec![repo.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let p = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if p.is_dir() {
-                if !matches!(name.as_str(), ".git" | "node_modules" | ".factory" | "target" | "dist" | "build") {
+                if !matches!(
+                    name.as_str(),
+                    ".git" | "node_modules" | ".factory" | "target" | "dist" | "build"
+                ) {
                     stack.push(p);
                 }
             } else if matches!(p.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
@@ -285,7 +290,11 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
     }
     let mut checked_js = 0usize;
     for js in js_files.iter().take(40) {
-        if let Ok(out) = Command::new("node").arg("--check").arg(js).output() {
+        if let Ok(out) = holt_platform::command("node")
+            .arg("--check")
+            .arg(js)
+            .output()
+        {
             checked_js += 1;
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr);
@@ -298,9 +307,8 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
             }
         }
     }
-    let mut summary = format!(
-        "smoke: {checked_assets} HTML asset(s) & {checked_js} JS file(s) verified"
-    );
+    let mut summary =
+        format!("smoke: {checked_assets} HTML asset(s) & {checked_js} JS file(s) verified");
     if let Some((desktop_path, mobile_path)) =
         capture_headless_screenshot(repo, &core.home, project, run_id)
     {
@@ -332,12 +340,10 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
     let e2e_spec = repo.join("tests/e2e.json");
     if e2e_spec.is_file() {
         const CDP_SCRIPT: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
-        let script_path = std::env::temp_dir().join(format!(
-            "holt-e2e-{}-{run_id}.mjs",
-            std::process::id()
-        ));
+        let script_path =
+            std::env::temp_dir().join(format!("holt-e2e-{}-{run_id}.mjs", std::process::id()));
         if std::fs::write(&script_path, CDP_SCRIPT).is_ok() {
-            let out = Command::new("node")
+            let out = holt_platform::command("node")
                 .arg(&script_path)
                 .arg("--spec")
                 .arg(&e2e_spec)
@@ -351,7 +357,11 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
                     let steps = parsed["steps"].as_array().map_or(0, Vec::len);
                     let passed = parsed["steps"]
                         .as_array()
-                        .map(|a| a.iter().filter(|s| s["ok"].as_bool() != Some(false)).count())
+                        .map(|a| {
+                            a.iter()
+                                .filter(|s| s["ok"].as_bool() != Some(false))
+                                .count()
+                        })
                         .unwrap_or(0);
                     if !ok {
                         let failed_steps: Vec<String> = parsed["steps"]
@@ -389,7 +399,9 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
                             if net_errs.is_empty() { String::new() } else { format!("failedRequests=[{}]", net_errs.join(" | ")) }
                         );
                     }
-                    let msg = format!("e2e: {passed}/{steps} browser assertions passed (0 console errors)");
+                    let msg = format!(
+                        "e2e: {passed}/{steps} browser assertions passed (0 console errors)"
+                    );
                     let _ = core.store()?.db.execute(
                         "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
                         params![crate::state::now(), run_id, project, &msg],
@@ -419,7 +431,7 @@ fn capture_headless_screenshot(
         .into_iter()
         .find(|p| p.is_file());
     let srv = if let Some(entry) = server_entry {
-        Command::new("node")
+        holt_platform::command("node")
             .arg(&entry)
             .current_dir(repo)
             .env("PORT", port.to_string())
@@ -437,7 +449,7 @@ fn capture_headless_screenshot(
         } else {
             repo.to_path_buf()
         };
-        Command::new("python3")
+        holt_platform::command("python3")
             .args([
                 "-m",
                 "http.server",
@@ -473,7 +485,7 @@ fn capture_headless_screenshot(
     let mobile_path = shots_dir.join(format!("{project}-run-{run_id}-mobile.png"));
     let url = format!("http://127.0.0.1:{port}/");
     let snap_viewport = |size: &str, dest: &Path| -> bool {
-        let Ok(mut child) = Command::new(chrome)
+        let Ok(mut child) = holt_platform::command(chrome)
             .args([
                 "--headless=new",
                 "--disable-gpu",
@@ -519,9 +531,7 @@ impl Drop for CheckProcess {
         let pid = self.child.id();
         if super::recovery::identity(pid).is_none() || super::recovery::identity(pid) == self.token
         {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            holt_platform::kill_tree(pid, true);
         }
         let _ = self.child.wait();
     }
@@ -529,7 +539,6 @@ impl Drop for CheckProcess {
 fn check_inner(repo: &Path, level: &str, context: Option<(&Foreman, i64)>) -> Result<String> {
     use std::{
         io::{Read, Write},
-        os::unix::process::CommandExt,
         process::Stdio,
         time::{Duration, Instant},
     };
@@ -543,7 +552,7 @@ fn check_inner(repo: &Path, level: &str, context: Option<(&Foreman, i64)>) -> Re
             "verification stopped"
         );
     }
-    let mut command = Command::new(binary()?);
+    let mut command = holt_platform::command(binary()?);
     command
         .arg("__worker")
         .current_dir(repo)
@@ -689,8 +698,7 @@ pub(super) fn tidy(worktree: &Path, branch: &str) -> Result<()> {
     }
     let before = source_status(worktree)?;
     for command in crate::config::ProjectConfig::load(worktree)?.format {
-        let status = Command::new("sh")
-            .args(["-c", &command])
+        let status = holt_platform::shell(&command)
             .current_dir(worktree)
             .status()
             .with_context(|| format!("run formatter {command}"))?;
@@ -1135,7 +1143,10 @@ pub fn execute(
     );
     let current_log = std::fs::read_to_string(&log_path).unwrap_or_default();
     if current_log == starting_log {
-        ensure!(worked, "worker made no changes and did not update its work log");
+        ensure!(
+            worked,
+            "worker made no changes and did not update its work log"
+        );
         let done_summary = summary
             .lines()
             .map(str::trim)
@@ -1189,8 +1200,7 @@ pub fn execute(
                     format!("{out}\n{smoke}")
                 }
             })
-        })
-    {
+        }) {
         Ok(checks) => checks,
         // A redirect may have requeued (or already re-dispatched) this run while its
         // killed check unwound; that failure belongs to an attempt that no longer owns it.
@@ -1253,6 +1263,7 @@ mod tests {
             crate::git::git(p, &args).unwrap();
         };
         g(&repo, &["init", "-q", "-b", "main"]);
+        g(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("a.txt"), "base\n").unwrap();
         g(&repo, &["add", "."]);
         g(&repo, &["commit", "-qm", "base"]);

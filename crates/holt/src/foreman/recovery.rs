@@ -34,14 +34,25 @@ fn process_info(pid: u32) -> Option<(String, bool)> {
 pub fn identity(pid: u32) -> Option<String> {
     process_info(pid).map(|(id, _)| id)
 }
+#[cfg(windows)]
+fn process_info(pid: u32) -> Option<(String, bool)> {
+    crate::platform::process_info(pid)
+}
 pub fn alive(pid: u32) -> bool {
-    process_info(pid).map_or_else(
-        || unsafe {
-            libc::kill(pid as i32, 0) == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-        },
-        |(_, alive)| alive,
-    )
+    #[cfg(windows)]
+    {
+        process_info(pid).is_some_and(|(_, alive)| alive)
+    }
+    #[cfg(unix)]
+    {
+        process_info(pid).map_or_else(
+            || unsafe {
+                libc::kill(pid as i32, 0) == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+            },
+            |(_, alive)| alive,
+        )
+    }
 }
 pub fn stop(pid: u32, expected: Option<&str>) -> bool {
     if !alive(pid) {
@@ -53,21 +64,18 @@ pub fn stop(pid: u32, expected: Option<&str>) -> bool {
     if identity(pid).as_deref() != Some(expected) {
         return true;
     }
+    #[cfg(unix)]
     if unsafe { libc::getpgid(pid as i32) } != pid as i32 {
         return false;
     }
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGTERM);
-    }
+    crate::platform::kill_tree(pid, false);
     for _ in 0..20 {
         if !alive(pid) || identity(pid).as_deref() != Some(expected) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
+    crate::platform::kill_tree(pid, true);
     for _ in 0..20 {
         if !alive(pid) || identity(pid).as_deref() != Some(expected) {
             return true;
@@ -198,17 +206,32 @@ pub fn recover(store: &mut Store) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::process::CommandExt, process::Command};
+    use crate::platform::CommandExt;
+    fn sleeper() -> std::process::Command {
+        #[cfg(unix)]
+        {
+            let mut c = holt_platform::command("sleep");
+            c.arg("30");
+            c
+        }
+        #[cfg(windows)]
+        {
+            let mut c = holt_platform::command("powershell.exe");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ]);
+            c
+        }
+    }
     #[test]
     fn recovery_stops_only_the_recorded_worker_before_requeueing() {
         let d = tempfile::tempdir().unwrap();
         let mut store = Store::open(d.path()).unwrap();
         let id = store.enqueue("test", "T-1", 1).unwrap();
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut child = sleeper().process_group(0).spawn().unwrap();
         let pid = child.id();
         let token = identity(pid).unwrap();
         store.change(id, "starting", "").unwrap();
@@ -269,11 +292,7 @@ mod tests {
     }
     #[test]
     fn a_reused_pid_is_not_signalled() {
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut child = sleeper().process_group(0).spawn().unwrap();
         assert!(stop(child.id(), Some("a different process")));
         assert!(child.try_wait().unwrap().is_none());
         child.kill().unwrap();

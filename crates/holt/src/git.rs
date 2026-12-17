@@ -2,7 +2,6 @@
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Run `git <args>` in `repo` and return stdout; a non-zero exit is an error with git's stderr.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
@@ -10,7 +9,7 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
 }
 /// Run Git with per-command metadata overrides, without mutating the process environment.
 pub fn git_env(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
-    let out = Command::new("git")
+    let out = holt_platform::command("git")
         .envs(env.iter().copied())
         .args(args)
         .current_dir(repo)
