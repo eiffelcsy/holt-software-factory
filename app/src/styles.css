@@ -1380,3 +1380,26 @@ dialog#modal.modal-wide {
   0% { transform: scale(0.92); opacity: 0.7; }
   100% { transform: scale(1.38); opacity: 0; }
 }
+
+/* Synchronized breathing border glow when energy wave reaches each node */
+.route-node.is-breathe-stage .route-node-box {
+  animation: route-border-breathe 1.35s ease-in-out infinite;
+}
+.route-hub.is-live .route-hub-core {
+  animation: route-border-breathe 1.35s ease-in-out 0.55s infinite;
+}
+.route-node.is-breathe-model .route-node-box {
+  animation: route-border-breathe 1.45s ease-in-out var(--breathe-delay, 0.95s) infinite;
+}
+@keyframes route-border-breathe {
+  0%, 100% {
+    stroke-width: 1.3;
+    stroke-opacity: 0.55;
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--node-color, #60a5fa) 22%, transparent));
+  }
+  50% {
+    stroke-width: 2.8;
+    stroke-opacity: 1;
+    filter: drop-shadow(0 0 13px color-mix(in srgb, var(--node-color, #60a5fa) 75%, transparent));
+  }
+}

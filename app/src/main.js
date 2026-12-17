@@ -1866,17 +1866,17 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
       </g>`;
   }).join('');
 
-  // Minimal left Stage pill
+  // Minimal left Stage pill (breathes in sync when energy launches)
   const leftStageCard = `
-    <g class="route-node ${flows.length ? 'is-live' : ''}" data-action="${stDef.action}" style="cursor:pointer">
-      <rect class="route-node-box" x="34" y="${hubY - 24}" width="198" height="48" rx="10" style="stroke:${primaryColor}${flows.length ? '' : '66'};${flows.length ? `filter:drop-shadow(0 0 12px ${primaryColor}44)` : ''}"/>
+    <g class="route-node ${flows.length ? 'is-live is-breathe-stage' : ''}" data-action="${stDef.action}" style="cursor:pointer;--node-color:${primaryColor}">
+      <rect class="route-node-box" x="34" y="${hubY - 24}" width="198" height="48" rx="10" style="stroke:${primaryColor}${flows.length ? '' : '66'}"/>
       <circle cx="54" cy="${hubY}" r="4.5" fill="${primaryColor}" class="${flows.length ? 'route-dot-pulse' : ''}"/>
       <text x="68" y="${hubY + 5}" class="route-stage-title">${esc(stDef.short)}</text>
       ${flows.length ? `<rect x="190" y="${hubY - 9}" width="28" height="18" rx="9" fill="${primaryColor}28" stroke="${primaryColor}" stroke-width="0.9"/><text x="204" y="${hubY + 4}" text-anchor="middle" fill="${primaryColor}" style="font:600 10px var(--mono)">${flows.length}×</text>` : ''}
     </g>`;
 
-  // Minimal right Model pills (dot + name + slim quota hairline only)
-  const rightNodesHtml = models.map((m) => {
+  // Minimal right Model pills (dot + name + % used + slim quota bar; border breathes when energy arrives)
+  const rightNodesHtml = models.map((m, i) => {
     const mp = modelPos.get(m);
     const mFlows = flows.filter(f => f.model === m);
     const isPrimary = m === primaryModel;
@@ -1884,11 +1884,14 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
     const acct = (state.telemetry?.accounts || []).find(a => a.name === acctName);
     const win = effectiveWindows(acct)[0];
     const pct = win ? Math.min(100, Math.max(0, Number(win.pct || 0))) : null;
-    return `<g class="route-node ${mFlows.length ? 'is-live' : ''}" data-action="jump-model-usage" data-account="${esc(acctName)}" style="cursor:pointer">
-      <rect class="route-node-box" x="716" y="${mp.y - 21}" width="212" height="42" rx="9" style="stroke:${mFlows.length ? mp.color : isPrimary ? `${mp.color}77` : `${mp.color}2a`};${mFlows.length ? `filter:drop-shadow(0 0 12px ${mp.color}44)` : ''}"/>
-      <circle cx="734" cy="${mp.y - (pct !== null ? 2 : 0)}" r="4" fill="${mp.color}" class="${mFlows.length ? 'route-dot-pulse' : ''}"/>
-      <text x="748" y="${mp.y + (pct !== null ? 2 : 4)}" class="route-node-title">${esc(m.slice(0, 22))}</text>
-      ${pct !== null ? `<rect x="748" y="${mp.y + 11}" width="164" height="2.5" rx="1.5" fill="#ffffff12"/><rect x="748" y="${mp.y + 11}" width="${Math.round(1.64 * pct)}" height="2.5" rx="1.5" fill="${mp.color}"/>` : ''}
+    const pctLabel = pct !== null ? `${pct}%` : 'API';
+    const breatheDelay = (0.95 + (i % 3) * 0.18).toFixed(2);
+    return `<g class="route-node ${mFlows.length ? 'is-live is-breathe-model' : ''}" data-action="jump-model-usage" data-account="${esc(acctName)}" style="cursor:pointer;--node-color:${mp.color};--breathe-delay:${breatheDelay}s">
+      <rect class="route-node-box" x="716" y="${mp.y - 22}" width="218" height="44" rx="9" style="stroke:${mFlows.length ? mp.color : isPrimary ? `${mp.color}77` : `${mp.color}2a`}"/>
+      <circle cx="734" cy="${mp.y - (pct !== null ? 3 : 0)}" r="4" fill="${mp.color}" class="${mFlows.length ? 'route-dot-pulse' : ''}"/>
+      <text x="748" y="${mp.y + (pct !== null ? 1 : 4)}" class="route-node-title">${esc(m.slice(0, 17))}</text>
+      <text x="920" y="${mp.y + (pct !== null ? 1 : 4)}" text-anchor="end" fill="${pct !== null ? mp.color : '#8a857a'}" style="font:600 10.5px var(--mono)">${pctLabel}</text>
+      ${pct !== null ? `<rect x="748" y="${mp.y + 11}" width="172" height="2.5" rx="1.5" fill="#ffffff12"/><rect x="748" y="${mp.y + 11}" width="${Math.round(1.72 * pct)}" height="2.5" rx="1.5" fill="${mp.color}"/>` : ''}
     </g>`;
   }).join('');
 
@@ -1906,10 +1909,10 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
     ${inTubeHtml}
     ${outTubesHtml}
     ${leftStageCard}
-    <g class="route-hub ${hubActive ? 'is-live' : ''}">
+    <g class="route-hub ${hubActive ? 'is-live' : ''}" style="--node-color:${primaryColor}">
       <circle class="hub-ring hub-ring-1" cx="${hubX}" cy="${hubY}" r="40" style="stroke:${primaryColor}66"/>
       <circle class="hub-ring hub-ring-2" cx="${hubX}" cy="${hubY}" r="54" style="stroke:${primaryColor}44"/>
-      <circle cx="${hubX}" cy="${hubY}" r="36" fill="#23211e" stroke="${hubActive ? primaryColor : '#666055'}" stroke-width="${hubActive ? '2' : '1.3'}"/>
+      <circle class="route-hub-core" cx="${hubX}" cy="${hubY}" r="36" fill="#23211e" stroke="${hubActive ? primaryColor : '#666055'}" stroke-width="${hubActive ? '2' : '1.3'}"/>
       <path d="M${hubX - 10} ${hubY - 12}v24m20-24v24m-20-12h20m-14-12v8m8 8v8" stroke="#ebe7dc" stroke-width="2.1" fill="none" stroke-linecap="square"/>
     </g>
     ${rightNodesHtml}
