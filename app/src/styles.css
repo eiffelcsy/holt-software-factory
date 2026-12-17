@@ -59,6 +59,8 @@ a{color:inherit;text-underline-offset:3px}
 .brand{display:flex;align-items:center;gap:9px;padding:0 9px 20px;font-weight:520;font-size:24px;letter-spacing:-1.3px;user-select:none}
 .brand small{font:9px var(--mono);color:var(--muted);margin-left:auto;letter-spacing:0}
 .holt-mark{width:25px;height:25px}
+.mark-sm{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0}
+.mark-sm .holt-mark{width:14px;height:14px}
 .project{width:100%;display:flex;align-items:center;gap:9px;padding:9px 10px;text-align:left;border-color:var(--rule);background:var(--panel);margin-bottom:18px;overflow:hidden;min-width:0}
 .project-icon{width:28px;height:28px;display:grid;place-items:center;background:var(--lift);border:1px solid var(--line);border-radius:4px;font-size:13px;flex:none}
 .project-meta{min-width:0;flex:1;overflow:hidden}

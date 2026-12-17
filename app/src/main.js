@@ -1624,6 +1624,12 @@ function renderDirection() {
   const mem = state.memoryDraft ?? (state.telemetry?.memory || '');
   const gmem = state.globalMemoryDraft ?? (state.telemetry?.global_memory || '');
   const bpRunning = projectRuns().some(r => r.stage === 'blueprint' && activeRunStatus(r.status));
+  const roadmapItems = state.items.filter(i => !['parked', 'dropped'].includes(i.status));
+  const uiSections = uiSpec ? parseMarkdownSections(uiSpec) : [];
+  const uiHexes = uiSpec ? [...new Set((String(uiSpec).match(/#[0-9a-fA-F]{6}\b/g) || []).slice(0, 10))] : [];
+  const uiLead = uiSections.find(s => /aesthetic|direction|visual|overview/i.test(s.title))?.body || uiSections[0]?.body || '';
+  const uiSummary = uiLead.replace(/```[\s\S]*?```/g, '').replace(/[#*_`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 320);
+
   return pageHead('Direction', 'The project brief, blueprint, UI spec, and learned rules guiding every run.', `<button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing…' : 'Analyze blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft brief</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
     + `<div class="stack" style="gap:18px">
         <section class="panel pad">
@@ -1638,19 +1644,38 @@ function renderDirection() {
             </div>
           </form>
         </section>
-        <details data-details-key="dir-blueprint" class="panel">
-          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Blueprint &amp; roadmap <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">${bp ? 'Architecture & phased feature plan' : (bpRunning ? 'Analyzing codebase…' : 'Not generated yet')}</span></summary>
-          <div class="pad" style="padding-top:4px">
-            ${bp ? `<div class="between" style="margin-bottom:6px"><span class="muted" style="font-size:11px">.factory/blueprint.md</span><button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button></div>${renderStructuredBlueprint(bp)}` : `<p class="muted" style="font-size:12px;margin-top:6px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
+        <section class="panel pad">
+          <div class="between">
+            <h2>Blueprint &amp; roadmap</h2>
+            ${bp ? `<button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button>` : ''}
           </div>
-        </details>
-        ${uiSpec ? `<details data-details-key="dir-ui-spec" class="panel">
-          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">UI Design Spec <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Color palette, typography, layout &amp; component tokens</span></summary>
-          <div class="pad" style="padding-top:4px">
-            <div class="between" style="margin-bottom:6px"><span class="muted" style="font-size:11px">.factory/ui-spec.md</span><button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button></div>
+          ${roadmapItems.length ? `<div class="stack" style="gap:6px;margin-top:12px">${roadmapItems.map((it, idx) => {
+            const st = itemStage(it);
+            const ver = itemVersion(it);
+            const tone = st === 'ready' || st === 'shipped' ? 'green' : st === 'building' || st === 'reviewing' ? 'blue' : 'amber';
+            return `<button type="button" class="bp-feature-row" data-feature="${esc(it.id)}">
+              <span class="mono muted">Phase ${idx + 1} · ${esc(it.id)}${ver > 1 ? ` v${ver}` : ''}</span>
+              <strong>${esc(it.title)}</strong>
+              ${tag(stageLabel(st), tone)}
+            </button>`;
+          }).join('')}</div>` : ''}
+          ${bp ? `<details data-details-key="dir-blueprint" style="margin-top:12px">
+            <summary class="mono muted" style="cursor:pointer;font-size:11px">Full architecture blueprint (.factory/blueprint.md)</summary>
+            ${renderStructuredBlueprint(bp)}
+          </details>` : `<p class="muted" style="font-size:12px;margin-top:10px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
+        </section>
+        ${uiSpec ? `<section class="panel pad">
+          <div class="between">
+            <h2>UI Design Spec</h2>
+            <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button>
+          </div>
+          ${uiSummary ? `<p class="quiet" style="font-size:12.5px;margin-top:10px;line-height:1.6">${esc(uiSummary)}${uiSummary.length >= 320 ? '…' : ''}</p>` : ''}
+          ${uiHexes.length ? `<div class="swatch-strip" style="margin-top:12px">${uiHexes.map(hex => `<button type="button" class="swatch-chip" data-action="copy-text" data-copy="${esc(hex)}" title="Click to copy ${esc(hex)}"><span class="swatch-dot" style="background:${esc(hex)}"></span><span class="mono">${esc(hex)}</span></button>`).join('')}</div>` : ''}
+          <details data-details-key="dir-ui-spec" style="margin-top:12px">
+            <summary class="mono muted" style="cursor:pointer;font-size:11px">Full UI tokens &amp; component spec (.factory/ui-spec.md)</summary>
             ${renderStructuredUiSpec(uiSpec)}
-          </div>
-        </details>` : ''}
+          </details>
+        </section>` : ''}
         <details data-details-key="dir-project-memory" class="panel">
           <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Project memory <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Auto-learned rules and review catches for this repo</span></summary>
           <div class="pad" style="padding-top:4px">
@@ -2268,7 +2293,7 @@ function openProjectModal(mode = 'new') {
     }).join('')}</div>
   ` : '';
   const tabs = `<div class="tabs" role="tablist" style="margin-bottom:16px">
-    <button type="button" role="tab" aria-selected="${mode === 'new'}" data-project-tab="new" class="inline"><span style="width:15px;height:15px;display:inline-flex">${mark}</span> Build a new app</button>
+    <button type="button" role="tab" aria-selected="${mode === 'new'}" data-project-tab="new" class="inline"><span class="mark-sm">${mark}</span> Build a new app</button>
     <button type="button" role="tab" aria-selected="${mode === 'existing'}" data-project-tab="existing" class="inline">${icon('branch')} Add existing repo</button>
   </div>`;
   const enabledModels = Object.entries(state.config?.agents || {})
@@ -2320,7 +2345,7 @@ function openProjectModal(mode = 'new') {
       </details>
       <div class="between" style="margin-top:16px;flex-wrap:wrap;gap:12px">
         <label class="flex" style="font-size:12px;cursor:pointer;color:var(--quiet)"><input type="checkbox" name="interactive" checked style="width:auto"> Propose features &amp; phases before building</label>
-        <button type="submit" class="primary inline" style="padding:9px 18px;font-size:13px"><span style="width:14px;height:14px;display:inline-flex">${mark}</span> Create app &amp; start kickoff</button>
+        <button type="submit" class="primary inline" style="padding:9px 18px;font-size:13px"><span class="mark-sm">${mark}</span> Create app &amp; start kickoff</button>
       </div>
     </form>
   ` : `
