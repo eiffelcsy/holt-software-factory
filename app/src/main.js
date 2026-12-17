@@ -1760,50 +1760,165 @@ function renderModels() {
       ${unconnected.length ? `<div class="between section-space" style="margin-bottom:12px"><h2 style="font-size:14px">Available CLI presets</h2></div><section class="panel">${unconnected.map(p => `<div class="model-row"><span class="letter">${p.label[0]}</span><div><strong>${p.label}</strong><small>${p.detail}</small></div><span class="mono muted">Not connected</span><span></span><button type="button" class="small subtle" data-action="connect-preset" data-preset="${p.name}">Add</button></div>`).join('')}</section>` : ''}`;
 }
 
-function renderRoutingMap() {
-  const models = enabledAgents();
-  const activeCount = projectRuns().filter(r => ['running', 'starting', 'checking'].includes(r.status)).length;
-  const ideasCount = state.items.filter(i => ['idea', 'considering'].includes(i.status)).length;
-  const reviewCount = projectRuns().filter(r => r.status === 'waiting_review' || (r.stage === 'review' && activeRunStatus(r.status))).length;
-
-  const leftNodes = [
-    { key: 'plan', title: 'Ideas & Plan', sub: `${ideasCount} ideas · click to view`, y: 49, action: 'jump-ideas' },
-    { key: 'build', title: 'Build & Code', sub: `${activeCount} active · click for runs`, y: 120, action: 'jump-runs' },
-    { key: 'review', title: 'Review & Ship', sub: `${reviewCount} waiting · click for next`, y: 191, action: 'jump-next' },
+function renderRoutingMap(activeRuns = [], demoMode = false) {
+  const allModels = enabledAgents();
+  const models = allModels.length ? allModels : ['antigravity', 'deepseekv4-1-flash', 'codex'];
+  const stageDefs = [
+    { key: 'kickoff', label: 'Kickoff & Blueprint', match: ['kickoff', 'blueprint'], fb: 'plan', action: 'jump-ideas' },
+    { key: 'plan', label: 'Planner', match: ['plan'], fb: null, action: 'jump-ideas' },
+    { key: 'ui_build', label: 'UI Builder', match: ['ui_build'], fb: 'build', action: 'jump-runs' },
+    { key: 'build', label: 'Code Builder', match: ['build'], fb: null, action: 'jump-runs' },
+    { key: 'review', label: 'Vision & Code QA', match: ['review'], fb: null, action: 'jump-next' },
+    { key: 'research', label: 'Next-Wave & Copilot', match: ['research', 'copilot'], fb: 'plan', action: 'jump-ideas' },
   ];
-  const rightY = models.length === 1 ? [120] : models.length === 2 ? [75, 165] : [49, 120, 191];
-  const shownModels = models.slice(0, 3);
 
-  const leftWires = leftNodes.map(n => `<path class="wire" d="M216 ${n.y} C290 ${n.y} 290 120 365 120"/>`).join('');
-  const rightWires = shownModels.map((m, i) => {
-    const y = rightY[i];
-    const hasActive = projectRuns().some(r => r.agent === m && ['running', 'starting', 'checking'].includes(r.status));
-    return `<path class="wire" d="M435 120 C520 120 510 ${y} 605 ${y}"/>${hasActive && !isPaused() ? `<path class="flow" d="M435 120 C520 120 510 ${y} 605 ${y}"/>` : ''}`;
+  const primaryModelFor = (st, fb) => {
+    const explicit = Array.isArray(state.routes?.[st]) && state.routes[st].length ? state.routes[st] : null;
+    const raw = explicit?.[0] || (fb && Array.isArray(state.routes?.[fb]) && state.routes[fb].length ? state.routes[fb][0] : routeModel(fb || st));
+    const clean = String(raw || '').split(':')[0];
+    return models.includes(clean) ? clean : models[0];
+  };
+
+  // Build list of live flows (or 3 simulated parallel flows if demoMode is toggled while idle).
+  const flows = activeRuns.length
+    ? activeRuns.map(r => {
+        const stDef = stageDefs.find(s => s.match.includes(r.stage)) || stageDefs[3];
+        const m = models.includes(r.agent) ? r.agent : primaryModelFor(stDef.key, stDef.fb);
+        return { id: r.id, item: r.item || '', stageKey: stDef.key, stageLabel: r.stage, model: m, started: r.started, live: true };
+      })
+    : demoMode
+      ? [
+          { id: 'SIM-1', item: 'UI-1', stageKey: 'ui_build', stageLabel: 'ui_build', model: primaryModelFor('ui_build', 'build'), started: null, live: true },
+          { id: 'SIM-2', item: 'F-2', stageKey: 'build', stageLabel: 'build', model: models.find(m => m.includes('deepseek')) || models[1 % models.length], started: null, live: true },
+          { id: 'SIM-3', item: 'F-1', stageKey: 'review', stageLabel: 'review', model: models.find(m => m.includes('codex')) || models[2 % models.length], started: null, live: true },
+        ]
+      : [];
+
+  const rows = Math.max(stageDefs.length, models.length);
+  const rowH = 58;
+  const padY = 34;
+  const svgH = Math.max(360, rows * rowH + padY * 2);
+  const hubX = 480;
+  const hubY = Math.round(svgH / 2);
+
+  const stageY = (idx) => Math.round(padY + ((svgH - padY * 2) / Math.max(1, stageDefs.length)) * (idx + 0.5));
+  const modelY = (idx) => Math.round(padY + ((svgH - padY * 2) / Math.max(1, models.length)) * (idx + 0.5));
+
+  const stagePos = new Map(stageDefs.map((s, i) => [s.key, { ...s, y: stageY(i) }]));
+  const modelPos = new Map(models.map((m, i) => [m, { name: m, y: modelY(i), color: modelColor(m) }]));
+
+  // Ambient configured route wires (Stage -> Hub -> Primary Model)
+  const ambientWires = stageDefs.map((s) => {
+    const sy = stagePos.get(s.key).y;
+    const target = primaryModelFor(s.key, s.fb);
+    const col = modelColor(target);
+    const hasLive = flows.some(f => f.stageKey === s.key);
+    const dIn = `M 218 ${sy} C 330 ${sy}, 350 ${hubY}, ${hubX - 42} ${hubY}`;
+    return `<path class="route-wire-ambient ${hasLive ? 'is-active' : ''}" d="${dIn}" style="stroke:${col}"/>`;
   }).join('');
 
-  return `<svg class="routing-visual" viewBox="0 0 850 240" role="img" aria-label="Unified routing map from stages through Holt to connected models">
-    ${leftWires}${rightWires}
-    ${leftNodes.map(n => `<g data-action="${n.action}" style="cursor:pointer">
-      <rect class="box" x="30" y="${n.y - 26}" width="186" height="52" rx="4"/>
-      <text x="46" y="${n.y - 4}">${esc(n.title)}</text>
-      <text x="46" y="${n.y + 13}" class="caption">${esc(n.sub)}</text>
-    </g>`).join('')}
-    <circle cx="400" cy="120" r="35" fill="#2c2923" stroke="#777062"/>
-    <path d="M389 105v30m22-30v30m-22-15h22m-15-15v10m8 10v10" stroke="#dedbd0" stroke-width="2" fill="none"/>
-    <text x="400" y="174" text-anchor="middle" class="caption">HOLT ROUTER</text>
-    ${shownModels.length ? shownModels.map((m, i) => {
-      const y = rightY[i];
-      const acctName = state.config?.agents?.[m]?.accounts?.[0] || '';
-      const acct = (state.telemetry?.accounts || []).find(a => a.name === acctName);
-      const win = effectiveWindows(acct)[0];
-      const usageTxt = win ? `${win.pct}% used · click for usage` : 'Connected · click for usage';
-      return `<g data-action="jump-model-usage" data-account="${esc(acctName)}" style="cursor:pointer">
-        <rect class="box" x="605" y="${y - 26}" width="215" height="52" rx="4" style="stroke:#79accb88"/>
-        <circle cx="623" cy="${y - 6}" r="3" fill="#79accb"/>
-        <text x="636" y="${y - 2}">${esc(m)}</text>
-        <text x="636" y="${y + 14}" class="caption">${esc(usageTxt)}</text>
+  const ambientOutWires = models.map((m) => {
+    const mp = modelPos.get(m);
+    const hasLive = flows.some(f => f.model === m);
+    const dOut = `M ${hubX + 42} ${hubY} C 610 ${hubY}, 630 ${mp.y}, 732 ${mp.y}`;
+    return `<path class="route-wire-ambient ${hasLive ? 'is-active' : ''}" d="${dOut}" style="stroke:${mp.color}"/>`;
+  }).join('');
+
+  // Active animated glowing streams + flowing energy packets for every parallel worker!
+  const activeStreams = flows.map((f, idx) => {
+    const sp = stagePos.get(f.stageKey);
+    const mp = modelPos.get(f.model);
+    if (!sp || !mp) return '';
+    const dIn = `M 218 ${sp.y} C 330 ${sp.y}, 350 ${hubY}, ${hubX - 42} ${hubY}`;
+    const dOut = `M ${hubX + 42} ${hubY} C 610 ${hubY}, 630 ${mp.y}, 732 ${mp.y}`;
+    const durIn = (1.35 + (idx % 3) * 0.22).toFixed(2);
+    const durOut = (1.35 + ((idx + 1) % 3) * 0.22).toFixed(2);
+    const delay2 = (Number(durIn) * 0.5).toFixed(2);
+    return `
+      <g class="route-stream">
+        <path class="route-wire-live" d="${dIn}" style="stroke:${mp.color}"/>
+        <path class="route-wire-live" d="${dOut}" style="stroke:${mp.color}"/>
+        <circle r="4" fill="${mp.color}" class="route-packet">
+          <animateMotion dur="${durIn}s" repeatCount="indefinite" path="${dIn}"/>
+        </circle>
+        <circle r="3" fill="#ffffff" opacity="0.9">
+          <animateMotion dur="${durIn}s" begin="${delay2}s" repeatCount="indefinite" path="${dIn}"/>
+        </circle>
+        <circle r="4" fill="${mp.color}" class="route-packet">
+          <animateMotion dur="${durOut}s" begin="0.25s" repeatCount="indefinite" path="${dOut}"/>
+        </circle>
+        <circle r="3" fill="#ffffff" opacity="0.9">
+          <animateMotion dur="${durOut}s" begin="${(Number(durOut) * 0.5 + 0.25).toFixed(2)}s" repeatCount="indefinite" path="${dOut}"/>
+        </circle>
       </g>`;
-    }).join('') : `<rect class="box" x="605" y="94" width="215" height="52" rx="4"/><text x="623" y="118">No enabled models</text><text x="623" y="134" class="caption">CONNECT ONE IN MODELS</text>`}
+  }).join('');
+
+  // Left stage nodes
+  const leftNodesHtml = stageDefs.map((s) => {
+    const sp = stagePos.get(s.key);
+    const stageFlows = flows.filter(f => f.stageKey === s.key);
+    const target = primaryModelFor(s.key, s.fb);
+    const col = stageFlows.length ? modelColor(stageFlows[0].model) : modelColor(target);
+    const activeCls = stageFlows.length ? 'is-live' : '';
+    const subText = stageFlows.length
+      ? `${stageFlows.length} active → ${stageFlows.map(f => f.model.split('-')[0]).join(', ')}`
+      : `→ ${target}`;
+    return `<g class="route-node ${activeCls}" data-action="${s.action}" style="cursor:pointer">
+      <rect class="route-node-box" x="20" y="${sp.y - 22}" width="198" height="44" rx="8" style="${stageFlows.length ? `stroke:${col};filter:drop-shadow(0 0 8px ${col}44)` : ''}"/>
+      <circle cx="35" cy="${sp.y - 5}" r="3.5" fill="${col}" class="${stageFlows.length ? 'route-dot-pulse' : ''}"/>
+      <text x="47" y="${sp.y - 1}" class="route-node-title">${esc(s.label)}</text>
+      <text x="47" y="${sp.y + 13}" class="route-node-sub">${esc(subText.slice(0, 26))}</text>
+      ${stageFlows.length ? `<rect x="184" y="${sp.y - 14}" width="26" height="16" rx="8" fill="${col}28" stroke="${col}" stroke-width="0.8"/><text x="197" y="${sp.y - 3}" text-anchor="middle" fill="${col}" style="font:600 9.5px var(--mono)">${stageFlows.length}×</text>` : ''}
+    </g>`;
+  }).join('');
+
+  // Right model nodes (ALL enabled models!)
+  const rightNodesHtml = models.map((m) => {
+    const mp = modelPos.get(m);
+    const mFlows = flows.filter(f => f.model === m);
+    const acctName = state.config?.agents?.[m]?.accounts?.[0] || '';
+    const acct = (state.telemetry?.accounts || []).find(a => a.name === acctName);
+    const win = effectiveWindows(acct)[0];
+    const pct = win ? Math.min(100, Math.max(0, Number(win.pct || 0))) : null;
+    const sub = mFlows.length
+      ? `${mFlows.length} running · ${mFlows.map(f => f.item || f.stageLabel).join(', ')}`
+      : (pct !== null ? `${pct}% quota used · ready` : (allModels.length ? 'API ready · standby' : 'Preview node'));
+    return `<g class="route-node ${mFlows.length ? 'is-live' : ''}" data-action="jump-model-usage" data-account="${esc(acctName)}" style="cursor:pointer">
+      <rect class="route-node-box" x="732" y="${mp.y - 23}" width="208" height="46" rx="8" style="stroke:${mFlows.length ? mp.color : `${mp.color}55`};${mFlows.length ? `filter:drop-shadow(0 0 10px ${mp.color}44)` : ''}"/>
+      <circle cx="748" cy="${mp.y - 6}" r="4" fill="${mp.color}" class="${mFlows.length ? 'route-dot-pulse' : ''}"/>
+      <text x="760" y="${mp.y - 2}" class="route-node-title">${esc(m.slice(0, 22))}</text>
+      <text x="760" y="${mp.y + 12}" class="route-node-sub">${esc(sub.slice(0, 27))}</text>
+      ${pct !== null ? `<rect x="760" y="${mp.y + 17}" width="164" height="2.5" rx="1.5" fill="#ffffff12"/><rect x="760" y="${mp.y + 17}" width="${Math.round(1.64 * pct)}" height="2.5" rx="1.5" fill="${mp.color}"/>` : ''}
+    </g>`;
+  }).join('');
+
+  const hubActive = flows.length > 0;
+  const maxConc = state.config?.limits?.max_concurrent || 8;
+  const hubLabel = hubActive
+    ? `${flows.length} / ${maxConc} ${demoMode && !activeRuns.length ? 'SIMULATED' : 'ACTIVE'}`
+    : `0 / ${maxConc} STANDBY`;
+
+  return `<svg class="routing-visual routing-topology" viewBox="0 0 960 ${svgH}" role="img" aria-label="Real-time animated routing topology from stages through Holt Router to models">
+    <defs>
+      <radialGradient id="holtHubGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="${hubActive ? '#60a5fa' : '#d6a45b'}" stop-opacity="${hubActive ? '0.32' : '0.14'}"/>
+        <stop offset="100%" stop-color="#1c1b1a" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <circle cx="${hubX}" cy="${hubY}" r="96" fill="url(#holtHubGlow)"/>
+    ${ambientWires}
+    ${ambientOutWires}
+    ${activeStreams}
+    ${leftNodesHtml}
+    <g class="route-hub ${hubActive ? 'is-live' : ''}">
+      <circle class="hub-ring hub-ring-1" cx="${hubX}" cy="${hubY}" r="44"/>
+      <circle class="hub-ring hub-ring-2" cx="${hubX}" cy="${hubY}" r="58"/>
+      <circle cx="${hubX}" cy="${hubY}" r="40" fill="#23211e" stroke="${hubActive ? '#60a5fa' : '#777062'}" stroke-width="${hubActive ? '2' : '1.4'}"/>
+      <path d="M${hubX - 11} ${hubY - 13}v26m22-26v26m-22-13h22m-16-13v9m10 8v9" stroke="#ebe7dc" stroke-width="2.2" fill="none" stroke-linecap="square"/>
+      <text x="${hubX}" y="${hubY + 58}" text-anchor="middle" class="route-hub-label">HOLT SMART ROUTER</text>
+      <text x="${hubX}" y="${hubY + 72}" text-anchor="middle" class="route-hub-sub" fill="${hubActive ? '#60a5fa' : '#969185'}">${esc(hubLabel)}</text>
+    </g>
+    ${rightNodesHtml}
   </svg>`;
 }
 
@@ -1813,6 +1928,8 @@ function renderRouting() {
   const stats = state.telemetry?.route_stats || [];
   const log = (state.telemetry?.routing_log || []).slice(0, 18);
   const runs = projectRuns();
+  const activeRuns = runs.filter(r => ['starting', 'running', 'checking', 'merging'].includes(r.status));
+  const demoMode = Boolean(state.routingDemo);
 
   // Compute real average duration per (agent, stage) from completed runs.
   const avgDurFor = (agent, stage) => {
@@ -1821,6 +1938,16 @@ function renderRouting() {
     const secs = matched.reduce((sum, r) => sum + Math.max(0, (Date.parse(r.ended) - Date.parse(r.started)) / 1000), 0) / matched.length;
     return secs >= 60 ? `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s` : `${Math.round(secs)}s`;
   };
+
+  // Real-time routing summary KPIs
+  const totalRuns = stats.reduce((s, x) => s + Number(x.runs || 0), 0);
+  const totalFirstPass = stats.reduce((s, x) => s + Number(x.first_pass || 0), 0);
+  const firstPassPct = totalRuns ? Math.round((totalFirstPass / totalRuns) * 100) : 0;
+  const totalTok = stats.reduce((s, x) => s + Number(x.input || 0) + Number(x.output || 0), 0);
+  const workhorseTok = stats
+    .filter(x => String(x.agent || '').toLowerCase().includes('deepseek') || String(x.agent || '').toLowerCase().includes('flash'))
+    .reduce((s, x) => s + Number(x.input || 0) + Number(x.output || 0), 0);
+  const offloadPct = totalTok ? Math.round((workhorseTok / totalTok) * 100) : 0;
 
   const escalations = (state.telemetry?.events || []).filter(ev => ev.kind === 'escalated').slice(0, 5);
   const roles = [
@@ -1832,20 +1959,61 @@ function renderRouting() {
     ['research', 'Next-Wave Critic', 'plan'],
   ];
 
+  // Live parallel worker cards below the topology
+  const liveCardsHtml = activeRuns.length
+    ? `<div class="routing-live-grid">${activeRuns.map(r => {
+        const col = modelColor(r.agent);
+        const ev = (state.telemetry?.events || []).find(e => e.run === r.id && e.detail);
+        const snippet = ev ? String(ev.detail).replace(/^\[(think|tool:[^\]]+)\]\s*/, '').slice(0, 96) : (r.summary || 'Processing…');
+        return `<div class="routing-live-card" data-action="open-run" data-id="${r.id}" style="border-left:3px solid ${col}">
+          <div class="between" style="gap:8px;margin-bottom:6px">
+            <span class="inline mono" style="font-size:11px"><span class="dot live" style="background:${col}"></span><strong>#${r.id}</strong> ${esc(r.item || '')} · ${esc(r.stage)}</span>
+            <span class="mono" style="font-size:11px;color:${col}" ${r.started ? `data-live-since="${esc(r.started)}"` : ''}>${fmtDur(r.started, null)}</span>
+          </div>
+          <div class="between" style="gap:8px;margin-bottom:6px">
+            <span class="model-color-pill" style="--mc:${col}">${esc(r.agent || 'auto')}</span>
+            <span class="mono muted" style="font-size:10px">${esc(r.status)}</span>
+          </div>
+          <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(snippet)}</div>
+        </div>`;
+      }).join('')}</div>`
+    : (demoMode
+        ? `<div class="routing-live-strip muted mono" style="font-size:11px">Simulating 3 concurrent workers routed in parallel (UI Builder → Frontier · Code Builder → Workhorse · Reviewer → Frontier). Click "Stop preview" to return to live telemetry.</div>`
+        : `<div class="routing-live-strip muted mono" style="font-size:11px">No workers running right now — start a build to watch live parallel routing streams, or click <strong>Preview live flow</strong> above.</div>`);
+
   return pageHead(
     'Routing',
-    'Sticky per-role routing keeps prompt caches hot and only fails over on errors or quota exhaustion.',
-    `<button type="button" class="small subtle" data-view="models">Edit fallback chains ↗</button>${tag(`${enabled.length} connected`, enabled.length ? 'blue' : '')}`
+    'Real-time smart routing across every connected model — parallel workers animate live as Holt dispatches stages.',
+    `<button type="button" class="small ${demoMode ? 'primary' : 'subtle'}" data-action="toggle-routing-demo">${demoMode ? 'Stop preview' : `${icon('play')} Preview live flow`}</button><button type="button" class="small subtle" data-view="models">Edit fallback chains ↗</button>${tag(`${enabled.length} models`, enabled.length ? 'blue' : '')}`
   )
-    + `<section class="panel" style="margin-bottom:20px">
+    + `<section class="panel routing-hero-panel" style="margin-bottom:18px">
+        <div class="panel-head between">
+          <div class="flex" style="gap:10px;align-items:center">
+            <h3>Live routing topology</h3>
+            ${activeRuns.length ? `<span class="tag blue live"><span class="dot"></span>${activeRuns.length} parallel ${activeRuns.length === 1 ? 'worker' : 'workers'} active</span>` : (demoMode ? `<span class="tag blue live"><span class="dot"></span>3× parallel preview</span>` : `<span class="tag">Idle · sticky routes armed</span>`)}
+          </div>
+          <div class="routing-kpis mono">
+            <span><strong>${totalRuns}</strong> routed</span>
+            <span><strong class="${firstPassPct >= 75 ? 'green' : 'amber'}">${totalRuns ? `${firstPassPct}%` : '—'}</strong> 1st-pass</span>
+            <span><strong style="color:#34d399">${totalTok ? `${offloadPct}%` : '—'}</strong> workhorse offload</span>
+            <span><strong>${escalations.length}</strong> escalations</span>
+          </div>
+        </div>
+        <div class="routing-canvas-wrap">
+          ${renderRoutingMap(activeRuns, demoMode)}
+        </div>
+        ${liveCardsHtml}
+      </section>
+      <section class="panel" style="margin-bottom:20px">
         <div class="panel-head between"><h3>Model performance scoreboard</h3><span class="mono muted">MEASURED ON ${esc(state.project || 'PROJECT').toUpperCase()}</span></div>
         ${stats.length ? `<table class="usage-table">
           <thead><tr><th>Model · Stage</th><th>Runs / Shipped</th><th>First-pass</th><th>Avg time</th><th>Tokens</th></tr></thead>
           <tbody>${stats.map(s => {
             const pct = s.runs ? Math.round((Number(s.first_pass || 0) / Number(s.runs)) * 100) : 0;
             const cls = pct >= 75 ? 'green' : pct >= 45 ? 'amber' : 'red';
+            const col = modelColor(s.agent);
             return `<tr>
-              <td><strong>${esc(s.agent)}</strong> <span class="mono muted">· ${esc(s.stage)}</span></td>
+              <td><span class="dot" style="background:${col};display:inline-block;margin-right:6px"></span><strong>${esc(s.agent)}</strong> <span class="mono muted">· ${esc(s.stage)}</span></td>
               <td>${Number(s.runs || 0)} / ${Number(s.merged || 0)}</td>
               <td class="${cls}">${pct}%</td>
               <td>${avgDurFor(s.agent, s.stage)}</td>
@@ -1865,10 +2033,11 @@ function renderRouting() {
           <tbody>${log.map(entry => {
             const st = entry.status || '';
             const cls = st === 'merged' ? 'green' : ['running', 'starting', 'checking'].includes(st) ? 'blue' : st === 'failed' || st === 'needs_owner' ? 'red' : 'amber';
+            const col = modelColor(entry.agent);
             return `<tr style="cursor:pointer" data-action="open-run" data-id="${entry.id}">
               <td><span class="mono">#${entry.id}</span></td>
               <td>${esc(entry.stage || '')}</td>
-              <td><strong>${esc(entry.agent || '—')}</strong></td>
+              <td><span class="model-color-pill" style="--mc:${col}">${esc(entry.agent || '—')}</span></td>
               <td>${tag(st.replace('_', ' '), cls)}</td>
               <td class="muted" style="text-align:right">${esc(entry.reason || 'selected')}</td>
             </tr>`;
@@ -1886,7 +2055,7 @@ function renderRouting() {
           ${roles.map(([st, label, fb]) => {
             const explicit = Array.isArray(state.routes?.[st]) && state.routes[st].length ? state.routes[st] : null;
             const chain = (explicit || (fb && Array.isArray(state.routes?.[fb]) && state.routes[fb].length ? state.routes[fb] : [routeModel(fb || st)])).map(x => String(x).split(':')[0]);
-            return `<div class="setting-row" style="padding:10px 0"><strong>${label}</strong><span class="mono">${esc(chain.join(' → '))}${!explicit && fb ? ' (inherited)' : ''}</span></div>`;
+            return `<div class="setting-row" style="padding:10px 0"><strong>${label}</strong><span class="flex" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${chain.map((m, idx) => `${idx > 0 ? '<span class="muted mono">→</span>' : ''}<span class="model-color-pill" style="--mc:${modelColor(m)}">${esc(m)}</span>`).join('')}${!explicit && fb ? '<span class="muted mono" style="font-size:10px">(inherited)</span>' : ''}</span></div>`;
           }).join('')}
         </section>
       </div>`;
@@ -2480,6 +2649,9 @@ async function handleAction(el) {
     await openCheckpointsModal();
   } else if (a === 'open-deploy') {
     await openDeployModal();
+  } else if (a === 'toggle-routing-demo') {
+    state.routingDemo = !state.routingDemo;
+    render(true);
   } else if (a === 'cloud-install-cli') {
     const provider = d.provider;
     toast(`Installing ${provider} CLI…`);
