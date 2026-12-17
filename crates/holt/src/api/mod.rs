@@ -899,11 +899,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let ui_build_model = p["ui_build_model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let build_model = p["build_model"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            if kickoff_model.is_some() || build_model.is_some() {
+            if kickoff_model.is_some() || ui_build_model.is_some() || build_model.is_some() {
                 if let Ok(mut proj_cfg) = config::ProjectConfig::load(&path) {
                     if let Some(km) = kickoff_model {
                         proj_cfg.route.insert(
@@ -925,6 +929,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         proj_cfg.route.insert(
                             "prioritise".into(),
                             config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                    }
+                    if let Some(um) = ui_build_model {
+                        proj_cfg.route.insert(
+                            "ui_build".into(),
+                            config::AgentRoute::Agents(vec![um.to_string()]),
                         );
                     }
                     if let Some(bm) = build_model {
@@ -1106,11 +1116,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let ui_build_model = p["ui_build_model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let build_model = p["build_model"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            if kickoff_model.is_some() || build_model.is_some() {
+            if kickoff_model.is_some() || ui_build_model.is_some() || build_model.is_some() {
                 if let Ok(mut proj_cfg) = config::ProjectConfig::load(&path) {
                     if let Some(km) = kickoff_model {
                         proj_cfg.route.insert(
@@ -1132,6 +1146,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         proj_cfg.route.insert(
                             "prioritise".into(),
                             config::AgentRoute::Agents(vec![km.to_string()]),
+                        );
+                    }
+                    if let Some(um) = ui_build_model {
+                        proj_cfg.route.insert(
+                            "ui_build".into(),
+                            config::AgentRoute::Agents(vec![um.to_string()]),
                         );
                     }
                     if let Some(bm) = build_model {

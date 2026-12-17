@@ -325,10 +325,11 @@ select{background:#292722;border:1px solid var(--line);border-radius:3px;padding
 .role{padding:18px;display:flex;flex-direction:column;gap:8px}
 .role h2{margin:0;font-size:17px}
 .role p{font-size:11px;color:var(--muted);margin-bottom:6px}
-.role-pills{display:flex;flex-wrap:wrap;gap:7px;margin-top:auto;align-items:center}
-.role-pill{font-size:11px;min-height:30px;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:#201f1d;color:var(--quiet);display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1;text-align:center}
-.role-pill:hover{border-color:var(--quiet);color:var(--ink)}
-.role-pill.selected{background:var(--ink);color:var(--base);border-color:var(--ink);font-weight:600}
+.role-pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;align-items:center}
+.role-pill{font-size:11.5px;min-height:32px;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:#201f1d;color:var(--quiet);display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1;text-align:center;transition:border-color .14s,background .14s,color .14s}
+.role-pill:hover{border-color:var(--mc,var(--quiet));color:var(--ink)}
+.role-pill.selected{background:color-mix(in srgb,var(--mc,#60a5fa) 18%,#1b1a18);color:var(--ink);border-color:var(--mc,#60a5fa);font-weight:600;box-shadow:0 0 0 1px color-mix(in srgb,var(--mc,#60a5fa) 35%,transparent)}
+.role-rank{display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;font:9.5px var(--mono);font-weight:700;line-height:1}
 .model-row{display:grid;grid-template-columns:29px minmax(0,1fr) 150px 52px auto;gap:16px;align-items:center;padding:18px 22px;border-bottom:1px solid var(--rule)}
 .model-row:last-child{border:0}
 .model-row strong{font-size:12px;font-weight:500}
@@ -1122,5 +1123,120 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
   .ready-card {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
+  }
+}
+
+/* Spacious, premium New Project / Build App modal */
+dialog#modal.modal-wide {
+  width: min(720px, 94vw);
+  max-width: 720px;
+}
+.new-app-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.new-app-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.field-lg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.field-lg > span {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.field-lg input,
+.field-lg textarea,
+.field-lg select {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #1b1a18;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.field-lg textarea {
+  resize: vertical;
+  min-height: 96px;
+}
+.field-lg input:focus,
+.field-lg textarea:focus,
+.field-lg select:focus {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px rgba(121, 172, 203, 0.16);
+}
+.model-trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.trio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: #1d1c1a;
+}
+.trio-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.trio-label i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.trio-card select {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #252422;
+  color: var(--ink);
+  font-size: 12px;
+}
+.trio-card small {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.new-app-opts {
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #1d1c1a;
+}
+.new-app-opts > summary {
+  padding: 12px 14px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--quiet);
+}
+.new-app-opts-body {
+  padding: 4px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+@media (max-width: 680px) {
+  .model-trio {
+    grid-template-columns: 1fr;
   }
 }

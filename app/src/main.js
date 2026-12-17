@@ -844,15 +844,12 @@ function renderThread(f) {
       </div>
     </div>
     <form class="composer" id="composer">
-      <label class="sr-only" for="composer-text">Message or tweak Holt</label>
+      <label class="sr-only" for="composer-text">Iterate on this feature</label>
       ${state.composerAttachments.length ? `<div class="attach-chips">${state.composerAttachments.map((at, idx) => `<span class="attach-chip"><span>🖼 ${esc(at.name)}</span><button type="button" data-action="remove-attachment" data-target="composer" data-idx="${idx}">×</button></span>`).join('')}</div>` : ''}
-      <textarea id="composer-text" name="message" placeholder="${state.composerMode === 'quick' ? 'Direct quick task — builds right away & verifies (paste screenshot with ⌘V)…' : state.composerMode === 'tweak' ? (activeBuildRun ? `Steer live build #${activeBuildRun.id} mid-flight…` : `Give feedback on ${f.id} to build v${itemVersion(f) + 1} (paste a screenshot with ⌘V if helpful)…`) : state.composerMode === 'revamp' ? 'Describe how you want to revamp the whole app (new style, layout, or direction)…' : 'Ask Holt a question about this feature…'}" required>${esc(state.composerDraft)}</textarea>
+      <textarea id="composer-text" name="message" placeholder="${activeBuildRun ? `Steer live build #${activeBuildRun.id} mid-flight…` : `Give feedback on ${f.id} to iterate → v${itemVersion(f) + 1} (paste screenshot with ⌘V)…`}" required>${esc(state.composerDraft)}</textarea>
       <div class="composer-bottom">
-        <button type="button" class="${state.composerMode === 'quick' ? 'subtle' : 'ghost'}" data-composer-mode="quick">${icon('play')} Quick task</button>
-        <button type="button" class="${state.composerMode === 'tweak' ? 'subtle' : 'ghost'}" data-composer-mode="tweak">${icon('code')} ${activeBuildRun ? 'Steer live' : `Iterate v${itemVersion(f) + 1}`}</button>
-        <button type="button" class="${state.composerMode === 'revamp' ? 'subtle' : 'ghost'}" data-composer-mode="revamp">${icon('direction')} Revamp app</button>
-        <button type="button" class="${state.composerMode === 'ask' ? 'subtle' : 'ghost'}" data-composer-mode="ask">${icon('spark')} Ask</button>
-        <button type="button" class="ghost" data-action="pick-attachment" data-target="composer" title="Attach screenshot">📎</button>
+        <span class="tag blue">${icon('code')} ${activeBuildRun ? 'Steer live' : `Iterate → v${itemVersion(f) + 1}`}</span>
+        <button type="button" class="ghost" data-action="pick-attachment" data-target="composer" title="Attach screenshot">📎 Add screenshot</button>
         <button type="submit" class="primary inline">Send ${icon('arrow')}</button>
       </div>
     </form>
@@ -1795,7 +1792,8 @@ function renderModels() {
           <div class="role-pills" role="group" aria-label="${role} model">${enabled.length ? enabled.map(n => {
             const idx = chain.indexOf(n);
             const sel = idx >= 0;
-            return `<button type="button" class="role-pill ${sel ? 'selected' : ''}" aria-pressed="${sel}" data-pick-stage="${stage}" data-pick-model="${esc(n)}">${sel ? `<span class="role-rank">#${idx + 1}</span>` : ''}${esc(n)}</button>`;
+            const mc = modelColor(n);
+            return `<button type="button" class="role-pill ${sel ? 'selected' : ''}" style="--mc:${mc}" aria-pressed="${sel}" data-pick-stage="${stage}" data-pick-model="${esc(n)}">${sel ? `<span class="role-rank" style="background:${mc};color:#111">#${idx + 1}</span>` : `<span class="model-swatch" style="background:${mc}"></span>`}${esc(n)}</button>`;
           }).join('') : '<span class="muted mono">Enable a model below</span>'}</div>
         </section>`;
       }).join('')}</div>
@@ -2019,6 +2017,7 @@ function showModal(title, body, foot = '', keepLive = false) {
   if (!keepLive) stopLiveFeed();
   const m = $('#modal');
   if (!m) return;
+  m.classList?.remove('modal-wide');
   m.returnValue = '';
   m.innerHTML = `<div class="modal-head"><h1 id="modal-title">${esc(title)}</h1><button type="button" class="iconbtn ghost" data-action="close-modal" aria-label="Close dialog">${icon('close')}</button></div><div id="modal-error" class="error-strip" role="alert" hidden></div><div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}`;
   if (!m.open) m.showModal();
@@ -2275,41 +2274,81 @@ function openProjectModal(mode = 'new') {
   const enabledModels = Object.entries(state.config?.agents || {})
     .filter(([, cfg]) => cfg.enabled !== false)
     .map(([name]) => name);
-  const defaultKickoff = enabledModels.find(m => /codex|claude|antigravity|opus|sonnet|gpt/i.test(m)) || enabledModels[0] || '';
+  const defaultKickoff = enabledModels.find(m => /antigravity|codex|claude|opus|sonnet|gpt/i.test(m)) || enabledModels[0] || '';
+  const defaultUi = enabledModels.find(m => /antigravity|claude|codex|opus|sonnet/i.test(m)) || defaultKickoff;
   const defaultBuilder = enabledModels.find(m => /deepseek|flash|mini|fast|haiku/i.test(m)) || enabledModels[0] || '';
   const formBody = mode === 'new' ? `
-    <p class="quiet" style="font-size:12px;margin-bottom:16px">Answer a few quick questions. Holt creates the repo, writes <code>direction.md</code>, and dispatches your chosen Architect to design the blueprint and sequential MVP features.</p>
-    <form id="new-app-form">
-      <div class="split">
-        <label class="field"><span>App name</span><input name="name" required placeholder="e.g. habit-tracker" autofocus></label>
-        <label class="field"><span>Folder path (optional)</span><input name="path" placeholder="Defaults to ~/Documents/<app-name>"></label>
+    <form id="new-app-form" class="new-app-flow">
+      <div class="new-app-hero">
+        <label class="field-lg">
+          <span>App name</span>
+          <input name="name" required placeholder="e.g. orbit-drift, snipvault, pocket-habits" autofocus>
+        </label>
+        <label class="field-lg">
+          <span>What are we building?</span>
+          <textarea name="pitch" rows="4" required placeholder="Describe your app idea in plain English — Holt will propose features, design a bespoke visual identity, and build it step by step…"></textarea>
+        </label>
       </div>
-      ${enabledModels.length ? `<div class="split">
-        <label class="field"><span>Kickoff, Blueprint &amp; UI Architect model</span><select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
-        <label class="field"><span>Code Builder workhorse model</span><select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+      ${enabledModels.length ? `<div class="model-trio">
+        <label class="trio-card">
+          <span class="trio-label"><i style="background:${modelColor(defaultKickoff)}"></i>Kickoff &amp; Blueprint</span>
+          <select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <small>Plans features, architecture &amp; specs</small>
+        </label>
+        <label class="trio-card">
+          <span class="trio-label"><i style="background:${modelColor(defaultUi)}"></i>UI Builder</span>
+          <select name="ui_build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultUi ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <small>Builds Phase 1 UI shell &amp; Visual QA</small>
+        </label>
+        <label class="trio-card">
+          <span class="trio-label"><i style="background:${modelColor(defaultBuilder)}"></i>Code Builder</span>
+          <select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <small>Workhorse for logic, APIs &amp; tests</small>
+        </label>
       </div>` : ''}
-      <label class="field"><span>What are you building?</span><textarea name="pitch" rows="2" required placeholder="A calm, local-first habit tracker with daily streaks, heatmaps, and keyboard shortcuts…"></textarea></label>
-      <label class="field"><span>Tech stack / platform</span><select name="stack"><option>Let Holt choose</option><option>Web app (HTML/CSS/JS, zero dependencies)</option><option>Web app (Vite + React + TypeScript)</option><option>Chrome Extension (Manifest V3)</option><option>Backend API (Node / Python / Rust)</option><option>CLI tool (Rust / Node)</option></select></label>
-      <label class="field"><span>UI style & feel (for apps with UI — grounds Feature #1)</span><input name="ui_style" placeholder="e.g. Warm dark minimal (Flexoki/Geist), clean light editorial, or modern SaaS dashboard"><small>Holt builds the UI shell & design system first as Feature #1 so every feature after it shares one cohesive look.</small></label>
-      <label class="field"><span>Must-have features you already have in mind (optional)</span><textarea name="must_haves" rows="2" placeholder="e.g. Daily check-in grid, 30-day streak calendar, export to JSON…"></textarea></label>
-      <label class="field"><span>Constraints / what never to build (optional)</span><input name="constraints" placeholder="e.g. No accounts, no cloud backend, works 100% offline"></label>
-      <label class="flex" style="margin:10px 0 16px;font-size:12px;cursor:pointer"><input type="checkbox" name="interactive" checked style="width:auto"> Propose best features, phases & UI direction first so I can pick before building (recommended)</label>
-      <button type="submit" class="primary small">${icon('spark')} Create app & plan roadmap</button>
+      <details class="new-app-opts">
+        <summary>Optional details <span class="muted" style="font-size:11px;margin-left:6px">Stack, visual style, folder path &amp; constraints</span></summary>
+        <div class="new-app-opts-body">
+          <div class="split">
+            <label class="field-lg"><span>Platform / Stack</span><select name="stack"><option>Let Holt choose</option><option>Web app (HTML/CSS/JS, zero dependencies)</option><option>Web app (Vite + React + TypeScript)</option><option>Chrome Extension (Manifest V3)</option><option>Backend API (Node / Python / Rust)</option><option>CLI tool (Rust / Node)</option></select></label>
+            <label class="field-lg"><span>Folder path</span><input name="path" placeholder="Auto: ~/Documents/<app-name>"></label>
+          </div>
+          <label class="field-lg"><span>Visual vibe / aesthetic</span><input name="ui_style" placeholder="e.g. Warm Japanese stationery, dark Linear studio, retro neon arcade"></label>
+          <label class="field-lg"><span>Must-have features</span><textarea name="must_haves" rows="2" placeholder="Optional specific features you already want included…"></textarea></label>
+          <label class="field-lg"><span>Constraints / never-do</span><input name="constraints" placeholder="e.g. Zero external deps, works 100% offline"></label>
+        </div>
+      </details>
+      <div class="between" style="margin-top:16px;flex-wrap:wrap;gap:12px">
+        <label class="flex" style="font-size:12px;cursor:pointer;color:var(--quiet)"><input type="checkbox" name="interactive" checked style="width:auto"> Propose features &amp; phases before building</label>
+        <button type="submit" class="primary" style="padding:9px 18px;font-size:13px">${icon('spark')} Create app &amp; start kickoff</button>
+      </div>
     </form>
   ` : `
-    <p class="quiet" style="font-size:12px;margin-bottom:16px">Point Holt at any existing folder/repository. Your chosen Architect model can analyze the codebase and propose the next wave of features.</p>
-    <form id="add-project-form">
-      <label class="field"><span>Existing repository path</span><input name="path" required placeholder="/Users/you/projects/my-app" autofocus></label>
-      <label class="field"><span>Project name (optional)</span><input name="name" placeholder="Defaults to folder name"></label>
-      ${enabledModels.length ? `<div class="split">
-        <label class="field"><span>Architect &amp; Planner model</span><select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
-        <label class="field"><span>Code Builder workhorse model</span><select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+    <form id="add-project-form" class="new-app-flow">
+      <div class="new-app-hero">
+        <label class="field-lg"><span>Existing repository path</span><input name="path" required placeholder="/Users/you/projects/my-app" autofocus></label>
+        <label class="field-lg"><span>Project name (optional)</span><input name="name" placeholder="Defaults to folder name"></label>
+      </div>
+      ${enabledModels.length ? `<div class="model-trio" style="grid-template-columns:1fr 1fr">
+        <label class="trio-card">
+          <span class="trio-label"><i style="background:${modelColor(defaultKickoff)}"></i>Architect &amp; Planner</span>
+          <select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <small>Analyzes repo &amp; scopes features</small>
+        </label>
+        <label class="trio-card">
+          <span class="trio-label"><i style="background:${modelColor(defaultBuilder)}"></i>Code Builder</span>
+          <select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <small>Implements features &amp; runs tests</small>
+        </label>
       </div>` : ''}
-      <label class="flex" style="margin:12px 0 18px;font-size:12px;cursor:pointer"><input type="checkbox" name="analyze" checked style="width:auto"> Analyze codebase & propose next features automatically</label>
-      <button type="submit" class="primary small">${icon('plus')} Add repository</button>
+      <div class="between" style="margin-top:16px;flex-wrap:wrap;gap:12px">
+        <label class="flex" style="font-size:12px;cursor:pointer;color:var(--quiet)"><input type="checkbox" name="analyze" checked style="width:auto"> Analyze codebase &amp; propose next features</label>
+        <button type="submit" class="primary" style="padding:9px 18px;font-size:13px">${icon('plus')} Add repository</button>
+      </div>
     </form>
   `;
   showModal('Project workspaces', switchList + tabs + formBody, `<button type="button" class="small" data-action="close-modal">Close</button>`);
+  $('#modal')?.classList?.add('modal-wide');
 }
 
 function openProviderModal() {
@@ -3117,6 +3156,7 @@ document.addEventListener('submit', async e => {
         name: slug,
         path: String(data.path || '').trim() || `~/Documents/${slug}`,
         kickoff_model: String(data.kickoff_model || '').trim(),
+        ui_build_model: String(data.ui_build_model || '').trim(),
         build_model: String(data.build_model || '').trim(),
         pitch: String(data.pitch).trim(),
         stack: String(data.stack || '').trim(),
