@@ -311,6 +311,21 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
         tools.push(json!({
             "type": "function",
             "function": {
+                "name": "browser_check",
+                "description": "Boot the app locally on a free PORT (using start_command or a static server) and inspect the live rendered DOM in headless Chrome to verify UI rendering, JS execution, and layout state.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "start_command": {"type": "string", "description": "Optional server command respecting PORT env var (e.g. 'node server.js'). Omit for static HTML apps."},
+                        "path": {"type": "string", "description": "URL path to load, defaults to '/'."},
+                        "viewport": {"type": "string", "description": "Viewport size 'W,H', defaults to '1280,800'."}
+                    }
+                }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
                 "name": "run_shell",
                 "description": "Run a shell command inside the worktree (e.g. npm test, node --test, cargo test, git commit).",
                 "parameters": {
@@ -755,6 +770,103 @@ fn exec_tool(
             }
             (false, "frontier".into(), "Frontier consultation unavailable or timed out; proceed with best judgment.".into())
         }
+        "browser_check" => {
+            if !shell {
+                return (false, "browser".into(), "Error: browser_check requires shell access".into());
+            }
+            let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+            if !chrome.is_file() {
+                return (false, "browser".into(), "Error: Google Chrome not found for headless browser_check".into());
+            }
+            let start_cmd = args["start_command"].as_str().unwrap_or("").trim();
+            let req_path = args["path"].as_str().unwrap_or("/").trim();
+            let viewport = args["viewport"].as_str().unwrap_or("1280,800").trim();
+            let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+                return (false, "browser".into(), "Error: could not allocate free port".into());
+            };
+            let Ok(addr) = listener.local_addr() else {
+                return (false, "browser".into(), "Error: could not read allocated port".into());
+            };
+            let port = addr.port();
+            drop(listener);
+
+            let srv = if !start_cmd.is_empty() {
+                Command::new("sh")
+                    .args(["-c", &format!("PORT={port} {start_cmd}")])
+                    .current_dir(worktree)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            } else {
+                let serve_dir = if worktree.join("dist/index.html").is_file() {
+                    worktree.join("dist")
+                } else if worktree.join("public/index.html").is_file() {
+                    worktree.join("public")
+                } else {
+                    worktree.to_path_buf()
+                };
+                Command::new("python3")
+                    .args([
+                        "-m",
+                        "http.server",
+                        &port.to_string(),
+                        "--bind",
+                        "127.0.0.1",
+                        "--directory",
+                        &serve_dir.display().to_string(),
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            };
+            let srv = match srv {
+                Ok(c) => c,
+                Err(e) => return (false, "browser".into(), format!("Error starting preview server: {e}")),
+            };
+            struct KillBrowserSrv(std::process::Child);
+            impl Drop for KillBrowserSrv {
+                fn drop(&mut self) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+            let _guard = KillBrowserSrv(srv);
+            let mut bound = false;
+            for _ in 0..30 {
+                if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    bound = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            if !bound {
+                return (false, "browser".into(), format!("Server did not listen on 127.0.0.1:{port} within 2.4s"));
+            }
+            let norm_path = if req_path.starts_with('/') { req_path.to_string() } else { format!("/{req_path}") };
+            let url = format!("http://127.0.0.1:{port}{norm_path}");
+            match Command::new(chrome)
+                .args([
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    &format!("--window-size={viewport}"),
+                    "--virtual-time-budget=2500",
+                    "--dump-dom",
+                    &url,
+                ])
+                .stdin(Stdio::null())
+                .output()
+            {
+                Ok(out) => {
+                    let dom = String::from_utf8_lossy(&out.stdout).to_string();
+                    let ok = out.status.success() && !dom.trim().is_empty();
+                    (ok, norm_path, truncate(&dom, 6000))
+                }
+                Err(e) => (false, norm_path, format!("Error running headless Chrome: {e}")),
+            }
+        }
         "api_smoke_test" => {
             if !shell {
                 return (false, "api_smoke".into(), "Error: api_smoke_test requires shell access".into());
@@ -1143,10 +1255,10 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     io::stdin().read_to_string(&mut prompt)?;
 
     let system_prompt = if writes {
-        "You are an ultra-fast, precise senior engineer working inside an isolated workspace.\n\
-         SPEED & ANTI-OVERTHINKING RULE: Keep internal thinking ultra-brief (3–5 short sentences max per turn). NEVER draft full files, CSS, or fake DOM test code inside your reasoning trace — emit `batch_write` or `edit_file` tool calls immediately.\n\
+        "You are a thorough, precise senior engineer working inside an isolated workspace.\n\
+         Reason carefully through architecture, edge cases, math/physics tuning, and error handling before writing code.\n\
          Target files are pre-loaded in the prompt — start editing on Turn 1 without unnecessary read calls.\n\
-         Use `batch_write` to create/update multiple files in ONE turn, or `edit_file` for surgical edits.\n\
+         Use `batch_write` (at most 2 files per call) or surgical `edit_file` calls, and use `run_shell`, `api_smoke_test`, or `browser_check` to verify live behavior.\n\
          Do NOT run `git commit` or `holt check` — the foreman commits and verifies automatically. Reply concisely once done."
     } else {
         "You are a concise, decisive analyst inspecting a read-only repository.\n\
@@ -1160,7 +1272,17 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     let tools = tool_schemas(writes, shell);
     let model_lower = model.to_ascii_lowercase();
     let use_low_reasoning = model_lower.contains("deepseek") || model_lower.contains("flash");
-    let turn_max_tokens: u64 = if writes { 6144 } else { 3072 };
+    let thinking_mode = std::env::var("HOLT_DEEPSEEK_THINKING")
+        .unwrap_or_else(|_| "auto".to_string())
+        .to_ascii_lowercase();
+    // Auto mode: allow full thinking on heavy build/coding turns (`writes == true`),
+    // while keeping fast read-only stages (`review`, `ask`, `take`, `repair`) non-thinking.
+    let mut disable_thinking = match thinking_mode.as_str() {
+        "on" | "true" | "1" => false,
+        "off" | "false" | "0" => use_low_reasoning,
+        _ => use_low_reasoning && !writes,
+    };
+    let turn_max_tokens: u64 = if writes { 10240 } else { 3072 };
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -1170,7 +1292,6 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         json!({"t": "text", "s": "[think] Reading pre-loaded context and planning edits…"}),
     );
 
-    let mut disable_thinking = use_low_reasoning;
     for _turn in 0..max_turns {
         let build_payload = |no_think: bool| {
             let mut p = json!({
