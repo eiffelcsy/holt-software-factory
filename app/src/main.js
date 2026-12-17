@@ -1157,7 +1157,7 @@ function renderNext() {
     </article>`;
   }).join('');
 
-  return pageHead('A little input. <span class="serif">A lot of progress.</span>', 'Only the decisions that need you. Everything else keeps moving.', tag(`${total} decisions`, total ? 'amber' : ''))
+  return pageHead('Next', 'Pending approvals, proposed ideas, and blocked runs that need your input.', tag(`${total} pending`, total ? 'amber' : ''))
     + `<div class="split">
         <section class="panel">${prepCards}${cards || (prepCards ? '' : '<div class="empty">You’re all caught up. Holt can keep working.</div>')}</section>
         <aside class="stack">
@@ -1241,7 +1241,7 @@ function renderRuns() {
     ['Shipped', 'shipped', buckets.shipped],
   ];
 
-  return pageHead('Every move, <span class="serif">in the open.</span>', 'One card per feature across every stage. Click any chip for live logs, diff, or preview.', `<button type="button" class="small subtle inline" data-action="toggle-project">${icon(isPaused() ? 'play' : 'pause')} ${isPaused() ? 'Resume project' : 'Pause project'}</button>`)
+  return pageHead('Runs', 'Click any run card to inspect live logs, diff, or preview.', `<button type="button" class="small subtle inline" data-action="toggle-project">${icon(isPaused() ? 'play' : 'pause')} ${isPaused() ? 'Resume' : 'Pause'}</button>`)
     + `<div class="summary-strip">
         <div><span class="eyebrow">Workers active</span><strong>${activeCount}<span class="muted" style="font-size:14px"> / ${maxW}</span></strong><small>Local machine capacity</small></div>
         <div><span class="eyebrow">Queued</span><strong>${buckets.scheduling.length}</strong><small>Waiting for dispatch</small></div>
@@ -1323,7 +1323,7 @@ function renderUsage() {
   }
   const maxB = Math.max(1, ...buckets);
 
-  return pageHead('A clear view of <span class="serif">your usage.</span>', 'Real subscriptions, API spend, and first-pass rates across your connected models.', `<div class="periods" aria-label="Usage period">${[1, 7, 30].map(n => `<button type="button" class="${state.period === n ? 'selected' : ''}" data-period="${n}" aria-pressed="${state.period === n}">${n === 1 ? 'Today' : `${n} days`}</button>`).join('')}</div>`)
+  return pageHead('Usage', 'Token volume, API spend, and first-pass rates across your models.', `<div class="periods" aria-label="Usage period">${[1, 7, 30].map(n => `<button type="button" class="${state.period === n ? 'selected' : ''}" data-period="${n}" aria-pressed="${state.period === n}">${n === 1 ? 'Today' : `${n} days`}</button>`).join('')}</div>`)
     + `<section class="panel usage-hero">
         ${renderWheel(acct)}
         <div>
@@ -1420,7 +1420,7 @@ function renderStructuredBlueprint(bp) {
           }).join('')}
         </div>
       </div>` : ''}
-    <div class="stack" style="gap:10px;margin-top:12px;max-height:420px;overflow-y:auto">
+    <div data-scroll-key="bp-sections" class="stack" style="gap:10px;margin-top:12px;max-height:420px;overflow-y:auto">
       ${sections.map(sec => {
         const phaseMatch = sec.title.match(/^(Phase\s*\d+)\s*[:\-–—]?\s*(.*)$/i);
         return `<div class="spec-card">
@@ -1431,7 +1431,7 @@ function renderStructuredBlueprint(bp) {
         </div>`;
       }).join('')}
     </div>
-    <details data-details-key="raw-blueprint" style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/blueprint.md</summary><pre class="code" style="margin-top:8px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(bp)}</pre></details>
+    <details data-details-key="raw-blueprint" style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/blueprint.md</summary><pre data-scroll-key="bp-raw" class="code" style="margin-top:8px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(bp)}</pre></details>
   `;
 }
 
@@ -1443,13 +1443,13 @@ function renderStructuredUiSpec(uiSpec) {
       <div class="swatch-strip" style="margin-top:12px">
         ${hexes.map(hex => `<button type="button" class="swatch-chip" data-action="copy-text" data-copy="${esc(hex)}" title="Click to copy ${esc(hex)}"><span class="swatch-dot" style="background:${esc(hex)}"></span><span class="mono">${esc(hex)}</span></button>`).join('')}
       </div>` : ''}
-    <div class="stack" style="gap:10px;margin-top:12px;max-height:380px;overflow-y:auto">
+    <div data-scroll-key="ui-spec-sections" class="stack" style="gap:10px;margin-top:12px;max-height:380px;overflow-y:auto">
       ${sections.map(sec => `<div class="spec-card">
         <div style="margin-bottom:8px"><strong>${esc(sec.title)}</strong></div>
         ${sec.body ? `<div class="md-body" style="font-size:12.5px">${renderMarkdown(sec.body)}</div>` : ''}
       </div>`).join('')}
     </div>
-    <details data-details-key="raw-ui-spec" style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/ui-spec.md</summary><pre class="code" style="margin-top:8px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(uiSpec)}</pre></details>
+    <details data-details-key="raw-ui-spec" style="margin-top:10px"><summary class="mono muted" style="cursor:pointer;font-size:10px">View raw .factory/ui-spec.md</summary><pre data-scroll-key="ui-spec-raw" class="code" style="margin-top:8px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(uiSpec)}</pre></details>
   `;
 }
 
@@ -1727,7 +1727,7 @@ function renderRouting() {
   ];
 
   return pageHead(
-    'Model scoreboard & <span class="serif">routing log.</span>',
+    'Routing',
     'Sticky per-role routing keeps prompt caches hot and only fails over on errors or quota exhaustion.',
     `<button type="button" class="small subtle" data-view="models">Edit fallback chains ↗</button>${tag(`${enabled.length} connected`, enabled.length ? 'blue' : '')}`
   )
@@ -1811,6 +1811,11 @@ function render(force = false) {
     const k = detailsKey(el);
     if (k) state.openDetails.set(`${state.view}:${k}`, Boolean(el.open));
   });
+  const prevScrolls = new Map();
+  main.querySelectorAll?.('[data-scroll-key]')?.forEach((el) => {
+    const k = el.dataset?.scrollKey;
+    if (k) prevScrolls.set(k, el.scrollTop);
+  });
   const prevThread = main.querySelector?.('.workspace .thread') || null;
   const prevScrollTop = prevThread ? prevThread.scrollTop : null;
   const wasNearBottom = prevThread
@@ -1821,6 +1826,12 @@ function render(force = false) {
     const k = detailsKey(el);
     if (k && state.openDetails.has(`${state.view}:${k}`)) {
       el.open = state.openDetails.get(`${state.view}:${k}`);
+    }
+  });
+  main.querySelectorAll?.('[data-scroll-key]')?.forEach((el) => {
+    const k = el.dataset?.scrollKey;
+    if (k && prevScrolls.has(k)) {
+      el.scrollTop = prevScrolls.get(k);
     }
   });
   const nextThread = main.querySelector?.('.workspace .thread') || null;
