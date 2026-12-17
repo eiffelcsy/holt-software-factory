@@ -1641,20 +1641,19 @@ function renderDirection() {
             </div>
           </form>
         </section>
-        <section class="panel pad">
-          <div class="between">
-            <h2>Blueprint &amp; roadmap</h2>
-            ${bp ? `<button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button>` : ''}
+        <details data-details-key="dir-blueprint" class="panel">
+          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Blueprint &amp; roadmap <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">${bp ? 'Architecture & phased feature plan' : (bpRunning ? 'Analyzing codebase…' : 'Not generated yet')}</span></summary>
+          <div class="pad" style="padding-top:4px">
+            ${bp ? `<div class="between" style="margin-bottom:6px"><span class="muted" style="font-size:11px">.factory/blueprint.md</span><button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button></div>${renderStructuredBlueprint(bp)}` : `<p class="muted" style="font-size:12px;margin-top:6px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
           </div>
-          ${bp ? renderStructuredBlueprint(bp) : `<p class="muted" style="font-size:12px;margin-top:10px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
-        </section>
-        ${uiSpec ? `<section class="panel pad">
-          <div class="between">
-            <h2>UI Design Spec</h2>
-            <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button>
+        </details>
+        ${uiSpec ? `<details data-details-key="dir-ui-spec" class="panel">
+          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">UI Design Spec <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Color palette, typography, layout &amp; component tokens</span></summary>
+          <div class="pad" style="padding-top:4px">
+            <div class="between" style="margin-bottom:6px"><span class="muted" style="font-size:11px">.factory/ui-spec.md</span><button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button></div>
+            ${renderStructuredUiSpec(uiSpec)}
           </div>
-          ${renderStructuredUiSpec(uiSpec)}
-        </section>` : ''}
+        </details>` : ''}
         <details data-details-key="dir-project-memory" class="panel">
           <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Project memory <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Auto-learned rules and review catches for this repo</span></summary>
           <div class="pad" style="padding-top:4px">
