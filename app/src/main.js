@@ -2268,8 +2268,8 @@ function openProjectModal(mode = 'new') {
     }).join('')}</div>
   ` : '';
   const tabs = `<div class="tabs" role="tablist" style="margin-bottom:16px">
-    <button type="button" role="tab" aria-selected="${mode === 'new'}" data-project-tab="new">${icon('spark')} Build a new app (interview)</button>
-    <button type="button" role="tab" aria-selected="${mode === 'existing'}" data-project-tab="existing">${icon('branch')} Add existing repo</button>
+    <button type="button" role="tab" aria-selected="${mode === 'new'}" data-project-tab="new" class="inline"><span style="width:15px;height:15px;display:inline-flex">${mark}</span> Build a new app</button>
+    <button type="button" role="tab" aria-selected="${mode === 'existing'}" data-project-tab="existing" class="inline">${icon('branch')} Add existing repo</button>
   </div>`;
   const enabledModels = Object.entries(state.config?.agents || {})
     .filter(([, cfg]) => cfg.enabled !== false)
@@ -2320,7 +2320,7 @@ function openProjectModal(mode = 'new') {
       </details>
       <div class="between" style="margin-top:16px;flex-wrap:wrap;gap:12px">
         <label class="flex" style="font-size:12px;cursor:pointer;color:var(--quiet)"><input type="checkbox" name="interactive" checked style="width:auto"> Propose features &amp; phases before building</label>
-        <button type="submit" class="primary" style="padding:9px 18px;font-size:13px">${icon('spark')} Create app &amp; start kickoff</button>
+        <button type="submit" class="primary inline" style="padding:9px 18px;font-size:13px"><span style="width:14px;height:14px;display:inline-flex">${mark}</span> Create app &amp; start kickoff</button>
       </div>
     </form>
   ` : `
