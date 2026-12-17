@@ -3,12 +3,16 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
-    io::{BufRead, BufReader},
-    net::TcpListener,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     os::unix::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 const MAX_LOG_LINES: usize = 300;
@@ -21,11 +25,30 @@ struct ProcState {
     command: String,
     background: bool,
     pid: u32,
+    builtin_port: Option<u16>,
+    shutdown: Option<Arc<AtomicBool>>,
     running: bool,
     exit_code: Option<i32>,
     url: Option<String>,
     started_at: String,
     lines: VecDeque<String>,
+}
+
+fn terminate_proc(p: &mut ProcState) {
+    if !p.running {
+        return;
+    }
+    if let Some(flag) = &p.shutdown {
+        flag.store(true, Ordering::SeqCst);
+        if let Some(port) = p.builtin_port {
+            let _ = TcpStream::connect(("127.0.0.1", port));
+        }
+    } else if p.pid > 0 {
+        unsafe {
+            libc::kill(-(p.pid as i32), libc::SIGTERM);
+        }
+    }
+    p.running = false;
 }
 
 #[derive(Default)]
@@ -38,12 +61,7 @@ impl Drop for ProcessManager {
     fn drop(&mut self) {
         for entry in self.procs.values() {
             if let Ok(mut p) = entry.lock() {
-                if p.running {
-                    unsafe {
-                        libc::kill(-(p.pid as i32), libc::SIGTERM);
-                    }
-                    p.running = false;
-                }
+                terminate_proc(&mut p);
             }
         }
     }
@@ -127,6 +145,8 @@ impl ProcessManager {
             command: trimmed.to_string(),
             background,
             pid,
+            builtin_port: None,
+            shutdown: None,
             running: true,
             exit_code: None,
             url: preset_url,
@@ -181,6 +201,16 @@ impl ProcessManager {
             }
         }
         if let Some(cmd) = configured_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(why) = detect_broken_script(repo, cmd) {
+                if let Some((rel, root)) = detect_static_root(repo) {
+                    return self.spawn_static_server(
+                        project,
+                        &root,
+                        rel,
+                        &format!("configured command `{cmd}` broken ({why})"),
+                    );
+                }
+            }
             let snap = self.spawn(
                 project,
                 repo,
@@ -189,14 +219,43 @@ impl ProcessManager {
                 true,
                 configured_url.map(String::from),
             )?;
-            return Ok(self.wait_for_url(snap, None));
+            let waited = self.wait_for_url(snap, None);
+            if !waited["running"].as_bool().unwrap_or(false) && waited["url"].is_null() {
+                if let Some((rel, root)) = detect_static_root(repo) {
+                    return self.spawn_static_server(
+                        project,
+                        &root,
+                        rel,
+                        &format!("configured command `{cmd}` exited during startup"),
+                    );
+                }
+            }
+            return Ok(waited);
         }
         let pkg_path = repo.join("package.json");
         if let Ok(text) = std::fs::read_to_string(&pkg_path) {
             if let Ok(pkg) = serde_json::from_str::<Value>(&text) {
-                if pkg["scripts"]["dev"].as_str().is_some() {
+                let script_entry = pkg["scripts"]["dev"]
+                    .as_str()
+                    .map(|s| ("dev", s, "npm run dev"))
+                    .or_else(|| {
+                        pkg["scripts"]["start"]
+                            .as_str()
+                            .map(|s| ("start", s, "npm start"))
+                    });
+                if let Some((script_name, script_body, npm_cmd)) = script_entry {
+                    if let Some(why) = detect_broken_script(repo, script_body) {
+                        if let Some((rel, root)) = detect_static_root(repo) {
+                            return self.spawn_static_server(
+                                project,
+                                &root,
+                                rel,
+                                &format!("`{script_name}` script `{script_body}` broken ({why})"),
+                            );
+                        }
+                    }
                     let port = pick_free_port()?;
-                    let cmd = format!("PORT={port} npm run dev");
+                    let cmd = format!("PORT={port} {npm_cmd}");
                     let snap = self.spawn(
                         project,
                         repo,
@@ -205,43 +264,97 @@ impl ProcessManager {
                         true,
                         None,
                     )?;
-                    return Ok(self.wait_for_url(snap, Some(port)));
-                }
-                if pkg["scripts"]["start"].as_str().is_some() {
-                    let port = pick_free_port()?;
-                    let cmd = format!("PORT={port} npm start");
-                    let snap = self.spawn(
-                        project,
-                        repo,
-                        &format!("Dev server (:{port})"),
-                        &cmd,
-                        true,
-                        None,
-                    )?;
-                    return Ok(self.wait_for_url(snap, Some(port)));
+                    let waited = self.wait_for_url(snap, Some(port));
+                    if !waited["running"].as_bool().unwrap_or(false) && waited["url"].is_null() {
+                        if let Some((rel, root)) = detect_static_root(repo) {
+                            return self.spawn_static_server(
+                                project,
+                                &root,
+                                rel,
+                                &format!("`{script_name}` script exited during startup"),
+                            );
+                        }
+                    }
+                    return Ok(waited);
                 }
             }
         }
-        if repo.join("index.html").exists() || repo.join("public/index.html").exists() {
-            let port = pick_free_port()?;
-            let dir = if repo.join("index.html").exists() {
-                "."
-            } else {
-                "public"
-            };
-            let cmd = format!("python3 -m http.server {port} --bind 127.0.0.1 --directory {dir}");
-            let url = format!("http://127.0.0.1:{port}");
-            let snap = self.spawn(
+        if let Some((rel, root)) = detect_static_root(repo) {
+            return self.spawn_static_server(
                 project,
-                repo,
-                &format!("Local server (:{port})"),
-                &cmd,
-                true,
-                Some(url),
-            )?;
-            return Ok(self.wait_for_url(snap, Some(port)));
+                &root,
+                rel,
+                "no dev/start script in package.json",
+            );
         }
         bail!("Could not auto-detect a dev server for this project; run a custom command in the Terminal drawer.")
+    }
+
+    fn spawn_static_server(
+        &mut self,
+        project: &str,
+        root_dir: &Path,
+        rel_dir: &str,
+        reason: &str,
+    ) -> Result<Value> {
+        let canonical_root = std::fs::canonicalize(root_dir)
+            .with_context(|| format!("resolve static server root {}", root_dir.display()))?;
+        let listener = TcpListener::bind("127.0.0.1:0").context("bind static server port")?;
+        let port = listener.local_addr()?.port();
+        let url = format!("http://127.0.0.1:{port}");
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut initial_lines = VecDeque::new();
+        initial_lines.push_back(format!(
+            "[holt] Start script missing or failed ({reason}); serving static files from {rel_dir} on http://localhost:{port}"
+        ));
+        let state = Arc::new(Mutex::new(ProcState {
+            id,
+            project: project.to_string(),
+            label: format!("Static server (:{port})"),
+            command: format!("holt static-server {rel_dir} --port {port}"),
+            background: true,
+            pid: 0,
+            builtin_port: Some(port),
+            shutdown: Some(shutdown.clone()),
+            running: true,
+            exit_code: None,
+            url: Some(url),
+            started_at: crate::state::now(),
+            lines: initial_lines,
+        }));
+        self.procs.insert(id, state.clone());
+        self.prune_project(project);
+
+        let thread_state = state.clone();
+        std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = incoming else {
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    continue;
+                };
+                let root = canonical_root.clone();
+                std::thread::spawn(move || {
+                    let _ = handle_static_request(stream, &root);
+                });
+            }
+            if let Ok(mut p) = thread_state.lock() {
+                p.running = false;
+                p.exit_code = Some(0);
+            }
+        });
+
+        let snap = state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
+        Ok(snapshot_proc(&snap))
     }
 
     fn wait_for_url(&self, initial: Value, hint_port: Option<u16>) -> Value {
@@ -280,10 +393,7 @@ impl ProcessManager {
             .lock()
             .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
         if p.running {
-            unsafe {
-                libc::kill(-(p.pid as i32), libc::SIGTERM);
-            }
-            p.running = false;
+            terminate_proc(&mut p);
             p.lines.push_back("[stopped by owner]".into());
         }
         Ok(snapshot_proc(&p))
@@ -296,12 +406,7 @@ impl ProcessManager {
             .filter_map(|(id, entry)| {
                 let mut p = entry.lock().ok()?;
                 if p.project == project {
-                    if p.running {
-                        unsafe {
-                            libc::kill(-(p.pid as i32), libc::SIGTERM);
-                        }
-                        p.running = false;
-                    }
+                    terminate_proc(&mut p);
                     Some(*id)
                 } else {
                     None
@@ -372,5 +477,415 @@ impl ProcessManager {
                 break;
             }
         }
+    }
+}
+
+fn detect_static_root(repo: &Path) -> Option<(&'static str, PathBuf)> {
+    if repo.join("index.html").is_file() {
+        return Some((".", repo.to_path_buf()));
+    }
+    let dist = repo.join("dist");
+    if dist.join("index.html").is_file() {
+        return Some(("dist", dist));
+    }
+    let public = repo.join("public");
+    if public.join("index.html").is_file() {
+        return Some(("public", public));
+    }
+    None
+}
+
+fn detect_broken_script(repo: &Path, script: &str) -> Option<String> {
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return Some("empty script".into());
+    }
+    // Skip shell chains/pipelines/subshells — let them execute and rely on startup-exit fallback.
+    if trimmed.contains("&&")
+        || trimmed.contains("||")
+        || trimmed.contains(';')
+        || trimmed.contains('|')
+        || trimmed.contains('$')
+        || trimmed.contains('`')
+    {
+        return None;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut i = 0;
+    // Skip leading KEY=VALUE env assignments.
+    while i < tokens.len() && tokens[i].contains('=') && !tokens[i].starts_with('-') {
+        i += 1;
+    }
+    let bin = *tokens.get(i)?;
+    let args = &tokens[i + 1..];
+    match bin {
+        "node" => {
+            for &arg in args {
+                if matches!(arg, "-e" | "--eval" | "-p" | "--print" | "-r" | "--require") {
+                    return None;
+                }
+                if arg.starts_with('-') {
+                    continue;
+                }
+                let target = arg.trim_matches(|c| c == '"' || c == '\'');
+                if target.is_empty() {
+                    return None;
+                }
+                let exists = repo.join(target).exists()
+                    || repo.join(format!("{target}.js")).exists()
+                    || repo.join(format!("{target}.mjs")).exists()
+                    || repo.join(format!("{target}.cjs")).exists();
+                return if exists {
+                    None
+                } else {
+                    Some(format!("{target} not found"))
+                };
+            }
+            None
+        }
+        "python" | "python3" => {
+            for &arg in args {
+                if matches!(arg, "-m" | "-c") {
+                    return None;
+                }
+                if arg.starts_with('-') {
+                    continue;
+                }
+                let target = arg.trim_matches(|c| c == '"' || c == '\'');
+                if target.is_empty() {
+                    return None;
+                }
+                return if repo.join(target).exists() {
+                    None
+                } else {
+                    Some(format!("{target} not found"))
+                };
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn mime_type_for_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs" | "cjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json" | "map" | "webmanifest") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("avif") => "image/avif",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("m4a") => "audio/mp4",
+        Some("flac") => "audio/flac",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("wasm") => "application/wasm",
+        Some("txt" | "md") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    head_only: bool,
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    if !head_only && !body.is_empty() {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}
+
+fn handle_static_request(mut stream: TcpStream, canonical_root: &Path) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut buf = [0u8; 8192];
+    let n = stream.read(&mut buf)?;
+    if n == 0 {
+        return Ok(());
+    }
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let Some(first_line) = req.lines().next() else {
+        return write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Bad Request", false);
+    };
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("/");
+    let head_only = match method {
+        "GET" => false,
+        "HEAD" => true,
+        _ => {
+            return write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"Method Not Allowed",
+                false,
+            );
+        }
+    };
+    let path_part = raw_target
+        .split('#')
+        .next()
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/");
+    let Some(decoded) = percent_decode(path_part) else {
+        return write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            b"Bad Request",
+            head_only,
+        );
+    };
+    if decoded.contains('\0')
+        || decoded.contains('\\')
+        || decoded.split('/').any(|seg| seg == "..")
+    {
+        return write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"Forbidden",
+            head_only,
+        );
+    }
+    let rel = decoded.trim_start_matches('/');
+    let mut candidate = if rel.is_empty() {
+        canonical_root.join("index.html")
+    } else {
+        canonical_root.join(rel)
+    };
+    if candidate.is_dir() {
+        candidate = candidate.join("index.html");
+    }
+    if !candidate.exists() {
+        return write_http_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"Not Found",
+            head_only,
+        );
+    }
+    let Ok(canonical_target) = std::fs::canonicalize(&candidate) else {
+        return write_http_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"Not Found",
+            head_only,
+        );
+    };
+    if !canonical_target.starts_with(canonical_root) || !canonical_target.is_file() {
+        return write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"Forbidden",
+            head_only,
+        );
+    }
+    let Ok(body) = std::fs::read(&canonical_target) else {
+        return write_http_response(
+            &mut stream,
+            "500 Internal Server Error",
+            "text/plain; charset=utf-8",
+            b"Internal Server Error",
+            head_only,
+        );
+    };
+    let mime = mime_type_for_path(&canonical_target);
+    write_http_response(&mut stream, "200 OK", mime, &body, head_only)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn http_get(url: &str, raw_path: &str) -> (u16, String, String) {
+        let addr = url.strip_prefix("http://").expect("http url");
+        let mut stream = TcpStream::connect(addr).expect("connect static server");
+        let req = format!("GET {raw_path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).expect("write request");
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).expect("read response");
+        let text = String::from_utf8_lossy(&resp).into_owned();
+        let (headers, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, headers.to_string(), body.to_string())
+    }
+
+    #[test]
+    fn static_fallback_no_package_json_serves_root_js_and_blocks_traversal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("index.html"),
+            "<!doctype html><script type=\"module\" src=\"/app.js\"></script>",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.js"), "export const ok = 42;").unwrap();
+
+        let mut pm = ProcessManager::default();
+        let snap = pm
+            .start_dev_server("demo", dir.path(), None, None)
+            .expect("start static server");
+        assert_eq!(snap["running"], true);
+        let url = snap["url"].as_str().expect("server url");
+        assert!(
+            snap["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("[holt] Start script missing or failed"),
+            "expected fallback log line, got: {}",
+            snap["output"]
+        );
+
+        let (status, headers, body) = http_get(url, "/");
+        assert_eq!(status, 200);
+        assert!(headers.to_ascii_lowercase().contains("content-type: text/html"));
+        assert!(headers.to_ascii_lowercase().contains("cache-control: no-cache"));
+        assert!(body.contains("app.js"));
+
+        let (js_status, js_headers, js_body) = http_get(url, "/app.js");
+        assert_eq!(js_status, 200);
+        assert!(
+            js_headers
+                .to_ascii_lowercase()
+                .contains("content-type: application/javascript; charset=utf-8"),
+            "expected application/javascript MIME type, got: {js_headers}"
+        );
+        assert_eq!(js_body, "export const ok = 42;");
+
+        let (trav_status, _, _) = http_get(url, "/../etc/passwd");
+        assert!(
+            trav_status == 403 || trav_status == 404,
+            "expected 403/404 for path traversal, got {trav_status}"
+        );
+        let (enc_trav_status, _, _) = http_get(url, "/%2e%2e/etc/passwd");
+        assert!(
+            enc_trav_status == 403 || enc_trav_status == 404,
+            "expected 403/404 for encoded path traversal, got {enc_trav_status}"
+        );
+
+        let id = snap["id"].as_u64().unwrap();
+        let stopped = pm.stop(id).expect("stop static server");
+        assert_eq!(stopped["running"], false);
+    }
+
+    #[test]
+    fn static_fallback_broken_node_start_script_falls_back_immediately() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("index.html"), "<h1>Hello Static</h1>").unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"static-app","scripts":{"start":"node server.js"}}"#,
+        )
+        .unwrap();
+
+        let mut pm = ProcessManager::default();
+        let snap = pm
+            .start_dev_server("broken-start", dir.path(), None, None)
+            .expect("start fallback server");
+        assert_eq!(snap["running"], true);
+        let url = snap["url"].as_str().expect("server url");
+        assert!(
+            snap["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("server.js not found"),
+            "expected broken script reason in output, got: {}",
+            snap["output"]
+        );
+
+        let (status, _, body) = http_get(url, "/");
+        assert_eq!(status, 200);
+        assert_eq!(body, "<h1>Hello Static</h1>");
+
+        let id = snap["id"].as_u64().unwrap();
+        let stopped = pm.stop(id).expect("stop static server");
+        assert_eq!(stopped["running"], false);
+    }
+
+    #[test]
+    fn static_fallback_activates_when_start_command_exits_immediately() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("dist")).unwrap();
+        std::fs::write(dir.path().join("dist/index.html"), "<h1>Dist App</h1>").unwrap();
+
+        let mut pm = ProcessManager::default();
+        let snap = pm
+            .start_dev_server("crash-on-start", dir.path(), Some("exit 1"), None)
+            .expect("start fallback after crash");
+        assert_eq!(snap["running"], true);
+        let url = snap["url"].as_str().expect("server url");
+        assert!(
+            snap["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("serving static files from dist"),
+            "expected dist fallback log, got: {}",
+            snap["output"]
+        );
+        let (status, _, body) = http_get(url, "/");
+        assert_eq!(status, 200);
+        assert_eq!(body, "<h1>Dist App</h1>");
+
+        let id = snap["id"].as_u64().unwrap();
+        let stopped = pm.stop(id).expect("stop static server");
+        assert_eq!(stopped["running"], false);
     }
 }

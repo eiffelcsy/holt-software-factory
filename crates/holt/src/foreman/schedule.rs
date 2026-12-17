@@ -247,13 +247,14 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             let Some(selected) = selected else {
                 let stage_matches = |agent: &crate::config::Agent, st: &str| {
                     let canonical = match st {
-                        "copilot" | "kickoff" | "blueprint" | "workflow" | "direction"
-                        | "take" | "ask" | "prioritise" => "plan",
+                        "copilot" | "copilot_override" | "kickoff" | "blueprint" | "workflow"
+                        | "direction" | "take" | "ask" | "prioritise" => "plan",
                         "ui_build" => "build",
                         other => other,
                     };
                     agent.stages.as_ref().map_or(true, |stages| {
                         st == "repair"
+                            || st == "copilot_override"
                             || stages
                                 .iter()
                                 .any(|allowed| allowed == st || allowed == canonical)
@@ -446,13 +447,14 @@ pub fn select_with_pace(
 ) -> Result<(Option<Selection>, Duration)> {
     let stage_allowed = |agent: &crate::config::Agent, st: &str| {
         let canonical = match st {
-            "copilot" | "kickoff" | "blueprint" | "workflow" | "direction" | "take" | "ask"
-            | "prioritise" => "plan",
+            "copilot" | "copilot_override" | "kickoff" | "blueprint" | "workflow"
+            | "direction" | "take" | "ask" | "prioritise" => "plan",
             "ui_build" => "build",
             other => other,
         };
         agent.stages.as_ref().map_or(true, |stages| {
             st == "repair"
+                || st == "copilot_override"
                 || stages
                     .iter()
                     .any(|allowed| allowed == st || allowed == canonical)
@@ -832,5 +834,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(build_route(dir.path(), 7), "plan");
+    }
+
+    #[test]
+    fn copilot_override_respects_selected_agent_even_with_stage_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let mut machine: MachineConfig = serde_json::from_value(serde_json::json!({
+            "agents": {
+                "antigravity": {"adapter": "antigravity", "accounts": ["agy-sub"]},
+                "deepseek": {"adapter": "opencode", "accounts": ["ds-api"], "stages": ["build", "review"]}
+            },
+            "accounts": {
+                "agy-sub": {"windows": ["5h"], "guess": {"5h": 2000000}},
+                "ds-api": {"windows": ["1d"], "guess": {"1d": 2000000}}
+            }
+        }))
+        .unwrap();
+        // Even when deepseek is restricted to [build, review] and antigravity has no stage filter,
+        // an explicit copilot_override must pick deepseek rather than falling back to antigravity.
+        let mut cfg = ProjectConfig::parse("checks: {quick: []}").unwrap();
+        cfg.route.insert(
+            "copilot_override".into(),
+            crate::config::AgentRoute::Agents(vec!["deepseek".into()]),
+        );
+        let picked = select_with_pace(&core, &machine, &cfg, "copilot_override", "S", None, true)
+            .unwrap()
+            .0
+            .expect("should select deepseek");
+        assert_eq!(picked.agent, "deepseek");
+        // Also verify when stages only lists [plan, review]
+        machine.agents.get_mut("deepseek").unwrap().stages =
+            Some(vec!["plan".into(), "review".into()]);
+        let picked2 = select_with_pace(&core, &machine, &cfg, "copilot_override", "S", None, true)
+            .unwrap()
+            .0
+            .expect("should select deepseek");
+        assert_eq!(picked2.agent, "deepseek");
     }
 }

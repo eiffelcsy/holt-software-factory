@@ -119,7 +119,7 @@ const state = {
   copilotDraft: '',
   copilotAttachments: [],
   copilotFast: false,
-  copilotModel: 'auto',
+  copilotModel: (typeof localStorage !== 'undefined' && localStorage.getItem('holt.copilotModel')) || 'auto',
   seenReplyRuns: new Set(),
   initialAnswersLoaded: false,
   cmdPaletteQuery: '',
@@ -3195,7 +3195,12 @@ document.addEventListener('change', async e => {
     }
     return;
   }
-  if (t.id === 'copilot-model-select') { state.copilotModel = t.value; render(true); return; }
+  if (t.id === 'copilot-model-select') {
+    state.copilotModel = t.value;
+    try { localStorage.setItem('holt.copilotModel', t.value); } catch {}
+    render(true);
+    return;
+  }
   if (t.id === 'usage-provider') { state.usageAccount = t.value; render(true); return; }
     if (t.dataset.stageRole) {
       await api('set_project_route', { project: state.project, stage: t.dataset.stageRole, workers: [t.value] });
