@@ -1813,34 +1813,38 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
   const primaryColor = modelColor(flows[0]?.model || primaryModel);
   const dIn = `M 232 ${hubY} L ${hubX - 38} ${hubY}`;
 
-  // Solid recessed conduit tracks + glowing solid energy-fill gradients (zero dotted lines)
+  // Solid recessed conduit tracks + glowing solid energy-fill gradients (userSpaceOnUse so horizontal lines render in WebKit!)
   const defsHtml = models.map((m, i) => {
     const col = modelColor(m);
     const gid = `energy-grad-${i}`;
+    const dur = (1.45 + (i % 3) * 0.22).toFixed(2);
     return `
-      <linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="0%">
-        <stop offset="0%" stop-color="${col}" stop-opacity="0.18"/>
-        <stop offset="45%" stop-color="${col}" stop-opacity="0.95"/>
-        <stop offset="65%" stop-color="#ffffff" stop-opacity="0.95"/>
-        <stop offset="85%" stop-color="${col}" stop-opacity="0.95"/>
+      <linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="503" y1="0" x2="716" y2="0">
+        <stop offset="0%" stop-color="${col}" stop-opacity="0.22"/>
+        <stop offset="42%" stop-color="${col}" stop-opacity="0.95"/>
+        <stop offset="56%" stop-color="#ffffff" stop-opacity="0.98"/>
+        <stop offset="70%" stop-color="${col}" stop-opacity="0.95"/>
         <stop offset="100%" stop-color="${col}" stop-opacity="0.22"/>
-        <animate attributeName="x1" values="-100%;100%" dur="${(1.5 + (i % 3) * 0.25).toFixed(2)}s" repeatCount="indefinite"/>
-        <animate attributeName="x2" values="0%;200%" dur="${(1.5 + (i % 3) * 0.25).toFixed(2)}s" repeatCount="indefinite"/>
+        <animate attributeName="x1" values="290;716" dur="${dur}s" repeatCount="indefinite"/>
+        <animate attributeName="x2" values="503;929" dur="${dur}s" repeatCount="indefinite"/>
       </linearGradient>`;
   }).join('') + `
-    <linearGradient id="energy-grad-in" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="${primaryColor}" stop-opacity="0.2"/>
-      <stop offset="45%" stop-color="${primaryColor}" stop-opacity="0.95"/>
-      <stop offset="65%" stop-color="#ffffff" stop-opacity="0.95"/>
-      <stop offset="85%" stop-color="${primaryColor}" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="${primaryColor}" stop-opacity="0.25"/>
-      <animate attributeName="x1" values="-100%;100%" dur="1.45s" repeatCount="indefinite"/>
-      <animate attributeName="x2" values="0%;200%" dur="1.45s" repeatCount="indefinite"/>
+    <linearGradient id="energy-grad-in" gradientUnits="userSpaceOnUse" x1="232" y1="0" x2="427" y2="0">
+      <stop offset="0%" stop-color="${primaryColor}" stop-opacity="0.22"/>
+      <stop offset="42%" stop-color="${primaryColor}" stop-opacity="0.95"/>
+      <stop offset="56%" stop-color="#ffffff" stop-opacity="0.98"/>
+      <stop offset="70%" stop-color="${primaryColor}" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="${primaryColor}" stop-opacity="0.22"/>
+      <animate attributeName="x1" values="37;427" dur="1.35s" repeatCount="indefinite"/>
+      <animate attributeName="x2" values="232;622" dur="1.35s" repeatCount="indefinite"/>
     </linearGradient>`;
 
   const inTubeHtml = `
     <path class="route-tube-bg" d="${dIn}"/>
-    <path class="route-tube-fill ${flows.length ? 'is-live' : 'is-armed'}" d="${dIn}" style="stroke:${flows.length ? 'url(#energy-grad-in)' : primaryColor}"/>`;
+    ${flows.length
+      ? `<path class="route-tube-glow" d="${dIn}" style="stroke:${primaryColor}"/>
+         <path class="route-tube-fill is-live" d="${dIn}" style="stroke:url(#energy-grad-in)"/>`
+      : `<path class="route-tube-fill is-armed" d="${dIn}" style="stroke:${primaryColor}"/>`}`;
 
   const outTubesHtml = models.map((m, i) => {
     const mp = modelPos.get(m);
