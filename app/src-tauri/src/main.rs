@@ -113,20 +113,22 @@ fn open_main(app: tauri::AppHandle, project: Option<String>, item: Option<String
     );
 }
 fn tray_image() -> tauri::image::Image<'static> {
-    // Crisp 22x22 geometric Holt "H" template glyph for the macOS menu bar.
-    let mut rgba = vec![0; 22 * 22 * 4];
-    for y in 0..22 {
-        for x in 0..22 {
-            let in_y = (3..=18).contains(&y);
-            let left_pillar = in_y && (4..=6).contains(&x);
-            let right_pillar = in_y && (15..=17).contains(&x);
-            let crossbar = (10..=11).contains(&y) && (6..=15).contains(&x);
-            if left_pillar || right_pillar || crossbar {
-                rgba[(y * 22 + x) * 4 + 3] = 255;
+    // Exact Holt mark from app/src/main.js (`viewBox="0 0 32 32"`):
+    // M6 5v22 m20-22v22 M6 16h20 M11 5v8 m10 6v8 (rendered at 32x32 Retina template).
+    let mut rgba = vec![0; 32 * 32 * 4];
+    for y in 0..32 {
+        for x in 0..32 {
+            let left_bar = (5..=26).contains(&y) && (5..=7).contains(&x);
+            let right_bar = (5..=26).contains(&y) && (24..=26).contains(&x);
+            let crossbar = (15..=17).contains(&y) && (5..=26).contains(&x);
+            let top_inner = (5..=12).contains(&y) && (10..=12).contains(&x);
+            let bottom_inner = (19..=26).contains(&y) && (19..=21).contains(&x);
+            if left_bar || right_bar || crossbar || top_inner || bottom_inner {
+                rgba[(y * 32 + x) * 4 + 3] = 255;
             }
         }
     }
-    tauri::image::Image::new_owned(rgba, 22, 22)
+    tauri::image::Image::new_owned(rgba, 32, 32)
 }
 fn main() {
     tauri::Builder::default()
@@ -190,7 +192,6 @@ fn main() {
                         }
                     }
                 })
-                .title("Holt")
                 .tooltip("Holt software factory")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
