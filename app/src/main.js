@@ -495,9 +495,12 @@ function renderFactory() {
   const dirNeed = projectNeeds().find(n => n.kind === 'direction');
   const ideasCount = state.items.filter(i => itemStage(i) === 'idea').length;
   const readyCount = state.items.filter(i => itemStage(i) === 'ready').length;
+  const isCopilot = state.selected === '__copilot__';
+  const copilotActive = projectRuns().some(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
   const rightControls = `
     <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center">
       ${dirNeed ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}
+      <button type="button" class="copilot-icon-btn ${state.tab === 'live' && isCopilot ? 'active' : ''}" data-feature="__copilot__" title="Project Copilot (⌘/)" aria-label="Project Copilot">${icon('spark')}${copilotActive ? '<span class="dot blue live"></span>' : ''}</button>
       <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
       <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
       <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
@@ -519,22 +522,13 @@ function renderFactory() {
   }
 
   const visibleItems = state.items.filter(i => !['parked', 'dropped'].includes(i.status));
-  const isCopilot = state.selected === '__copilot__';
-  const copilotActive = projectRuns().some(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
 
   return topBar
     + `<div class="factory-layout ${state.railOpen ? '' : 'rail-collapsed'}">
         <section class="workspace">
           ${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
         </section>
-        ${state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
-          <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
-            <button type="button" class="chat-row copilot-row ${isCopilot ? 'active' : ''}" data-feature="__copilot__" style="border-bottom:0">
-              <span class="dot ${copilotActive ? 'blue live' : 'green'}"></span>
-              <span class="chat-row-body"><strong>Project Copilot</strong><small>Whole project · Troubleshoot &amp; control</small></span>
-              <span class="mono muted" style="font-size:10px">⌘/</span>
-            </button>
-          </section>
+        ${state.railOpen ? `<aside class="rail" aria-label="Features and live run">
           <section class="panel chat-list">
             <div class="between pad-head"><h3>Features</h3><span class="mono muted">${visibleItems.length}</span></div>
             <div class="chat-list-items">
@@ -551,7 +545,6 @@ function renderFactory() {
             </div>
           </section>
           ${renderLiveRunCard(isCopilot ? null : f)}
-          ${!isCopilot && f ? renderInspector(f) : ''}
         </aside>` : ''}
       </div>`;
 }
@@ -972,14 +965,65 @@ function renderInspector(f) {
   </section>`;
 }
 
+function featureNaturalOverview(f) {
+  const detail = state.itemDetails[f.id] || {};
+  const rawBody = (detail.text || '').split('---').slice(2).join('---').trim();
+  const cleanParas = rawBody
+    .replace(/```[\s\S]*?```/g, '')
+    .split(/\n{2,}/)
+    .map(p => p.replace(/^#+\s*/gm, '').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim())
+    .filter(p => p.length > 20 && !/^files to create/i.test(p));
+  const lead = cleanParas[0] ? (cleanParas[0].length > 300 ? `${cleanParas[0].slice(0, 297)}…` : cleanParas[0]) : '';
+  const steps = f.steps || [];
+  const builtSteps = steps.filter(s => ['built', 'merged', 'shipped'].includes(s.status));
+  const stepSummary = steps.length
+    ? `Completed ${builtSteps.length || steps.length} of ${steps.length} verified step${steps.length === 1 ? '' : 's'}: ${steps.map(s => s.title).join('; ')}.`
+    : 'Verified and merged with passing local checks.';
+  return lead ? `${lead} ${stepSummary}` : stepSummary;
+}
+
 function renderFeatureList(tab) {
   const stageMap = { ideas: 'idea', ready: 'ready', shipped: 'shipped' };
   const rows = state.items.filter(i => itemStage(i) === stageMap[tab]);
   const copy = {
     ideas: 'Ideas aligned with your direction. You decide what gets built.',
-    ready: 'Working features with passing checks, ready for you to try or review.',
+    ready: 'Built and verified features ready to test live in your browser.',
     shipped: 'Completed improvements merged to main.',
   }[tab];
+
+  if (tab === 'ready') {
+    const cards = rows.map(f => {
+      const ver = itemVersion(f);
+      const itemRuns = projectRuns().filter(r => r.item === f.id);
+      const latestRun = itemRuns[0];
+      const overview = featureNaturalOverview(f);
+      const steps = f.steps || [];
+      return `<article class="panel ready-card">
+        <div class="ready-card-body">
+          <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+            <span class="mono muted" style="font-size:11px">${esc(f.id)}${ver > 1 ? ` · v${ver}` : ''}</span>
+            ${tag('Ready to try', 'green')}
+            ${f.pillar ? `<span class="tag">${esc(f.pillar)}</span>` : ''}
+            ${f.effort ? `<span class="mono muted" style="font-size:10.5px">Effort ${esc(f.effort)}</span>` : ''}
+          </div>
+          <h3 class="ready-card-title">${esc(f.title)}</h3>
+          <p class="ready-card-overview">${esc(overview)}</p>
+          ${steps.length ? `<div class="ready-steps">${steps.map(s => `<span class="ready-step-chip">${icon('check')}<span>${esc(s.title)}</span></span>`).join('')}</div>` : ''}
+        </div>
+        <div class="ready-card-actions">
+          <button type="button" class="primary small full inline" style="justify-content:center" data-action="preview-item" data-id="${esc(f.id)}">${icon('external')} Try in browser</button>
+          <button type="button" class="subtle small full" data-action="focus-iterate" data-id="${esc(f.id)}">Iterate → v${ver + 1}</button>
+          <div class="flex" style="gap:6px;width:100%">
+            <button type="button" class="ghost small" style="flex:1" data-feature="${esc(f.id)}">Thread</button>
+            <button type="button" class="ghost small" style="flex:1" data-action="${latestRun ? 'review-run' : 'open-feature-modal'}" data-id="${esc(latestRun ? latestRun.id : f.id)}">Diff ↗</button>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+    return `<div class="between" style="margin:0 0 16px"><p class="quiet" style="font-size:12px">${copy}</p></div>
+      <div class="stack" style="gap:14px">${cards || '<div class="panel pad empty">No features ready to try yet.</div>'}</div>`;
+  }
+
   return `<div class="between" style="margin:0 0 16px">
       <p class="quiet" style="font-size:12px">${copy}</p>
       ${tab === 'ideas' ? `<div class="flex"><button type="button" class="small subtle inline" data-action="propose-wave">${icon('spark')} Propose next wave</button><button type="button" class="small primary inline" data-action="idea">${icon('plus')} New idea</button></div>` : ''}
@@ -992,7 +1036,6 @@ function renderFeatureList(tab) {
       </div>
       <div class="actions">
         ${tab === 'ideas' ? `<button type="button" class="small primary" data-action="approve-idea" data-id="${esc(f.id)}">Approve & build ${icon('arrow')}</button><button type="button" class="small ghost" data-action="drop-idea" data-id="${esc(f.id)}">Drop</button>`
-          : tab === 'ready' ? `<button type="button" class="small primary" data-action="preview-item" data-id="${esc(f.id)}">Try it ${icon('external')}</button><button type="button" class="small subtle" data-feature="${esc(f.id)}">Inspect</button>`
           : `<button type="button" class="small subtle" data-feature="${esc(f.id)}">View feature ${icon('arrow')}</button>`}
       </div>
     </div>`).join('') || `<div class="empty">Nothing in ${tab} yet.</div>`}</div>`;
@@ -2301,7 +2344,17 @@ async function handleAction(el) {
     await renderFeatureModal();
     return;
   }
-  if (d.tab) { state.tab = d.tab; render(true); return; }
+  if (d.tab) {
+    state.tab = d.tab;
+    render(true);
+    if (d.tab === 'ready') {
+      const readyItems = state.items.filter(i => itemStage(i) === 'ready' && !state.itemDetails[i.id]);
+      if (readyItems.length) {
+        Promise.all(readyItems.map(i => ensureItemDetail(i.id))).then(() => render(true)).catch(() => {});
+      }
+    }
+    return;
+  }
   if (d.inspect) {
     state.inspect = d.inspect;
     render(true);

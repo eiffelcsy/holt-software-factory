@@ -143,7 +143,7 @@ test('Factory workspace renders live direction, thread, and escapes untrusted HT
   assert.match(html, /Add search &lt;img src=x&gt;/);
   assert.doesNotMatch(html, /<img src=x>/);
   assert.match(html, /Build search bar/);
-  assert.match(html, /Try the feature/);
+  assert.match(html, /Try in browser/);
   await hooks.handleAction({ dataset: { action: 'approve-direction' } });
   assert.ok(calls.some(([, a]) => a.method === 'answer' && a.params.id === 1 && a.params.answer === 'approve'));
 });

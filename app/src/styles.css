@@ -1035,3 +1035,93 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
   font-size: 10.5px;
   color: var(--quiet);
 }
+
+/* Compact Project Copilot icon button & horizontal Ready-to-Try overview cards */
+.copilot-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--quiet);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.copilot-icon-btn:hover {
+  border-color: var(--blue);
+  color: var(--ink);
+  background: rgba(96, 165, 250, 0.1);
+}
+.copilot-icon-btn.active {
+  border-color: var(--blue);
+  background: rgba(96, 165, 250, 0.18);
+  color: #dbeafe;
+}
+.copilot-icon-btn .dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+}
+.ready-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  gap: 24px;
+  align-items: center;
+  padding: 22px 24px;
+}
+.ready-card-body {
+  min-width: 0;
+}
+.ready-card-title {
+  font-size: 16px;
+  font-weight: 550;
+  color: var(--ink);
+  margin: 0 0 8px;
+  line-height: 1.35;
+}
+.ready-card-overview {
+  font-size: 13px;
+  color: var(--quiet);
+  line-height: 1.65;
+  margin: 0 0 12px;
+}
+.ready-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ready-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--rule);
+  font-size: 11px;
+  color: var(--muted);
+}
+.ready-step-chip .ic {
+  width: 11px;
+  height: 11px;
+  color: var(--green);
+  flex-shrink: 0;
+}
+.ready-card-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (max-width: 780px) {
+  .ready-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}
