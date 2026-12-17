@@ -311,14 +311,19 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
         tools.push(json!({
             "type": "function",
             "function": {
-                "name": "browser_check",
-                "description": "Boot the app locally on a free PORT (using start_command or a static server) and inspect the live rendered DOM in headless Chrome to verify UI rendering, JS execution, and layout state.",
+                "name": "browser_interact",
+                "description": "Interactive computer-use browser testing: boots the app (server.js, start_command, or static files) in real headless Chrome, executes UI actions (click, type, press, drag, wait, eval, screenshot), checks for horizontal overflow, and reports all live JS console errors and failed HTTP requests.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "start_command": {"type": "string", "description": "Optional server command respecting PORT env var (e.g. 'node server.js'). Omit for static HTML apps."},
-                        "path": {"type": "string", "description": "URL path to load, defaults to '/'."},
-                        "viewport": {"type": "string", "description": "Viewport size 'W,H', defaults to '1280,800'."}
+                        "start_command": {"type": "string", "description": "Optional server command respecting PORT env var (e.g. 'node server.js'). Auto-detects server.js or static index.html if omitted."},
+                        "url": {"type": "string", "description": "Optional path ('/') or full URL ('http://127.0.0.1:4215/'). Defaults to '/'."},
+                        "viewport": {"type": "string", "description": "Viewport 'W,H', e.g. '1280,800' or '390,844'."},
+                        "actions": {
+                            "type": "array",
+                            "description": "Ordered UI actions to perform: {type:'click',selector}, {type:'type',selector,text}, {type:'press',key,meta?}, {type:'drag',fromX,fromY,toX,toY}, {type:'wait',ms}, {type:'eval',js}, {type:'screenshot',path?}.",
+                            "items": {"type": "object"}
+                        }
                     }
                 }
             }
@@ -339,6 +344,41 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
         }));
     }
     tools
+}
+
+const BROWSER_CDP_JS: &str = include_str!("../browser_cdp.mjs");
+
+fn run_browser_cdp(spec: &Value) -> (bool, String) {
+    let script_path = std::env::temp_dir().join("holt-browser-cdp.mjs");
+    if let Err(e) = fs::write(&script_path, BROWSER_CDP_JS) {
+        return (false, format!("Error staging browser_cdp.mjs: {e}"));
+    }
+    let Ok(mut child) = Command::new("node")
+        .arg(&script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return (false, "Error spawning node for browser_interact".into());
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(spec.to_string().as_bytes());
+    }
+    match child.wait_with_output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let ok = out.status.success()
+                && serde_json::from_str::<Value>(&stdout)
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(false);
+            let body = if !stdout.is_empty() { stdout } else { stderr };
+            (ok, truncate(&body, 6000))
+        }
+        Err(e) => (false, format!("Error running browser_interact: {e}")),
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -770,102 +810,18 @@ fn exec_tool(
             }
             (false, "frontier".into(), "Frontier consultation unavailable or timed out; proceed with best judgment.".into())
         }
-        "browser_check" => {
+        "browser_interact" | "browser_check" => {
             if !shell {
-                return (false, "browser".into(), "Error: browser_check requires shell access".into());
+                return (false, "browser".into(), "Error: browser_interact requires shell access".into());
             }
-            let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-            if !chrome.is_file() {
-                return (false, "browser".into(), "Error: Google Chrome not found for headless browser_check".into());
+            let mut spec = args.clone();
+            spec["cwd"] = json!(worktree.display().to_string());
+            if spec["url"].is_null() && spec["path"].is_string() {
+                spec["url"] = spec["path"].clone();
             }
-            let start_cmd = args["start_command"].as_str().unwrap_or("").trim();
-            let req_path = args["path"].as_str().unwrap_or("/").trim();
-            let viewport = args["viewport"].as_str().unwrap_or("1280,800").trim();
-            let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
-                return (false, "browser".into(), "Error: could not allocate free port".into());
-            };
-            let Ok(addr) = listener.local_addr() else {
-                return (false, "browser".into(), "Error: could not read allocated port".into());
-            };
-            let port = addr.port();
-            drop(listener);
-
-            let srv = if !start_cmd.is_empty() {
-                Command::new("sh")
-                    .args(["-c", &format!("PORT={port} {start_cmd}")])
-                    .current_dir(worktree)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-            } else {
-                let serve_dir = if worktree.join("dist/index.html").is_file() {
-                    worktree.join("dist")
-                } else if worktree.join("public/index.html").is_file() {
-                    worktree.join("public")
-                } else {
-                    worktree.to_path_buf()
-                };
-                Command::new("python3")
-                    .args([
-                        "-m",
-                        "http.server",
-                        &port.to_string(),
-                        "--bind",
-                        "127.0.0.1",
-                        "--directory",
-                        &serve_dir.display().to_string(),
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-            };
-            let srv = match srv {
-                Ok(c) => c,
-                Err(e) => return (false, "browser".into(), format!("Error starting preview server: {e}")),
-            };
-            struct KillBrowserSrv(std::process::Child);
-            impl Drop for KillBrowserSrv {
-                fn drop(&mut self) {
-                    let _ = self.0.kill();
-                    let _ = self.0.wait();
-                }
-            }
-            let _guard = KillBrowserSrv(srv);
-            let mut bound = false;
-            for _ in 0..30 {
-                if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                    bound = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(80));
-            }
-            if !bound {
-                return (false, "browser".into(), format!("Server did not listen on 127.0.0.1:{port} within 2.4s"));
-            }
-            let norm_path = if req_path.starts_with('/') { req_path.to_string() } else { format!("/{req_path}") };
-            let url = format!("http://127.0.0.1:{port}{norm_path}");
-            match Command::new(chrome)
-                .args([
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--no-sandbox",
-                    &format!("--window-size={viewport}"),
-                    "--virtual-time-budget=2500",
-                    "--dump-dom",
-                    &url,
-                ])
-                .stdin(Stdio::null())
-                .output()
-            {
-                Ok(out) => {
-                    let dom = String::from_utf8_lossy(&out.stdout).to_string();
-                    let ok = out.status.success() && !dom.trim().is_empty();
-                    (ok, norm_path, truncate(&dom, 6000))
-                }
-                Err(e) => (false, norm_path, format!("Error running headless Chrome: {e}")),
-            }
+            let (ok, out) = run_browser_cdp(&spec);
+            let label = spec["url"].as_str().unwrap_or("/").to_string();
+            (ok, label, out)
         }
         "api_smoke_test" => {
             if !shell {
@@ -1258,7 +1214,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         "You are a thorough, precise senior engineer working inside an isolated workspace.\n\
          Reason carefully through architecture, edge cases, math/physics tuning, and error handling before writing code.\n\
          Target files are pre-loaded in the prompt — start editing on Turn 1 without unnecessary read calls.\n\
-         Use `batch_write` (at most 2 files per call) or surgical `edit_file` calls, and use `run_shell`, `api_smoke_test`, or `browser_check` to verify live behavior.\n\
+         Use `batch_write` (at most 2 files per call) or surgical `edit_file` calls, and use `run_shell`, `api_smoke_test`, or `browser_interact` to click/type/test the live app and verify zero console errors.\n\
          Do NOT run `git commit` or `holt check` — the foreman commits and verifies automatically. Reply concisely once done."
     } else {
         "You are a concise, decisive analyst inspecting a read-only repository.\n\
