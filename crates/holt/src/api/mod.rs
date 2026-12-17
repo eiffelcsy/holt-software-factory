@@ -1809,6 +1809,17 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     continue;
                 }
                 let path = core.store()?.project_path(name)?;
+                let immediate = p["immediate"].as_bool().unwrap_or(false);
+                if immediate {
+                    if let Ok(text) = std::fs::read_to_string(path.join(".factory/direction.md")) {
+                        let _ = core.store()?.db.execute(
+                            "UPDATE project SET approved_direction=?2 WHERE name=?1 AND (approved_direction IS NULL OR approved_direction != ?2)",
+                            params![name, text],
+                        );
+                    }
+                    resume_project(core, name, until.as_deref())?;
+                    continue;
+                }
                 let text = std::fs::read_to_string(path.join(".factory/direction.md"))?;
                 let approved: Option<String> = core.store()?.db.query_row(
                     "SELECT approved_direction FROM project WHERE name=?1",
@@ -2318,12 +2329,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
                 params![name, id, crate::state::now()],
             )?;
-            foreman::owner::clean_main(&path)?;
             let full = path.join(format!(".factory/items/{id}.md"));
             ensure!(full.exists(), "item {id} not found");
             std::fs::remove_file(&full)?;
-            crate::views::run(&path, false)?;
-            foreman::run::commit(&path, &format!("Owner: delete {id}"), &[".factory"])?;
+            let _ = crate::views::run(&path, false);
+            let _ = foreman::run::commit(&path, &format!("Owner: delete {id}"), &[".factory"]);
             core.store()?.event(Some(&name), "delete_item", id)?;
             core.notify();
             Ok(json!({"deleted": id}))

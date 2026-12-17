@@ -270,7 +270,7 @@ async function refresh(doRender = true, forceRender = false) {
         api('route_snapshot', { project: state.project }),
         api('answers', { project: state.project }),
       ]);
-      state.items = items || [];
+      state.items = (items || []).slice().sort(compareItemId);
       state.telemetry = telemetry || {};
       state.routes = routes || {};
       state.answers = answers || [];
@@ -382,6 +382,16 @@ function directionSummary() {
   return text.length > 140 ? `${text.slice(0, 137)}…` : text;
 }
 
+function compareItemId(a, b) {
+  const pa = String(a?.id || '').match(/^([A-Za-z]+)-?(\d+)$/);
+  const pb = String(b?.id || '').match(/^([A-Za-z]+)-?(\d+)$/);
+  if (pa && pb) {
+    if (pa[1] !== pb[1]) return pa[1].localeCompare(pb[1]);
+    return Number(pa[2]) - Number(pb[2]);
+  }
+  return String(a?.id || '').localeCompare(String(b?.id || ''), undefined, { numeric: true });
+}
+
 function renderTerminalDrawer() {
   const el = $('#terminal-drawer');
   if (!el) return;
@@ -392,16 +402,49 @@ function renderTerminalDrawer() {
   }
   el.hidden = false;
   const procs = state.telemetry?.processes || [];
+  const runningCount = Number(state.telemetry?.running_processes_count || procs.filter(p => p.running).length || 0);
   const activeServer = procs.find(p => p.running && p.url);
+  const selected = procs.find(p => p.id === state.termProcId) || procs[0] || null;
+  if (selected && state.termProcId !== selected.id) state.termProcId = selected.id;
+  // Don't clobber the terminal input while the user is typing in it during background polls.
+  const typingInTerm = document.activeElement?.id === 'term-cmd-input';
+  if (typingInTerm && state.termOpen) {
+    const outEl = $('#term-output-pre');
+    if (outEl && selected) outEl.textContent = selected.output || (selected.running ? 'Running…' : 'No output.');
+    return;
+  }
   el.innerHTML = `
     <div class="term-bar">
+      <button type="button" class="textbtn term-title" data-action="toggle-term" title="Toggle Terminal drawer (⌘J)">
+        ${icon('code')} Terminal
+        ${runningCount > 0 ? `<span class="tag green live"><span class="dot"></span>${runningCount}</span>` : ''}
+        <span class="muted" style="font-size:10px">${state.termOpen ? '▾' : '▴'}</span>
+      </button>
       ${activeServer ? `<span class="inline mono muted" style="font-size:11px"><span class="dot green live"></span>${esc(activeServer.url)}</span>` : ''}
       <span class="spacer"></span>
       ${activeServer
         ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(activeServer.url)}" title="Open dev server">${icon('external')} Open</button><button type="button" class="small danger" data-action="stop-term-proc" data-id="${activeServer.id}" title="Stop dev server">Stop</button>`
         : `<button type="button" class="small subtle" data-action="start-dev-server" title="Start dev server">${icon('play')} Start dev server</button>`}
       <button type="button" class="small subtle" data-action="open-deploy" title="One-click deploy & cloud databases (Cloudflare, Vercel, Supabase, Neon, Postgres)">${icon('external')} Deploy</button>
-    </div>`;
+    </div>
+    ${state.termOpen ? `<div class="term-body">
+      ${procs.length ? `<div class="term-procs">${procs.slice(0, 8).map(p => `
+        <button type="button" class="term-proc-tab ${selected?.id === p.id ? 'active' : ''}" data-action="select-term-proc" data-id="${p.id}">
+          <span class="dot ${p.running ? 'green' : p.exit_code === 0 ? 'blue' : 'red'}"></span>
+          <span>${esc(p.label || p.command.slice(0, 24))}</span>
+          ${p.running ? '<span class="green">live</span>' : `<span class="muted">exit ${p.exit_code ?? 0}</span>`}
+        </button>`).join('')}
+        ${selected?.running ? `<button type="button" class="small danger" style="margin-left:auto" data-action="stop-term-proc" data-id="${selected.id}">Stop #${selected.id}</button>` : ''}
+        ${procs.some(p => !p.running) ? `<button type="button" class="small ghost" ${selected?.running ? '' : 'style="margin-left:auto"'} data-action="clear-term-finished">Clear finished</button>` : ''}
+      </div>` : ''}
+      <pre id="term-output-pre" class="term-out">${esc(selected ? (selected.output || (selected.running ? `Running: $ ${selected.command}\n` : `$ ${selected.command}\n(exit ${selected.exit_code ?? 0})`)) : 'Run any command in this project (e.g. npm test, npm run dev, git status).')}</pre>
+      <form id="terminal-form" class="term-form">
+        <span class="mono muted">$</span>
+        <input id="term-cmd-input" type="text" name="command" value="${esc(state.termDraft)}" placeholder="Run a command in ${esc(state.project)}…" autocomplete="off">
+        <label class="inline mono muted" style="font-size:10px;cursor:pointer"><input type="checkbox" name="background" style="width:auto"> bg</label>
+        <button type="submit" class="small primary">Run</button>
+      </form>
+    </div>` : ''}`;
 }
 
 function renderFactory() {
@@ -2644,9 +2687,10 @@ async function handleAction(el) {
   else if (a === 'provider-modal') { openProviderModal(); }
   else if (a === 'toggle-project' || a === 'pause-all') {
     if (!state.project) return;
-    await api(isPaused() ? 'resume' : 'pause', { project: state.project });
-    toast(isPaused() ? `Started ${state.project}.` : `Paused ${state.project}.`);
-    await refresh();
+    const starting = isPaused();
+    await api(starting ? 'resume' : 'pause', starting ? { project: state.project, immediate: true } : { project: state.project });
+    toast(starting ? `Started ${state.project}.` : `Paused ${state.project}.`);
+    await refresh(true, true);
   } else if (a === 'analyze-blueprint') {
     await api('analyze_project_blueprint', { project: state.project });
     toast('Smart planner is analyzing your codebase to build the blueprint and propose features…');
@@ -2788,10 +2832,14 @@ async function handleAction(el) {
     `, `<button type="button" class="small" data-action="close-modal">Cancel</button>
         <button type="button" class="small danger" data-action="delete-item" data-id="${esc(id)}">Delete ${esc(id)}</button>`);
   } else if (a === 'delete-item') {
-    await api('delete_item', { project: state.project, id: d.id });
+    const targetId = d.id;
+    await api('delete_item', { project: state.project, id: targetId });
     $('#modal')?.close();
-    if (state.selected === d.id) state.selected = '';
-    toast(`Deleted feature ${d.id}.`);
+    state.items = (state.items || []).filter(i => i.id !== targetId);
+    if (state.selected === targetId) state.selected = '__copilot__';
+    state._lastMainHtml = '';
+    render(true);
+    toast(`Deleted feature ${targetId}.`);
     await refresh(true, true);
   } else if (a === 'delete-run') {
     await api('delete_run', { id: Number(d.id) });
