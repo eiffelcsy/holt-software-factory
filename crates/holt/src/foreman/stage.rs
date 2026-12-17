@@ -2323,6 +2323,28 @@ fn execute_one_copilot_action(
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .context("models array required")?;
+            // Ensure routed models are allowed for this stage in machine config.
+            if let Ok(mlock) = core.repo_lock("@machine") {
+                if let Ok(_mguard) = mlock.lock() {
+                    if let Ok(mut machine) = MachineConfig::load(&core.home) {
+                        let mut changed = false;
+                        for w in &models {
+                            let agent_name = w.split(':').next().unwrap_or(w);
+                            if let Some(a) = machine.agents.get_mut(agent_name) {
+                                if let Some(stages) = &mut a.stages {
+                                    if !stages.iter().any(|s| s == stage_name) {
+                                        stages.push(stage_name.to_string());
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if changed {
+                            let _ = machine.save(&core.home);
+                        }
+                    }
+                }
+            }
             let lock = core.repo_lock(project)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             super::owner::clean_main(repo)?;

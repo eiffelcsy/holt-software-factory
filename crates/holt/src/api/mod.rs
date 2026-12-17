@@ -908,12 +908,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     accounts: vec![account_name.clone()],
                     enabled: true,
                     secret_ref: Some(reference),
-                    // Only what it is routed to (builds when unrouted); the owner allows more in its settings.
-                    stages: Some(if route_project {
-                        routed.iter().map(|s| s.to_string()).collect()
-                    } else {
-                        vec!["build".into()]
-                    }),
+                    // Allow newly added custom/API models on all stages by default (just like CLI
+                    // models) so routing them to build/ui_build/plan/review always works immediately.
+                    stages: None,
                     price: price(p)?,
                 },
             );
