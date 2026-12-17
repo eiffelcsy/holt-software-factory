@@ -629,7 +629,7 @@ pub fn execute(
              1. `blueprint_md` (`.factory/blueprint.md`): exact file tree, data schemas, state contracts, exported function signatures, key edge cases, and fast CLI test harness (`node --test` / `npm test`).\n\
              2. `ui_spec_md` (`.factory/ui-spec.md`): dedicated UI Architect specification — exact CSS custom properties (background, elevated surface, border, primary/secondary/muted text, accent hexes), font scale, spacing scale, layout grid/chrome, exact component anatomy, hover/focus/active/empty states, micro-interactions, and responsive breakpoints. Never leave styling vague!\n\
              3. `features`: 2 cohesive, high-impact phases (or 3 max ONLY if the app has a separate backend/API server) — NEVER 4–8 tiny fragmented tickets. Each feature's `body` MUST be a super-detailed, self-contained Codex-grade build prompt naming exact file paths, exact HTML/CSS structure, exact JS exports/functions, and exact unit tests, plus `files_touched` listing the files it edits.\n\
-             CRITICAL UI-FIRST & CSS OWNERSHIP CONTRACT: Feature #1 MUST build the COMPLETE, finished UI Foundation, CSS design system (`css/tokens.css`, `css/app.css`), exact layout grids/spacing/dot/heatmap sizing, responsive breakpoints, and interactive shell with realistic seed state so the app already looks shippable from Phase 1. Feature #2 MUST set `depends_on_index` to 1, wire all real JS data/state/persistence/delighters/shortcuts cleanly into Phase 1's existing HTML/CSS hooks, and MUST NOT rewrite or override Phase 1's core layout/grid/spacing CSS rules. Leave `direction_md` null unless Pillars/Now/Never need sharpening."
+             CRITICAL UI-FIRST & CSS OWNERSHIP CONTRACT: Feature #1 MUST build the COMPLETE, finished UI Foundation, CSS design system (`css/tokens.css`, `css/app.css`), exact layout grids/spacing/dot/heatmap sizing, responsive breakpoints, and interactive shell with realistic seed state so the app already looks shippable from Phase 1. Feature #2 MUST set `depends_on_index` to 1, wire all real JS data/state/persistence/delighters/shortcuts cleanly into Phase 1's existing HTML/CSS hooks, MUST NOT rewrite or override Phase 1's core layout/grid/spacing CSS rules, AND MUST include a repeatable `tests/e2e.json` (`{\"viewport\":\"1280,800\",\"actions\":[...]}` using `click`, `type`, `press`, `reload`, `assert_exists`, `assert_text`, `assert_count`, `assert_no_overflow`) that Holt automatically runs in headless Chrome to verify real interactive flows and reload persistence. Leave `direction_md` null unless Pillars/Now/Never need sharpening."
         } else if mode == "revamp" {
             "You are Holt's Chief Product Architect + Senior UI Designer leading a FULL APP REVAMP requested by the owner.\n\
              Read the owner's `revamp_request`, the updated Direction, and the existing codebase. Update BOTH `blueprint_md` (`.factory/blueprint.md`) AND `ui_spec_md` (`.factory/ui-spec.md`) with exact CSS tokens, layout structure, and visual polish rules, and propose 3 to 4 cohesive revamp phases (effort S or S–M) with super-detailed implementation `body` prompts and `files_touched`.\n\
@@ -689,10 +689,13 @@ pub fn execute(
              - {{\"type\":\"pause_project\"}} / {{\"type\":\"resume_project\"}} — pause or resume autonomous work\n\
              - {{\"type\":\"start_dev_server\"}} — start the project's local dev server\n\
              - {{\"type\":\"open_browser\"}} — start the project's dev server (if needed) and open it in the user's browser\n\
-             - {{\"type\":\"browser_test\",\"viewport\":\"1280,800\",\"actions\":[{{\"type\":\"click\",\"selector\":\"#btn-new\"}},{{\"type\":\"type\",\"selector\":\"#f-title\",\"text\":\"Hi\"}}]}} — interactive headless Chrome computer-use test (click/type/press/drag/wait/eval/screenshot + checks JS console errors, failed HTTP requests, and horizontal overflow)\n\
+             - {{\"type\":\"browser_test\",\"viewport\":\"1280,800\",\"actions\":[{{\"type\":\"click\",\"selector\":\"#btn-new\"}},{{\"type\":\"type\",\"selector\":\"#f-title\",\"text\":\"Hi\"}},{{\"type\":\"reload\"}},{{\"type\":\"assert_text\",\"contains\":\"Hi\"}}]}} — interactive headless Chrome computer-use test (click/type/press/drag/reload/wait/assert_exists/assert_text/assert_count/assert_no_overflow/eval/screenshot + checks JS console errors, failed HTTP requests, and horizontal overflow)\n\
+             - {{\"type\":\"run_e2e\"}} — run the project's repeatable `tests/e2e.json` browser E2E suite in headless Chrome\n\
              - {{\"type\":\"set_target_branch\",\"branch\":\"feat/my-branch\"}} — create/switch git target branch so all Holt merges go to that branch instead of main\n\
              - {{\"type\":\"git_push\"}} — push the project's target branch to origin on GitHub\n\
              - {{\"type\":\"create_pr\",\"title\":\"...\",\"body\":\"...\"}} — open a GitHub Pull Request for the current target branch\n\
+             - {{\"type\":\"fetch_ci_logs\"}} — fetch the latest failing GitHub Actions CI run logs via `gh` so you can diagnose and fix CI failures\n\
+             - {{\"type\":\"deploy\",\"provider\":\"auto\",\"prod\":false}} — deploy the app to a live preview/prod URL via installed CLI (`vercel`, `wrangler` for Cloudflare Pages/Workers, or `flyctl`)\n\
              - {{\"type\":\"set_routing\",\"stage\":\"build\",\"models\":[\"deepseekv4-1-flash\",\"antigravity\"]}} — change which model(s) handle kickoff, plan, ui_build, build, review, or research\n\
              - {{\"type\":\"toggle_model\",\"agent\":\"deepseekv4-1-flash\",\"enabled\":true}} — enable or disable a model in machine setup\n\
              - {{\"type\":\"set_workflow\",\"profile\":\"web\",\"recipe\":\"fast\"}} — update project workflow profile or recipe\n\
@@ -2132,6 +2135,172 @@ fn execute_one_copilot_action(
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             ensure!(out.status.success(), "gh pr create failed: {stderr}");
             Ok(format!("Opened PR: {stdout}"))
+        }
+        "run_e2e" => {
+            let spec_rel = act["spec"].as_str().unwrap_or("tests/e2e.json");
+            let spec_path = repo.join(spec_rel);
+            ensure!(spec_path.is_file(), "E2E spec not found at {spec_rel}");
+            const CDP_JS: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
+            let script_path = std::env::temp_dir().join("holt-browser-cdp.mjs");
+            std::fs::write(&script_path, CDP_JS)?;
+            let out = std::process::Command::new("node")
+                .arg(&script_path)
+                .arg("--spec")
+                .arg(&spec_path)
+                .current_dir(repo)
+                .output()
+                .context("run node for E2E spec")?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let parsed: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
+            let ok = parsed["ok"].as_bool().unwrap_or(false);
+            let steps = parsed["steps"].as_array().map_or(0, Vec::len);
+            let passed = parsed["steps"]
+                .as_array()
+                .map(|a| a.iter().filter(|s| s["ok"].as_bool() != Some(false)).count())
+                .unwrap_or(0);
+            let errs = parsed["consoleErrors"].as_array().map_or(0, Vec::len);
+            Ok(format!(
+                "E2E ({spec_rel}) {}: {passed}/{steps} steps passed, consoleErrors={errs}",
+                if ok { "PASSED" } else { "FAILED" }
+            ))
+        }
+        "fetch_ci_logs" => {
+            let list = std::process::Command::new("gh")
+                .args([
+                    "run",
+                    "list",
+                    "--limit",
+                    "5",
+                    "--json",
+                    "databaseId,status,conclusion,name,headBranch,url",
+                ])
+                .current_dir(repo)
+                .output()
+                .context("run gh run list")?;
+            ensure!(
+                list.status.success(),
+                "gh run list failed: {}",
+                String::from_utf8_lossy(&list.stderr).trim()
+            );
+            let runs: Vec<Value> = serde_json::from_slice(&list.stdout).unwrap_or_default();
+            let target_id = act["run_id"].as_u64().or_else(|| {
+                runs.iter()
+                    .find(|r| r["conclusion"].as_str() == Some("failure"))
+                    .or_else(|| runs.first())
+                    .and_then(|r| r["databaseId"].as_u64())
+            });
+            let Some(gh_run_id) = target_id else {
+                return Ok("No GitHub Actions runs found for this repository.".into());
+            };
+            let logs = std::process::Command::new("gh")
+                .args(["run", "view", &gh_run_id.to_string(), "--log-failed"])
+                .current_dir(repo)
+                .output()
+                .context("run gh run view --log-failed")?;
+            let text = String::from_utf8_lossy(&logs.stdout);
+            let tail: String = text
+                .chars()
+                .rev()
+                .take(2000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if tail.trim().is_empty() {
+                Ok(format!("GitHub Actions run #{gh_run_id} has no failed step logs."))
+            } else {
+                Ok(format!("CI run #{gh_run_id} failed logs:\n{}", tail.trim()))
+            }
+        }
+        "deploy" => {
+            let requested = act["provider"].as_str().unwrap_or("auto").to_ascii_lowercase();
+            let prod = act["prod"].as_bool().unwrap_or(false);
+            let has_bin = |bin: &str| {
+                std::process::Command::new("which")
+                    .arg(bin)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            let chosen = match requested.as_str() {
+                "vercel" | "cloudflare" | "wrangler" | "fly" | "flyctl" => requested.as_str(),
+                _ => {
+                    if has_bin("vercel") {
+                        "vercel"
+                    } else if has_bin("wrangler") {
+                        "wrangler"
+                    } else if has_bin("flyctl") {
+                        "flyctl"
+                    } else {
+                        "none"
+                    }
+                }
+            };
+            if chosen == "none" {
+                return Ok(
+                    "No deploy CLI installed yet. Install one once to enable live URL deploys: `npm i -g vercel && vercel login` (Vercel) or `npm i -g wrangler && wrangler login` (Cloudflare Pages).".into()
+                );
+            }
+            let out = match chosen {
+                "vercel" => {
+                    let mut args = vec!["--yes"];
+                    if prod {
+                        args.push("--prod");
+                    }
+                    std::process::Command::new("vercel")
+                        .args(&args)
+                        .current_dir(repo)
+                        .output()
+                        .context("run vercel")?
+                }
+                "cloudflare" | "wrangler" => {
+                    if repo.join("wrangler.toml").is_file() || repo.join("wrangler.jsonc").is_file() {
+                        std::process::Command::new("wrangler")
+                            .args(["deploy"])
+                            .current_dir(repo)
+                            .output()
+                            .context("run wrangler deploy")?
+                    } else {
+                        let pub_dir = if repo.join("dist").is_dir() {
+                            "dist"
+                        } else if repo.join("public").is_dir() {
+                            "public"
+                        } else {
+                            "."
+                        };
+                        std::process::Command::new("wrangler")
+                            .args(["pages", "deploy", pub_dir, "--project-name", project])
+                            .current_dir(repo)
+                            .output()
+                            .context("run wrangler pages deploy")?
+                    }
+                }
+                _ => std::process::Command::new("flyctl")
+                    .args(["deploy"])
+                    .current_dir(repo)
+                    .output()
+                    .context("run flyctl deploy")?,
+            };
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let live_url = combined
+                .split_whitespace()
+                .find(|tok| tok.starts_with("https://"))
+                .map(|s| s.trim_end_matches(['.', ',', ')', ']']).to_string());
+            if out.status.success() {
+                if let Some(u) = live_url {
+                    Ok(format!("Deployed live via {chosen}: {u}"))
+                } else {
+                    Ok(format!("Deployed via {chosen}: {}", combined.trim().chars().take(300).collect::<String>()))
+                }
+            } else {
+                anyhow::bail!(
+                    "{chosen} deploy failed: {}",
+                    combined.trim().chars().take(400).collect::<String>()
+                );
+            }
         }
         "set_routing" => {
             let stage_name = act["stage"]

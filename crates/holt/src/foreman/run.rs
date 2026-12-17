@@ -326,6 +326,79 @@ fn web_smoke_check(repo: &Path, core: &Foreman, run_id: i64, project: &str) -> R
             );
         }
     }
+    // Repeatable browser E2E test suite: if the repo includes `tests/e2e.json`, execute it in
+    // headless Chrome via Holt's zero-dep CDP runner and fail the build on any failed assertion
+    // or runtime console/network error.
+    let e2e_spec = repo.join("tests/e2e.json");
+    if e2e_spec.is_file() {
+        const CDP_SCRIPT: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
+        let script_path = std::env::temp_dir().join(format!(
+            "holt-e2e-{}-{run_id}.mjs",
+            std::process::id()
+        ));
+        if std::fs::write(&script_path, CDP_SCRIPT).is_ok() {
+            let out = Command::new("node")
+                .arg(&script_path)
+                .arg("--spec")
+                .arg(&e2e_spec)
+                .current_dir(repo)
+                .output();
+            let _ = std::fs::remove_file(&script_path);
+            if let Ok(o) = out {
+                let raw = String::from_utf8_lossy(&o.stdout);
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                    let ok = parsed["ok"].as_bool().unwrap_or(false);
+                    let steps = parsed["steps"].as_array().map_or(0, Vec::len);
+                    let passed = parsed["steps"]
+                        .as_array()
+                        .map(|a| a.iter().filter(|s| s["ok"].as_bool() != Some(false)).count())
+                        .unwrap_or(0);
+                    if !ok {
+                        let failed_steps: Vec<String> = parsed["steps"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| s["ok"].as_bool() == Some(false))
+                            .map(|s| {
+                                format!(
+                                    "{}({}): {}",
+                                    s["type"].as_str().unwrap_or("step"),
+                                    s["selector"].as_str().unwrap_or(""),
+                                    s["error"].as_str().unwrap_or("failed")
+                                )
+                            })
+                            .collect();
+                        let console_errs: Vec<&str> = parsed["consoleErrors"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str())
+                            .collect();
+                        let net_errs: Vec<&str> = parsed["failedRequests"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str())
+                            .collect();
+                        let top_err = parsed["error"].as_str().unwrap_or("");
+                        anyhow::bail!(
+                            "browser E2E check (tests/e2e.json) failed ({passed}/{steps} passed): {}{}{}{}",
+                            if top_err.is_empty() { String::new() } else { format!("{top_err}; ") },
+                            if failed_steps.is_empty() { String::new() } else { format!("steps=[{}]; ", failed_steps.join(", ")) },
+                            if console_errs.is_empty() { String::new() } else { format!("consoleErrors=[{}]; ", console_errs.join(" | ")) },
+                            if net_errs.is_empty() { String::new() } else { format!("failedRequests=[{}]", net_errs.join(" | ")) }
+                        );
+                    }
+                    let msg = format!("e2e: {passed}/{steps} browser assertions passed (0 console errors)");
+                    let _ = core.store()?.db.execute(
+                        "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
+                        params![crate::state::now(), run_id, project, &msg],
+                    );
+                    summary.push_str(&format!(" · {msg}"));
+                }
+            }
+        }
+    }
     Ok(summary)
 }
 
@@ -1013,6 +1086,11 @@ pub fn execute(
                 "pytest *".into(),
                 "python*".into(),
                 "go *".into(),
+                "gh *".into(),
+                "vercel *".into(),
+                "wrangler *".into(),
+                "flyctl *".into(),
+                "supabase *".into(),
             ],
         },
         caps: Caps {

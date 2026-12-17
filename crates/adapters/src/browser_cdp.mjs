@@ -75,8 +75,16 @@ async function readStdin() {
 }
 
 async function main() {
-  const raw = (await readStdin()).trim();
-  const spec = raw ? JSON.parse(raw) : {};
+  const specArgIdx = process.argv.indexOf("--spec");
+  let spec = {};
+  if (specArgIdx !== -1 && process.argv[specArgIdx + 1]) {
+    const specFile = path.resolve(process.argv[specArgIdx + 1]);
+    spec = JSON.parse(fs.readFileSync(specFile, "utf8"));
+    if (!spec.cwd) spec.cwd = process.cwd();
+  } else {
+    const raw = (await readStdin()).trim();
+    spec = raw ? JSON.parse(raw) : {};
+  }
   if (!fs.existsSync(CHROME)) {
     console.log(JSON.stringify({ ok: false, error: "Google Chrome not found at expected macOS path" }));
     return;
@@ -290,8 +298,57 @@ async function main() {
           await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x2, y: y2, button: "left", clickCount: 1 });
           await new Promise((r) => setTimeout(r, 200));
           stepResults.push({ type, ok: true });
+        } else if (type === "reload") {
+          const reloaded = new Promise((resolve) => {
+            cdp.on("Page.loadEventFired", resolve);
+            setTimeout(resolve, 4000);
+          });
+          await cdp.send("Page.reload", { ignoreCache: false });
+          await reloaded;
+          await new Promise((r) => setTimeout(r, 300));
+          stepResults.push({ type, ok: true });
+        } else if (type === "assert_exists" || type === "assertexists") {
+          const sel = JSON.stringify(String(act.selector || ""));
+          const requireVisible = act.visible !== false;
+          const r = await evalJs(`(() => {
+            const el = document.querySelector(${sel});
+            if (!el) return { ok: false, error: "selector not found" };
+            const style = getComputedStyle(el);
+            const visible = !el.hidden && style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0;
+            if (${requireVisible} && !visible) return { ok: false, error: "element exists but is hidden" };
+            return { ok: true, tag: el.tagName, visible };
+          })()`);
+          stepResults.push({ type, selector: act.selector, ...r });
+        } else if (type === "assert_text" || type === "asserttext") {
+          const sel = act.selector ? JSON.stringify(String(act.selector)) : "null";
+          const expected = String(act.contains ?? act.text ?? "");
+          const r = await evalJs(`(() => {
+            const el = ${sel} ? document.querySelector(${sel}) : document.body;
+            if (!el) return { ok: false, error: "selector not found" };
+            const actual = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
+            const ok = actual.toLowerCase().includes(${JSON.stringify(expected.toLowerCase())});
+            return ok
+              ? { ok: true, matched: ${JSON.stringify(expected)} }
+              : { ok: false, error: "text not found: " + ${JSON.stringify(expected)}, sample: actual.slice(0, 180) };
+          })()`);
+          stepResults.push({ type, selector: act.selector || "body", ...r });
+        } else if (type === "assert_count" || type === "assertcount") {
+          const sel = JSON.stringify(String(act.selector || ""));
+          const count = Number(await evalJs(`document.querySelectorAll(${sel}).length`));
+          const min = act.min !== undefined ? Number(act.min) : null;
+          const max = act.max !== undefined ? Number(act.max) : null;
+          const eq = act.equals !== undefined ? Number(act.equals) : null;
+          let ok = true;
+          let error = undefined;
+          if (eq !== null && count !== eq) { ok = false; error = `expected ${eq}, got ${count}`; }
+          else if (min !== null && count < min) { ok = false; error = `expected >= ${min}, got ${count}`; }
+          else if (max !== null && count > max) { ok = false; error = `expected <= ${max}, got ${count}`; }
+          stepResults.push(ok ? { type, selector: act.selector, ok: true, count } : { type, selector: act.selector, ok: false, count, error });
+        } else if (type === "assert_no_overflow" || type === "assertnooverflow") {
+          const overflow = Boolean(await evalJs(`document.documentElement.scrollWidth > window.innerWidth + 2`));
+          stepResults.push(overflow ? { type, ok: false, error: "horizontal overflow detected" } : { type, ok: true });
         } else if (type === "eval") {
-          const val = await evalJs(String(act.js || "null"));
+          const val = await evalJs(String(act.js || act.expr || "null"));
           stepResults.push({ type, ok: true, value: val });
         } else if (type === "screenshot") {
           const shotPath = act.path || path.join(cwd, ".holt-qa-shot.png");
