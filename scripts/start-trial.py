@@ -102,7 +102,7 @@ steps:
 Add a short About section to index.html in its current style. Use semantic HTML and a heading. Add a built-in Node test covering the section. Do not add dependencies or change the project configuration.
 '''
         call('write_item', {'project': 'demo', 'id': item['id'], 'text': text})
-        call('write_machine_config', {'agents': {'codex': {'adapter': str(BIN / 'holt-agent-codex'), 'accounts': ['trial-subscription']}}, 'accounts': {'trial-subscription': {'windows': ['5h','7d'], 'guess': {'5h': 25000000, '7d':250000000}}}, 'projects': {'demo': {'path':str(DEMO),'share':1}}, 'limits': {'max_parallel_runs':2,'verify_tries':2,'run_max_tokens':3000000,'run_timeout_seconds':900}})
+        call('write_machine_config', {'agents': {'codex': {'adapter': str(BIN / 'holt-agent-codex'), 'accounts': ['trial-subscription']}}, 'accounts': {'trial-subscription': {'billing': 'subscription'}}, 'projects': {'demo': {'path':str(DEMO),'share':1}}, 'limits': {'max_parallel_runs':2,'verify_tries':2,'run_max_tokens':0,'run_timeout_seconds':0}})
     with (HOME / 'app.log').open('ab') as log:
         process=subprocess.Popen([str(APP)],env=env,stdout=log,stderr=log,start_new_session=True)
         (HOME / 'app.pid').write_text(str(process.pid))

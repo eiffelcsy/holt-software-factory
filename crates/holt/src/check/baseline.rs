@@ -359,7 +359,7 @@ pub fn findings(
     let run = holt_platform::shell(&cmd).current_dir(repo).output()?;
     let stdout = String::from_utf8_lossy(&run.stdout);
     let found = match parse(f.format, &stdout, repo) {
-        Ok(found) if !(found.is_empty() && !run.status.success()) => found,
+        Ok(found) if !found.is_empty() || run.status.success() => found,
         _ => {
             let stderr = String::from_utf8_lossy(&run.stderr);
             eprintln!(

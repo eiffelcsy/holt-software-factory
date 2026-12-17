@@ -221,7 +221,7 @@ mod tests {
         )
         .unwrap();
         let store = core.store().unwrap();
-        store.db.execute("INSERT INTO usage(at,account,stage,input,output,units) VALUES(?1,'subscription','build',100,20,120),(?1,'paid','review',250,50,0.5)",[crate::state::now()]).unwrap();
+        store.db.execute("INSERT INTO usage(at,account,stage,input,output,units,cost_usd) VALUES(?1,'subscription','build',100,20,120,NULL),(?1,'paid','review',250,50,0.5,0.5)",[crate::state::now()]).unwrap();
         drop(store);
         let report = digest(&core).unwrap();
         assert!(report.contains("Recorded CLI tokens: 420"), "{report}");

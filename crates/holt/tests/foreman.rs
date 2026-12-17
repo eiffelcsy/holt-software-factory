@@ -1,4 +1,5 @@
 //! Real-daemon acceptance tests with a deterministic external worker, never a model call.
+#![cfg(unix)] // Shell worker fixtures and Unix sockets; native IPC is tested in holt-platform.
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -556,7 +557,7 @@ fn model_switch_persists_without_changing_accounts_or_dispatching_disabled_work(
             r["status"] == "queued"
                 && r["summary"]
                     .as_str()
-                    .is_some_and(|s| s.contains("No enabled model"))
+                    .is_some_and(|s| s.contains("Model worker is disabled"))
         }) {
             break row.clone();
         }
@@ -1774,7 +1775,8 @@ fn an_owner_split_replaces_a_waiting_auto_diagnose() {
         dir.path(),
         json!({"cause":"step","explanation":"unused","action":"retry"}),
     );
-    // Subscription-only: the auto-queued diagnose waits instead of running and must not block split.
+    // A disabled diagnosis model leaves the auto request queued and must not block split.
+    config["agents"]["diagnoser"]["enabled"] = json!(false);
     config["accounts"]["test"]["billing"] = json!("subscription");
     api(&home, "write_machine_config", config);
     api(&home, "add_project", json!({"path":project,"name":"trial"}));
@@ -3098,7 +3100,7 @@ fn reservations_are_pushed_and_skipped_by_other_machines() {
     );
 }
 #[test]
-fn a_subscription_runs_only_on_owner_clicks_and_never_retries_unattended() {
+fn an_approved_subscription_stage_retries_and_repairs_up_to_the_owners_attempt_setting() {
     let d = tempfile::tempdir().unwrap();
     let bad = json!({"done_when":["Result is tested"],"steps":[{"n":1,"title":"Implement","effort":"S","irreversible":null,"bogus":1}]});
     let home = d.path().join("home");
@@ -3131,7 +3133,10 @@ fn a_subscription_runs_only_on_owner_clicks_and_never_retries_unattended() {
         run["account"], "sub",
         "the owner's click may use the subscription"
     );
-    assert_eq!(run["tries"], 1, "no unattended retry or repair: {run}");
+    assert_eq!(
+        run["tries"], 3,
+        "subscription repair uses the configured attempts: {run}"
+    );
     let failed = api(&home, "needs_you", json!({}));
     assert!(
         failed
@@ -3769,11 +3774,11 @@ fn one_click_runs_an_items_chain_with_one_review_of_the_whole_item() {
     assert!(body.contains("result-$step.txt"), "{body}");
     std::fs::write(&script, body).unwrap();
     let _daemon = start(&home);
-    // Subscription only, split autonomy: nothing runs without the owner's click (SPEC §7.9).
+    // Hold dispatch until the owner's click so the chain's trigger is deterministic.
     api(
         &home,
         "write_machine_config",
-        json!({"autonomy":"split","agents":{"fake":{"adapter":worker,"accounts":["test"]}},"accounts":{"test":{"billing":"subscription","windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}}),
+        json!({"autonomy":"split","agents":{"fake":{"adapter":worker,"accounts":["test"],"enabled":false}},"accounts":{"test":{"billing":"subscription","windows":["5h"],"guess":{"5h":2000000}}},"limits":{"max_parallel_runs":1}}),
     );
     api(&home, "add_project", json!({"path":project,"name":"trial"}));
     let needs = api(&home, "needs_you", json!({}));
@@ -3809,6 +3814,11 @@ fn one_click_runs_an_items_chain_with_one_review_of_the_whole_item() {
         std::thread::sleep(Duration::from_millis(30));
     };
     api(&home, "start_run", json!({"id":first}));
+    api(
+        &home,
+        "set_agent_enabled",
+        json!({"name":"fake","enabled":true}),
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     let runs = loop {
         let item = api(&home, "item", json!({"project":"trial","id":"T-1"}));

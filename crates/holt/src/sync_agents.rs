@@ -91,7 +91,9 @@ fn desired(repo: &Path) -> Result<BTreeMap<PathBuf, String>> {
                 .or_default()
                 .push_str(&format!(
                     "\nRead first: {}\n",
-                    path.strip_prefix(repo)?.display()
+                    path.strip_prefix(repo)?
+                        .to_string_lossy()
+                        .replace('\\', "/")
                 ));
         }
     }

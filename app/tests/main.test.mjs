@@ -95,6 +95,7 @@ async function mountApp() {
     run_diff: { run: { id: 10 }, diff: '+const safe = "<script>x</script>";' },
     approve_review: true,
     set_agent_enabled: true,
+    write_machine_config: true,
   };
 
   const context = vm.createContext({
@@ -194,4 +195,26 @@ test('Propose next wave, Models toggle, Usage clock, and Routing views render cl
   await hooks.handleAction({ dataset: { view: 'routing' } });
   assert.match(node('#main').innerHTML, /Model performance scoreboard/);
   assert.match(node('#main').innerHTML, /Live routing decision log/);
+});
+
+test('Execution controls save zero and large caps without silently clamping them', async () => {
+  const { node, hooks, calls, docListeners } = await mountApp();
+  await hooks.handleAction({ dataset: { action: 'settings' } });
+  assert.match(node('#modal').innerHTML, /data-limit-field="response_max_tokens"/);
+  const change = docListeners.get('change');
+  for (const [field, value] of [['run_max_tokens', '0'], ['response_max_tokens', '65536'], ['run_max_turns', '1000']]) {
+    await change({ target: { dataset: { limitField: field }, value } });
+    assert.equal(calls.at(-1)?.[1]?.method === 'write_machine_config' || calls.some(([, a]) => a.method === 'write_machine_config' && a.params.limits[field] === Number(value)), true);
+  }
+  const before = calls.filter(([, a]) => a.method === 'write_machine_config').length;
+  await change({ target: { dataset: { limitField: 'run_max_tokens' }, value: '-1' } });
+  assert.equal(calls.filter(([, a]) => a.method === 'write_machine_config').length, before);
+});
+
+test('Account token budgets are opt-in and window editing uses a native dialog form', async () => {
+  const { node, hooks, calls, docListeners } = await mountApp();
+  await hooks.handleAction({ dataset: { action: 'add-token-window', name: 'personal' } });
+  assert.match(node('#modal').innerHTML, /id="token-window-form"/);
+  await docListeners.get('change')({ target: { dataset: { accountTokenBudget: 'personal' }, checked: true } });
+  assert.ok(calls.some(([, a]) => a.method === 'write_machine_config' && a.params.accounts.personal.enforce_token_budget === true));
 });

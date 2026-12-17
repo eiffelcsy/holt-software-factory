@@ -2,7 +2,7 @@
 use super::Foreman;
 use crate::platform::CommandExt;
 use crate::{
-    adapter::{Allow, Caps, CommandRequest},
+    adapter::{Allow, CommandRequest},
     config::MachineConfig,
     git,
     records::{self, frontmatter, item::Status},
@@ -609,7 +609,7 @@ fn check_inner(repo: &Path, level: &str, context: Option<(&Foreman, i64)>) -> Re
         if let Some(status) = process.child.try_wait()? {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(limit) {
+        if limit > 0 && start.elapsed() > Duration::from_secs(limit) {
             timeout = true;
             let _ = super::recovery::stop(pid, process.token.as_deref());
             break process.child.wait()?;
@@ -750,13 +750,12 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
     )?;
     let budget_stop = detail.starts_with("run token cap exceeded")
         || detail.starts_with("run timed out")
+        || detail.contains("provider rejected request (non-retryable)")
+        || detail.contains("worker turn cap exceeded")
+        || detail.contains("maximum number of turns")
         || run.agent.as_deref() == Some("verification");
-    // A subscription is never retried or repaired unattended; that takes another owner click (SPEC §7.9).
+    // Retry approved work equally for subscription and API accounts.
     let machine = MachineConfig::load(&core.home)?;
-    let subscription = run
-        .account
-        .as_deref()
-        .is_some_and(|a| machine.billing(a) == crate::config::Billing::Subscription);
     let transient = [
         "index.lock",
         "rebase conflict",
@@ -770,11 +769,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
     // A check that fails only in files outside this branch is likely main's bug, not the worker's:
     // diagnose it instead of spending another blind retry.
     let diagnose = check_outside_diff(core, &run, detail);
-    if (attempt < tries || (transient && attempt <= tries))
-        && !budget_stop
-        && !subscription
-        && !diagnose
-    {
+    if (attempt < tries || (transient && attempt <= tries)) && !budget_stop && !diagnose {
         core.store()?.db.execute(
             "UPDATE run SET force_start=0,owner_at=NULL WHERE id=?1",
             [id],
@@ -782,7 +777,6 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         core.change(id, "queued", detail)?;
     } else if run.stage == "build"
         && !budget_stop
-        && !subscription
         && !diagnose
         && super::schedule::build_route(&core.home, id) == "build"
         && can_auto_escalate(core, &machine, &run)
@@ -816,7 +810,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
             &serde_json::json!({"run":id,"report":detail,"owner":run.agent.as_deref()==Some("owner"),"verification_only":run.agent.as_deref()==Some("verification"),"review_retry":run.stage=="build" && run.branch.is_some() && detail.starts_with("Review findings:"),"options":["retry","park","take"]}),
         )?;
         // The owner just acted, so its failure is shown now rather than held for a sitting.
-        if run.owner_started || subscription {
+        if run.owner_started {
             core.store()?.db.execute(
                 "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
                 params![need, crate::state::now()],
@@ -845,8 +839,7 @@ fn can_auto_escalate(core: &Foreman, machine: &MachineConfig, run: &crate::state
         name != current && machine.agents.get(name).is_some_and(|a| a.enabled)
     })
 }
-/// Queue the read-only diagnose stage as auto work; H-15 keeps it off subscriptions, so it either
-/// runs on an api account or waits for the owner's Diagnose button.
+/// Queue an approved failure diagnosis using any eligible account.
 fn queue_diagnose(core: &Foreman, run: &crate::state::Run, need: i64, report: &str) -> Result<()> {
     let request = {
         let store = core.store()?;
@@ -1104,11 +1097,7 @@ pub fn execute(
                 "createdb *".into(),
             ],
         },
-        caps: Caps {
-            max_turns: 30,
-            max_tokens: machine.limits.effective_run_tokens(),
-        }
-        .bounded(),
+        caps: machine.limits.caps(),
     };
     let Some(summary) = super::agent::execute(
         core,

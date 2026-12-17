@@ -138,9 +138,9 @@ Add a short About section to index.html in its current style. Use semantic HTML 
     $null = Invoke-Holt 'write_item' @{project='windows-demo';id=$item.id;text=$text}
     $null = Invoke-Holt 'write_machine_config' @{
         agents=@{codex=@{adapter=(Join-Path $bin 'holt-agent-codex.exe');accounts=@('windows-subscription')}}
-        accounts=@{'windows-subscription'=@{windows=@('5h','7d');guess=@{'5h'=25000000;'7d'=250000000}}}
+        accounts=@{'windows-subscription'=@{billing='subscription'}}
         projects=@{'windows-demo'=@{path=$demo;share=1}}
-        limits=@{max_parallel_runs=2;verify_tries=2;run_max_tokens=3000000;run_timeout_seconds=900}
+        limits=@{max_parallel_runs=2;verify_tries=2;run_max_tokens=0;run_timeout_seconds=0}
     }
 }
 $process = Start-Process -FilePath $app -WorkingDirectory $repo -RedirectStandardOutput (Join-Path $trialState 'app.log') -RedirectStandardError (Join-Path $trialState 'app-errors.log') -PassThru

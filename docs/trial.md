@@ -32,10 +32,10 @@ the research route proposes up to ten ideas; issue import also adds ideas. Every
 the validated plan then enters the normal build, review, merge and optional release queue.
 
 Set **Settings → Workers & autonomy → Maximum active workers** from 1 to 32. This is a global cap across
-build and proposal stages, not extra provider quota: pacing, reserves, cooldowns, devices and GitHub
+build and proposal stages, not extra provider quota: provider cooldowns, optional owner budgets, devices and GitHub
 checks can still make fewer active. Raising it increases concurrency and total token consumption; it
 does not reset or multiply any subscription allowance. The same route may reuse one account only as
-pacing permits, while multiple enabled accounts/connections can be pooled.
+provider limits and optional owner budgets permit, while multiple enabled accounts/connections can be pooled.
 
 Direction and Docs save through the daemon and make Git commits. Editing direction pauses the project until its
 new draft is approved. Failed runs offer Retry; inspect their worktrees and `.git`-directory check/error logs.
@@ -103,12 +103,22 @@ review routing while retaining its adapters, accounts, quotas, routes and runnin
 from project routes; CLI defaults are labelled. **Info** shows the reported version, sign-in state, accounts and
 login command. Checking status makes no model request. Normal Bridge and Board refreshes do not run CLI probes.
 
-Accounts are quota and pacing profiles attached to model connections. They are not separate API credentials and
-they do not contain the CLI login. Models shows **Attached** or **Detached**, the connections using each profile,
-and controls to add, rename, attach, detach and delete. A model must retain at least one account, and an account
-cannot be detached or deleted while active or queued work references it. **Connection info** explains where the
-actual login or Keychain credential lives. Owner hours and reserve keep subscription capacity available to you;
-the monthly USD cap applies only when a provider reports dollar usage.
+### Execution and account controls
+
+Both subscription and custom API models run and retry approved work. Split mode requires an action for new
+planning/research; Full mode also enables those automatic workflows. Provider limits always apply.
+
+Open **Workspace settings** to set tokens per attempt, model rounds, API output tokens, task/request/connection
+timeouts, request retries, unknown-reset delay, task attempts and parallel workers. Zero leaves optional caps
+unset. API output zero omits max_tokens and uses the provider default. CLIs may apply their own defaults.
+Existing explicit execution settings survive upgrades.
+
+In **Routing**, enable optional token-window budgets and edit every capacity, or set a monthly USD budget.
+USD budgets need model prices or provider dollar reporting. Token budgets count measured input plus output.
+These are owner budgets, not provider quotas; concurrent requests may overshoot a start-time budget check.
+Legacy guessed windows, reserves and percentages never block a start. Real cooldowns use provider resets or
+Retry-After; missing resets use the chosen short recheck delay (default 30 seconds). Billing/auth failures stop
+with a clear error. Interrupted streams and exhausted turn caps are failures.
 
 ### Bring your own API
 
@@ -171,7 +181,7 @@ Usage reads Codex’s current subscription percentages and reset times through t
 and clock dial show provider percentages, source and fetch time; expired readings request refresh.
 Sign-in/network failures show unavailable rather than zero. Other adapters currently show unavailable.
 The request ledger and configured token budgets remain Holt-only accounting, separate from subscription
-usage; these estimates still drive scheduler pacing. Named pacing profiles do not select different CLI logins.
+usage; these estimates never impose scheduler quotas. Named pacing profiles do not select different CLI logins.
 
 ## Usage overview and routing layout — 2026-12-02
 

@@ -31,7 +31,7 @@ pub fn install(home: &Path) -> Result<()> {
             &home.join("foreman-process.json"),
             &serde_json::json!({"pid":pid, "identity":super::recovery::identity(pid)}).to_string(),
         )?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(unix)]
     {

@@ -263,13 +263,15 @@ fn run_agent(
             }
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(machine.limits.run_timeout_seconds);
+    let started = Instant::now();
     let mut tokens = 0u64;
     let mut limited = false;
     let mut summary = String::new();
     let mut done = false;
     loop {
-        if Instant::now() > deadline {
+        if machine.limits.run_timeout_seconds > 0
+            && started.elapsed() >= Duration::from_secs(machine.limits.run_timeout_seconds)
+        {
             holt_platform::kill_tree(pid, true);
             let _ = child.wait();
             let _ = parser.kill();
@@ -314,7 +316,7 @@ fn run_agent(
                             ensure!(units.is_finite() && units >= 0., "invalid metered usage");
                             core.store()?.db.execute("INSERT INTO usage(at,run,account,stage,effort,input,output,cache_read,cache_write,units,cost_usd) VALUES(?1,?2,?3,?10,?4,?5,?6,?7,?8,?9,?11)",params![now(),id,run.account,effort,input as i64,output as i64,cache_read as i64,cache_write as i64,units,run.stage,cost])?;
                             let budget = machine.limits.effective_run_tokens();
-                            if tokens > budget && budget < 100_000_000 {
+                            if budget > 0 && tokens > budget {
                                 holt_platform::kill_tree(pid, true);
                                 let _ = child.wait();
                                 let _ = parser.kill();
@@ -347,10 +349,22 @@ fn run_agent(
                         Event::Limit {
                             reset_at,
                             reset_after_seconds,
+                            reason,
                         } => {
                             limited = true;
-                            let reset =
-                                limit_reset(reset_at, reset_after_seconds, jiff::Timestamp::now())?;
+                            let verified = reset_at.is_some() || reset_after_seconds.is_some();
+                            let reset = limit_reset(
+                                reset_at,
+                                reset_after_seconds,
+                                jiff::Timestamp::now(),
+                                machine.limits.rate_limit_retry_seconds,
+                            )?;
+                            let reason = reason.unwrap_or_else(|| "Provider rate limit".into());
+                            core.store()?.event(
+                                Some(project),
+                                "provider_limit",
+                                &format!("{reason}; retry at {reset}"),
+                            )?;
                             if let Some(a) =
                                 run.account.as_ref().and_then(|n| machine.accounts.get(n))
                             {
@@ -360,6 +374,8 @@ fn run_agent(
                                     a,
                                     reset,
                                     jiff::Timestamp::now(),
+                                    verified,
+                                    &reason,
                                 )?;
                             }
                         }
@@ -395,14 +411,35 @@ fn run_agent(
         return Ok(None);
     }
     if limited {
-        core.change(id, "interrupted", "account limit hit; work log saved")?;
+        core.change(id, "interrupted", "provider limit reached; work log saved")?;
         core.change(id, "queued", "wait for account or next route")?;
         return Ok(None);
     }
-    ensure!(
-        exit.success() && parsed.success() && done,
-        "worker failed: {summary}"
-    );
+    if !exit.success() || !parsed.success() || !done {
+        let diagnostics =
+            std::fs::read_to_string(logdir.join("holt-stderr.log")).unwrap_or_default();
+        let tail: String = diagnostics
+            .chars()
+            .rev()
+            .take(4000)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let detail = if summary.trim().is_empty() {
+            tail.trim().to_owned()
+        } else {
+            summary
+        };
+        anyhow::bail!(
+            "worker failed: {} (worker exit {exit}, parser exit {parsed})",
+            if detail.is_empty() {
+                "no completion event or diagnostic output"
+            } else {
+                &detail
+            }
+        );
+    }
     Ok(Some(summary))
 }
 
@@ -410,6 +447,7 @@ fn limit_reset(
     reset_at: Option<String>,
     reset_after_seconds: Option<u64>,
     now: jiff::Timestamp,
+    fallback_seconds: u64,
 ) -> Result<jiff::Timestamp> {
     Ok(reset_at
         .and_then(|s| s.parse::<jiff::Timestamp>().ok())
@@ -418,7 +456,19 @@ fn limit_reset(
                 .and_then(|s| i64::try_from(s).ok())
                 .and_then(|s| now.checked_add(jiff::SignedDuration::from_secs(s)).ok())
         })
-        .unwrap_or(now.checked_add(jiff::SignedDuration::from_hours(5))?))
+        .map(|reset| {
+            if reset <= now {
+                now.checked_add(jiff::SignedDuration::from_secs(1))
+                    .unwrap_or(now)
+            } else {
+                reset
+            }
+        })
+        .unwrap_or(
+            now.checked_add(jiff::SignedDuration::from_secs(i64::try_from(
+                fallback_seconds,
+            )?))?,
+        ))
 }
 
 /// Exec handshake: read only the argv header, leaving prompt bytes on fd 0 for the agent.
@@ -488,13 +538,17 @@ mod limit_tests {
         let weekly = now
             .checked_add(jiff::SignedDuration::from_secs(580886))
             .unwrap();
-        assert_eq!(limit_reset(None, Some(580886), now).unwrap(), weekly);
+        assert_eq!(limit_reset(None, Some(580886), now, 30).unwrap(), weekly);
         assert_eq!(
-            limit_reset(Some(weekly.to_string()), Some(1), now).unwrap(),
+            limit_reset(None, Some(0), now, 30).unwrap(),
+            now.checked_add(jiff::SignedDuration::from_secs(1)).unwrap()
+        );
+        assert_eq!(
+            limit_reset(Some(weekly.to_string()), Some(1), now, 30).unwrap(),
             weekly
         );
         assert_eq!(
-            limit_reset(Some("unknown".into()), Some(580886), now).unwrap(),
+            limit_reset(Some("unknown".into()), Some(580886), now, 30).unwrap(),
             weekly
         );
         let legacy: crate::adapter::Event =
@@ -502,13 +556,14 @@ mod limit_tests {
         let crate::adapter::Event::Limit {
             reset_at,
             reset_after_seconds,
+            ..
         } = legacy
         else {
             panic!("limit")
         };
         assert_eq!(
-            limit_reset(reset_at, reset_after_seconds, now).unwrap(),
-            now.checked_add(jiff::SignedDuration::from_hours(5))
+            limit_reset(reset_at, reset_after_seconds, now, 30).unwrap(),
+            now.checked_add(jiff::SignedDuration::from_secs(30))
                 .unwrap()
         );
     }

@@ -1,4 +1,4 @@
-//! Anchored account windows, in-flight reservations and owner-hour/weekly allocation.
+//! Provider cooldowns, measured owner budgets and compatibility telemetry.
 use crate::{config::Account, state::Store};
 use anyhow::{ensure, Result};
 use jiff::Timestamp;
@@ -40,6 +40,9 @@ fn start(data: &Value, window: &str, span: i64, now: Timestamp) -> i64 {
     a + (now.as_second() - a).div_euclid(span) * span
 }
 fn size(data: &Value, a: &Account, w: &str) -> f64 {
+    if a.enforce_token_budget {
+        return a.guess.get(w).copied().unwrap_or(0.);
+    }
     data["sizes"][w]
         .as_f64()
         .or_else(|| a.guess.get(w).copied())
@@ -93,31 +96,6 @@ fn hours(a: &Account) -> Result<Option<(i16, i16)>> {
         })
         .transpose()
 }
-fn overlap(a: &Account, from: i64, to: i64) -> Result<f64> {
-    let Some((begin, end)) = hours(a)? else {
-        return Ok(0.);
-    };
-    if to <= from {
-        return Ok(0.);
-    }
-    let tz = jiff::tz::TimeZone::system();
-    let mut at = from;
-    let mut inside = 0;
-    while at < to {
-        let next = (at + 60 - at.rem_euclid(60)).min(to);
-        let local = Timestamp::from_second(at)?.to_zoned(tz.clone());
-        let m = local.hour() as i16 * 60 + local.minute() as i16;
-        if if begin < end {
-            (begin..end).contains(&m)
-        } else {
-            m >= begin || m < end
-        } {
-            inside += next - at;
-        }
-        at = next;
-    }
-    Ok(inside as f64 / (to - from) as f64)
-}
 fn month(now: Timestamp) -> Result<(i64, i64)> {
     let z = now.to_zoned(jiff::tz::TimeZone::UTC);
     let y = z.year();
@@ -140,7 +118,7 @@ pub fn can_start(
 ) -> Result<bool> {
     available(store, name, a, estimate, now, true)
 }
-/// Finish verification of already-built work without waiting on the soft pacing line.
+/// Verification obeys the same actual cooldowns and explicit budgets as new work.
 pub fn can_finish(
     store: &Store,
     name: &str,
@@ -156,7 +134,7 @@ fn available(
     a: &Account,
     estimate: f64,
     now: Timestamp,
-    paced: bool,
+    _paced: bool,
 ) -> Result<bool> {
     ensure!(
         estimate.is_finite() && estimate >= 0.,
@@ -173,61 +151,32 @@ fn available(
         .flatten();
     if empty
         .and_then(|s| s.parse::<Timestamp>().ok())
-        .is_some_and(|t| t > now)
+        .is_some_and(|until| until > now)
     {
         return Ok(false);
     }
-    let outstanding = reserved(store, name)?;
     if let Some(cap) = a.monthly_cap_usd {
-        let (start, end) = month(now)?;
-        let used = spent(store, name, start, end)? + outstanding;
-        let allowed = cap * (now.as_second() - start) as f64 / (end - start) as f64;
-        return Ok((!paced || used <= allowed + estimate) && used + estimate <= cap);
+        let (from, to) = month(now)?;
+        if spent_usd(store, name, from, to)? >= cap {
+            return Ok(false);
+        }
+    }
+    if !a.enforce_token_budget {
+        return Ok(true);
     }
     let data = state(store, name)?;
-    let mut windows = a
-        .windows
-        .iter()
-        .map(|w| Ok((w, seconds(w)?)))
-        .collect::<Result<Vec<_>>>()?;
-    windows.sort_by_key(|(_, s)| *s);
-    for (w, span) in &windows {
-        let begin = start(&data, w, *span, now);
-        let end = begin + span;
-        let used = spent(store, name, begin, end)? + outstanding;
-        let mut share = size(&data, a, w) * (1. - a.reserve * overlap(a, begin, end)?);
-        if let Some((week, week_span)) = windows.last().filter(|(_, s)| s > span) {
-            let week_start = start(&data, week, *week_span, now);
-            let week_end = week_start + week_span;
-            let remaining = (size(&data, a, week) - spent(store, name, week_start, begin)?).max(0.);
-            let mut weight = 0.;
-            let mut cursor = begin;
-            while cursor < week_end {
-                let stop = (cursor + span).min(week_end);
-                weight += (stop - cursor) as f64 / (*span as f64)
-                    * (1. - a.reserve * overlap(a, cursor, stop)?);
-                cursor = stop;
-            }
-            if weight > 0. {
-                share = share.min(remaining * (1. - a.reserve * overlap(a, begin, end)?) / weight);
-            }
-        }
-        let elapsed = (now.as_second() - begin).clamp(0, *span) as f64 / (*span as f64);
-        let allowed = if elapsed >= 0.85 {
-            size(&data, a, w)
-        } else {
-            share * elapsed + estimate
-        };
-        let capacity = if !paced && elapsed < 0.85 {
-            size(&data, a, w) * (1. - a.reserve * overlap(a, begin, end)?)
-        } else {
-            size(&data, a, w)
-        };
-        if (paced && used > allowed) || used + estimate > capacity {
+    for w in &a.windows {
+        let span = seconds(w)?;
+        let begin = start(&data, w, span, now);
+        let used: f64 = store.db.query_row("SELECT coalesce(sum(input+output),0) FROM usage WHERE account=?1 AND julianday(at)>=julianday(?2) AND julianday(at)<julianday(?3)", params![name, Timestamp::from_second(begin)?.to_string(), Timestamp::from_second(begin+span)?.to_string()], |r| r.get(0))?;
+        if used >= a.guess.get(w).copied().unwrap_or(0.) {
             return Ok(false);
         }
     }
     Ok(true)
+}
+fn spent_usd(store: &Store, name: &str, from: i64, to: i64) -> Result<f64> {
+    Ok(store.db.query_row("SELECT coalesce(sum(cost_usd),0) FROM usage WHERE account=?1 AND julianday(at)>=julianday(?2) AND julianday(at)<julianday(?3)", params![name, Timestamp::from_second(from)?.to_string(), Timestamp::from_second(to)?.to_string()], |r| r.get(0))?)
 }
 /// Record a provider-reported window percentage and reset without manufacturing token counts.
 pub fn limit(
@@ -236,30 +185,57 @@ pub fn limit(
     a: &Account,
     reset: Timestamp,
     now: Timestamp,
+    verified: bool,
+    reason: &str,
 ) -> Result<()> {
     let mut data = state(store, name)?;
-    let until = (reset.as_second() - now.as_second()).max(0);
-    let mut windows = a
-        .windows
-        .iter()
-        .map(|w| Ok((w, seconds(w)?)))
-        .collect::<Result<Vec<_>>>()?;
-    windows.sort_by_key(|(_, span)| *span);
-    if let Some((w, span)) = windows
-        .iter()
-        .find(|(_, span)| *span >= until)
-        .or_else(|| windows.last())
-    {
-        let begin = start(&data, w, *span, now);
-        let observed = spent(store, name, begin, now.as_second() + 1)?;
-        if observed > 0. {
-            let prior = data["sizes"][*w].as_f64();
-            data["sizes"][*w] = json!(prior.map_or(observed, |p| p * 0.7 + observed * 0.3));
-        }
-        data["anchors"][*w] = json!(reset.as_second() - span);
-    }
+    let _ = (a, now);
+    data["cooldown_version"] = json!(2);
+    data["verified_reset"] = json!(verified);
+    data["cooldown_reason"] = json!(reason);
     store.db.execute("INSERT INTO account_state(account,empty_until,learned) VALUES(?1,?2,?3) ON CONFLICT(account) DO UPDATE SET empty_until=excluded.empty_until,learned=excluded.learned",params![name,reset.to_string(),data.to_string()])?;
     Ok(())
+}
+
+/// A human-readable reason, using exactly the same account gates as selection.
+pub fn blocked_reason(
+    store: &Store,
+    name: &str,
+    a: &Account,
+    estimate: f64,
+    now: Timestamp,
+    paced: bool,
+) -> Result<Option<String>> {
+    let empty: Option<String> = store
+        .db
+        .query_row(
+            "SELECT empty_until FROM account_state WHERE account=?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(until) = empty.filter(|s| s.parse::<Timestamp>().is_ok_and(|t| t > now)) {
+        let data = state(store, name)?;
+        return Ok(Some(format!(
+            "Account {name}: {}; retry at {until}",
+            data["cooldown_reason"]
+                .as_str()
+                .unwrap_or("provider cooldown")
+        )));
+    }
+    if !available(store, name, a, estimate, now, paced)? {
+        return Ok(Some(format!(
+            "Account {name}: waiting for your explicitly configured {} budget{}",
+            if a.monthly_cap_usd.is_some() {
+                "monthly spending"
+            } else {
+                "token-window"
+            },
+            " to reset"
+        )));
+    }
+    Ok(None)
 }
 pub fn next_due(store: &Store, name: &str, a: &Account, now: Timestamp) -> Result<u64> {
     let data = state(store, name)?;
@@ -354,130 +330,6 @@ pub fn validate_hours(a: &Account) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn reservations_and_resets_are_deterministic() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
-        let mut a = Account {
-            windows: vec!["5h".into()],
-            ..Account::default()
-        };
-        a.guess.insert("5h".into(), 200.);
-        initialise(&s, "a", &a, now).unwrap();
-        assert!(can_start(&s, "a", &a, 150., now).unwrap());
-        let id = s.enqueue("p", "P-1", 1).unwrap();
-        s.db.execute(
-            "UPDATE run SET account='a',estimated_units=150,status='running' WHERE id=?1",
-            [id],
-        )
-        .unwrap();
-        assert!(!can_start(&s, "a", &a, 150., now).unwrap());
-        assert!(!can_start(
-            &s,
-            "a",
-            &a,
-            150.,
-            now.checked_add(jiff::SignedDuration::from_hours(5))
-                .unwrap()
-        )
-        .unwrap());
-    }
-    #[test]
-    fn owner_hours_reduce_the_available_window_share() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let now = Timestamp::now();
-        let mut free = Account {
-            windows: vec!["5h".into()],
-            reserve: 0.,
-            owner_hours: Some("00:00-23:59".into()),
-            ..Account::default()
-        };
-        free.guess.insert("5h".into(), 1000.);
-        initialise(&s, "a", &free, now).unwrap();
-        s.db.execute(
-            "INSERT INTO usage(at,account,stage,units) VALUES(?1,'a','build',400)",
-            [now.to_string()],
-        )
-        .unwrap();
-        let later = now
-            .checked_add(jiff::SignedDuration::from_hours(2))
-            .unwrap();
-        assert!(can_start(&s, "a", &free, 10., later).unwrap());
-        free.reserve = 0.8;
-        assert!(!can_start(&s, "a", &free, 10., later).unwrap());
-        assert!(!can_finish(&s, "a", &free, 10., later).unwrap());
-    }
-    #[test]
-    fn empty_accounts_and_monthly_caps_wait() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
-        let a = Account::default();
-        assert!(can_start(&s, "a", &a, 150000., now).unwrap());
-        s.db.execute(
-            "INSERT INTO account_state(account,empty_until) VALUES('a','2026-12-02T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-        assert!(!can_start(&s, "a", &a, 150000., now).unwrap());
-        let monthly = Account {
-            monthly_cap_usd: Some(1.),
-            ..Account::default()
-        };
-        assert!(!can_start(&s, "usd", &monthly, 2., now).unwrap());
-        assert!(!can_finish(&s, "usd", &monthly, 2., now).unwrap());
-        s.db.execute(
-            "INSERT INTO usage(at,account,stage,units) VALUES(?1,'usd','build',0.5)",
-            [now.to_string()],
-        )
-        .unwrap();
-        assert!(!can_start(&s, "usd", &monthly, 0.2, now).unwrap());
-        assert!(can_finish(&s, "usd", &monthly, 0.2, now).unwrap());
-        assert!(!can_finish(&s, "usd", &monthly, 0.6, now).unwrap());
-    }
-}
-
-#[cfg(test)]
-mod wake_tests {
-    use super::*;
-    #[test]
-    fn pacing_wakes_when_capacity_returns_before_window_reset() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
-        let mut account = Account {
-            windows: vec!["5h".into()],
-            ..Account::default()
-        };
-        account.guess.insert("5h".into(), 2000000.);
-        initialise(&store, "a", &account, now).unwrap();
-        store
-            .db
-            .execute(
-                "INSERT INTO usage(at,account,units) VALUES(?1,'a',300000)",
-                [now.to_string()],
-            )
-            .unwrap();
-        assert!(!can_start(&store, "a", &account, 150000., now).unwrap());
-        let due = next_start(&store, "a", &account, 150000., now).unwrap();
-        assert!(due < 18000);
-        assert!(can_start(
-            &store,
-            "a",
-            &account,
-            150000.,
-            now.checked_add(jiff::SignedDuration::from_secs(due as i64))
-                .unwrap()
-        )
-        .unwrap());
-    }
-}
-
 /// Read-only account telemetry using the same anchors and capacity estimates as scheduling.
 pub fn telemetry(store: &Store, name: &str, a: &Account, now: Timestamp) -> Result<Value> {
     let mut data = state(store, name)?;
@@ -500,7 +352,11 @@ pub fn telemetry(store: &Store, name: &str, a: &Account, now: Timestamp) -> Resu
             "learned":data["sizes"][w].is_number(),"used":spent(store,name,from,now.as_second()+1)?,"reserved":reservation}))
     }).collect::<Result<Vec<_>>>()?;
     let (month_start, _) = month(now)?;
-    let month_used = spent(store, name, month_start, now.as_second() + 1)?;
+    let month_used = if a.monthly_cap_usd.is_some() {
+        spent_usd(store, name, month_start, now.as_second() + 1)?
+    } else {
+        spent(store, name, month_start, now.as_second() + 1)?
+    };
     let empty: Option<String> = store
         .db
         .query_row(
@@ -514,4 +370,143 @@ pub fn telemetry(store: &Store, name: &str, a: &Account, now: Timestamp) -> Resu
         json!({"name":name,"windows":windows,"reserved":reservation,"reserve":a.reserve,
         "owner_hours":a.owner_hours,"monthly_cap_usd":a.monthly_cap_usd,"month_used":month_used,"empty_until":empty}),
     )
+}
+
+#[cfg(test)]
+mod provider_policy_tests {
+    use super::*;
+    #[test]
+    fn legacy_estimates_reserves_and_inflight_guesses_do_not_block_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now = Timestamp::now();
+        let a = Account {
+            windows: vec!["5h".into()],
+            guess: std::collections::BTreeMap::from([("5h".into(), 1.)]),
+            reserve: 0.9,
+            owner_hours: Some("00:00-23:59".into()),
+            ..Default::default()
+        };
+        initialise(&store, "a", &a, now).unwrap();
+        store.db.execute("INSERT INTO usage(at,account,units,input,output) VALUES(?1,'a',9000000,8000000,1000000)",[now.to_string()]).unwrap();
+        let id = store.enqueue("p", "P-1", 1).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE run SET status='running',account='a',estimated_units=999999999 WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+        assert!(can_start(&store, "a", &a, 90000000., now).unwrap());
+        assert!(can_finish(&store, "a", &a, 90000000., now).unwrap());
+    }
+    #[test]
+    fn explicit_token_budgets_use_measured_tokens_and_reset_at_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
+        let a = Account {
+            enforce_token_budget: true,
+            windows: vec!["5h".into()],
+            guess: std::collections::BTreeMap::from([("5h".into(), 200.)]),
+            ..Default::default()
+        };
+        initialise(&store, "a", &a, now).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO usage(at,account,units,input,output) VALUES(?1,'a',0.5,120,30)",
+                [now.to_string()],
+            )
+            .unwrap();
+        assert!(can_start(&store, "a", &a, 999999., now).unwrap());
+        store
+            .db
+            .execute(
+                "INSERT INTO usage(at,account,units,input,output) VALUES(?1,'a',0.1,40,10)",
+                [now.to_string()],
+            )
+            .unwrap();
+        assert!(!can_start(&store, "a", &a, 1., now).unwrap());
+        assert!(!can_finish(&store, "a", &a, 1., now).unwrap());
+        assert!(can_start(
+            &store,
+            "a",
+            &a,
+            1.,
+            now.checked_add(jiff::SignedDuration::from_hours(5))
+                .unwrap()
+        )
+        .unwrap());
+    }
+    #[test]
+    fn monthly_budgets_use_dollar_cost_not_historical_token_units_or_guesses() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
+        let a = Account {
+            monthly_cap_usd: Some(1.),
+            ..Default::default()
+        };
+        store.db.execute("INSERT INTO usage(at,account,units,input,output,cost_usd) VALUES(?1,'a',1000000,900000,100000,0.5)",[now.to_string()]).unwrap();
+        assert!(can_start(&store, "a", &a, 100., now).unwrap());
+        store
+            .db
+            .execute(
+                "INSERT INTO usage(at,account,units,cost_usd) VALUES(?1,'a',1000000,0.5)",
+                [now.to_string()],
+            )
+            .unwrap();
+        assert!(!can_start(&store, "a", &a, 0., now).unwrap());
+        assert!(!can_finish(&store, "a", &a, 0., now).unwrap());
+        assert!(can_start(&store, "a", &a, 0., "2027-01-01T00:00Z".parse().unwrap()).unwrap());
+    }
+    #[test]
+    fn provider_resets_are_preserved_without_learning_invented_capacities() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now: Timestamp = "2026-12-01T00:00Z".parse().unwrap();
+        let a = Account::default();
+        let reset = now
+            .checked_add(jiff::SignedDuration::from_hours(2))
+            .unwrap();
+        limit(&store, "a", &a, reset, now, true, "Provider Retry-After").unwrap();
+        assert!(!can_start(&store, "a", &a, 0., now).unwrap());
+        assert!(blocked_reason(&store, "a", &a, 0., now, false)
+            .unwrap()
+            .unwrap()
+            .contains("Provider Retry-After"));
+        assert_eq!(next_due(&store, "a", &a, now).unwrap(), 7200);
+        assert!(can_start(&store, "a", &a, 0., reset).unwrap());
+        let data = state(&store, "a").unwrap();
+        assert_eq!(data["verified_reset"], true);
+        assert!(data.get("sizes").is_none());
+    }
+    #[test]
+    fn upgrades_recheck_unverified_legacy_waits_and_keep_new_provider_resets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.db.execute("INSERT INTO account_state(account,empty_until,learned) VALUES('legacy','2090-01-01T00:00Z','{}'),('provider','2090-01-01T00:00Z','{\"cooldown_version\":2,\"verified_reset\":true}')",[]).unwrap();
+        drop(store);
+        let core = crate::foreman::Foreman::open(dir.path()).unwrap();
+        let store = core.store().unwrap();
+        let old: Option<String> = store
+            .db
+            .query_row(
+                "SELECT empty_until FROM account_state WHERE account='legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let provider: Option<String> = store
+            .db
+            .query_row(
+                "SELECT empty_until FROM account_state WHERE account='provider'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(old.is_none());
+        assert!(provider.is_some());
+    }
 }

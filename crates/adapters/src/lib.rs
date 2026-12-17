@@ -445,8 +445,10 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
         }
     }
     if vendor == "claude" {
-        let turns = v["caps"]["max_turns"].as_u64().unwrap_or(20);
-        args.extend(["--max-turns".into(), turns.to_string()]);
+        let turns = v["caps"]["max_turns"].as_u64().unwrap_or(0);
+        if turns > 0 {
+            args.extend(["--max-turns".into(), turns.to_string()]);
+        }
         let mut allowed = vec!["Read".to_string(), "Glob".into(), "Grep".into()];
         if v["allow"]["write"]
             .as_array()

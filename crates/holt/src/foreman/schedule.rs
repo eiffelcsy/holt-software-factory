@@ -1,7 +1,7 @@
 //! Pick ready work; wake on state changes and account reset times.
 use super::{pace, Foreman};
 use crate::{
-    config::{Billing, MachineConfig, ProjectConfig},
+    config::{MachineConfig, ProjectConfig},
     records::item,
 };
 use anyhow::Result;
@@ -239,44 +239,18 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             {
                 route = "ui_build".into();
             }
-            let (selected, due) =
-                select_with_pace(core, &machine, &config, &route, &effort, None, force_start)?;
-            wait = wait.min(due);
-            let Some(selected) = selected else {
-                let eligible = match config.route.get(route.as_str()) {
-                    Some(crate::config::AgentRoute::Agents(names)) => names.iter().any(|n| {
-                        machine
-                            .agents
-                            .get(n.split(':').next().unwrap_or(n))
-                            .is_some_and(|agent| {
-                                agent.enabled
-                                    && agent
-                                        .stages
-                                        .as_ref()
-                                        .map_or(true, |stages| stages.contains(&route))
-                            })
-                    }),
-                    _ => machine.agents.values().any(|agent| {
-                        agent.enabled
-                            && agent
-                                .stages
-                                .as_ref()
-                                .map_or(true, |stages| stages.contains(&route))
-                    }),
-                };
-                core.waiting(
-                    run.id,
-                    &if eligible && !force_start && !api_route(&machine, &config, &route, None) {
-                        "No api account in the build route; press Start now to run it on your subscription".into()
-                    } else if eligible {
-                        format!(
-                            "Waiting for account pacing or reset; scheduler retries in {} seconds",
-                            due.as_secs()
-                        )
-                    } else {
-                        "No enabled model in the build route; enable one in Setup".into()
-                    },
-                )?;
+            let outcome = select_route(
+                core,
+                &machine,
+                &config,
+                (&route, "build"),
+                &effort,
+                None,
+                force_start,
+            )?;
+            wait = wait.min(outcome.wait);
+            let Some(selected) = outcome.selected else {
+                core.waiting(run.id, &outcome.reason)?;
                 continue;
             };
             let Selection {
@@ -357,7 +331,6 @@ pub fn build_route(home: &std::path::Path, run: i64) -> String {
 }
 
 /// True when some enabled account in the stage's route may run automatically.
-/// Whether an agent selection could ever pick automatically runs on an api account.
 pub fn api_route(
     machine: &MachineConfig,
     config: &ProjectConfig,
@@ -375,13 +348,11 @@ pub fn api_route(
             .is_some_and(|agent| {
                 agent.enabled
                     && excluded != Some(agent.adapter.as_str())
-                    && !agent.stages.as_ref().is_some_and(|stages| {
-                        stage != "repair" && !stages.iter().any(|s| s == stage)
-                    })
+                    && agent.allows_stage(stage)
                     && agent
                         .accounts
                         .iter()
-                        .any(|a| machine.billing(a) == Billing::Api)
+                        .any(|a| machine.accounts.contains_key(a))
             })
     })
 }
@@ -393,12 +364,11 @@ pub struct Selection {
     pub estimate: f64,
 }
 struct Ranking {
-    dollars_last: bool,
-    urgency: u64,
     cli_used_pct: f64,
     order: usize,
-    account_units: f64,
 }
+#[cfg(test)]
+use crate::config::Billing;
 pub fn select(
     core: &Foreman,
     machine: &MachineConfig,
@@ -418,113 +388,138 @@ pub fn select_with_pace(
     excluded: Option<&str>,
     owner: bool,
 ) -> Result<(Option<Selection>, Duration)> {
-    let route = match config.route.get(stage) {
+    let result = select_route(
+        core,
+        machine,
+        config,
+        (stage, stage),
+        effort,
+        excluded,
+        owner,
+    )?;
+    Ok((result.selected, result.wait))
+}
+pub struct SelectionOutcome {
+    pub selected: Option<Selection>,
+    pub wait: Duration,
+    pub reason: String,
+}
+/// Route names choose models; the actual stage independently determines permissions.
+pub fn select_route(
+    core: &Foreman,
+    machine: &MachineConfig,
+    config: &ProjectConfig,
+    stages: (&str, &str),
+    effort: &str,
+    excluded: Option<&str>,
+    _owner: bool,
+) -> Result<SelectionOutcome> {
+    let (route_key, stage) = stages;
+    let route = match config.route.get(route_key) {
         Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
         _ => machine.agents.keys().cloned().collect(),
     };
     let now = jiff::Timestamp::now();
     let mut candidates = Vec::new();
     let mut wait = Duration::from_secs(86400);
+    let mut blocked = Vec::new();
     for (order, worker) in route.iter().enumerate() {
         let (name, model) = worker
             .split_once(':')
             .map_or((worker.as_str(), None), |(a, m)| (a, Some(m.to_string())));
-        let Some(agent) = machine.agents.get(name).filter(|agent| agent.enabled) else {
+        let Some(agent) = machine.agents.get(name) else {
+            blocked.push(format!("Model {name} is not configured"));
             continue;
         };
-        if agent.stages.as_ref().is_some_and(|stages| {
-            stage != "repair" && !stages.iter().any(|allowed| allowed == stage)
-        }) {
+        if !agent.enabled {
+            blocked.push(format!("Model {name} is disabled"));
+            continue;
+        }
+        if !agent.allows_stage(stage) {
+            blocked.push(format!(
+                "Model {name} is not enabled for {stage}; edit its allowed stages in Models"
+            ));
             continue;
         }
         if excluded == Some(agent.adapter.as_str()) {
+            blocked.push(format!(
+                "Model {name} cannot independently review its own build"
+            ));
             continue;
+        }
+        if agent.accounts.is_empty() {
+            blocked.push(format!("Model {name} has no attached account"));
         }
         for account_name in &agent.accounts {
             let Some(account) = machine.accounts.get(account_name) else {
+                blocked.push(format!("Account {account_name} is not configured"));
                 continue;
             };
-            // Subscriptions run only when the owner acts; nothing automatic may pick one (SPEC §7.9).
-            if !owner && machine.billing(account_name) == Billing::Subscription {
-                continue;
-            }
-            if account.monthly_cap_usd.is_some() {
+            if account.monthly_cap_usd.is_some() && agent.price.is_none() {
                 let status: serde_json::Value =
                     crate::adapter::call(&agent.adapter, "status", &serde_json::json!({}))?;
                 if !status["units"]
                     .as_array()
-                    .is_some_and(|units| units.iter().any(|u| u == "usd"))
+                    .is_some_and(|u| u.iter().any(|v| v == "usd"))
                 {
+                    blocked.push(format!("Account {account_name}: set model prices to meter your monthly spending budget"));
                     continue;
                 }
-            }
-            let cli_used = crate::api::ui::cached_used_percent(&agent.adapter);
-            if cli_used.is_some_and(|pct| pct >= 99.5) {
-                wait = wait.min(Duration::from_secs(300));
-                continue;
             }
             let store = core.store()?;
             pace::initialise(&store, account_name, account, now)?;
             let estimate = pace::estimate_for(&store, account_name, account, effort)?;
-            let due = pace::next_due(&store, account_name, account, now)?;
-            let urgency = if due <= 2700 { due } else { u64::MAX };
-            let unpaced = owner || matches!(stage, "review" | "prioritise");
-            let available = if unpaced {
-                pace::can_finish(&store, account_name, account, estimate, now)?
-            } else {
-                pace::can_start(&store, account_name, account, estimate, now)?
-            };
-            if available {
-                let ranking = Ranking {
-                    dollars_last: account.monthly_cap_usd.is_some(),
-                    urgency,
-                    cli_used_pct: cli_used.unwrap_or(0.0),
-                    order,
-                    account_units: pace::telemetry(&store, account_name, account, now)?["windows"]
-                        .as_array()
-                        .and_then(|windows| windows.first())
-                        .and_then(|window| window["used"].as_f64())
-                        .unwrap_or_default(),
-                };
-                candidates.push((
-                    ranking,
-                    Selection {
-                        agent: name.into(),
-                        adapter: agent.adapter.clone(),
-                        account: account_name.clone(),
-                        model: model.clone(),
-                        estimate,
-                    },
-                ));
-            } else {
-                let due = if unpaced {
-                    due
-                } else {
-                    pace::next_start(&store, account_name, account, estimate, now)?
-                };
-                wait = wait.min(Duration::from_secs(due));
+            if let Some(reason) =
+                pace::blocked_reason(&store, account_name, account, estimate, now, false)?
+            {
+                blocked.push(reason);
+                wait = wait.min(Duration::from_secs(pace::next_due(
+                    &store,
+                    account_name,
+                    account,
+                    now,
+                )?));
+                continue;
             }
+            let cli_used = crate::api::ui::cached_used_percent(&agent.adapter).unwrap_or(0.0);
+            let ranking = Ranking {
+                cli_used_pct: cli_used,
+                order,
+            };
+            candidates.push((
+                ranking,
+                Selection {
+                    agent: name.into(),
+                    adapter: agent.adapter.clone(),
+                    account: account_name.clone(),
+                    model: model.clone(),
+                    estimate,
+                },
+            ));
         }
     }
-    let explicit_route = config.route.contains_key(stage);
+    let explicit_route = config.route.contains_key(route_key);
     candidates.sort_by(|a, b| {
         if explicit_route {
             a.0.order
                 .cmp(&b.0.order)
-                .then_with(|| a.0.dollars_last.cmp(&b.0.dollars_last))
-                .then_with(|| a.0.urgency.cmp(&b.0.urgency))
                 .then_with(|| a.0.cli_used_pct.total_cmp(&b.0.cli_used_pct))
-                .then_with(|| b.0.account_units.total_cmp(&a.0.account_units))
         } else {
-            a.0.dollars_last
-                .cmp(&b.0.dollars_last)
-                .then_with(|| a.0.urgency.cmp(&b.0.urgency))
-                .then_with(|| a.0.cli_used_pct.total_cmp(&b.0.cli_used_pct))
-                .then_with(|| b.0.account_units.total_cmp(&a.0.account_units))
+            a.0.cli_used_pct
+                .total_cmp(&b.0.cli_used_pct)
                 .then_with(|| a.0.order.cmp(&b.0.order))
         }
     });
-    Ok((candidates.into_iter().next().map(|(_, s)| s), wait))
+    let reason = if blocked.is_empty() {
+        format!("No models configured for route {route_key}")
+    } else {
+        blocked.join("; ")
+    };
+    Ok(SelectionOutcome {
+        selected: candidates.into_iter().next().map(|(_, s)| s),
+        wait: wait.min(Duration::from_secs(300)),
+        reason,
+    })
 }
 fn project_ratio(store: &crate::state::Store, machine: &MachineConfig, name: &str) -> Result<f64> {
     let share = machine.projects.get(name).map_or(1., |p| p.share);
@@ -553,83 +548,56 @@ fn project_ratio(store: &crate::state::Store, machine: &MachineConfig, name: &st
 mod tests {
     use super::*;
     #[test]
-    fn a_review_finishes_existing_work_without_relaxing_account_caps() {
+    fn all_stages_respect_actual_provider_cooldowns() {
         let dir = tempfile::tempdir().unwrap();
         let core = Foreman::open(dir.path()).unwrap();
-        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":2000000},"billing":"api"}}})).unwrap();
+        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{}}})).unwrap();
         let config = ProjectConfig::parse("checks: {quick: []}").unwrap();
         let now = jiff::Timestamp::now();
-        pace::initialise(&core.store().unwrap(), "a", &machine.accounts["a"], now).unwrap();
-        core.store().unwrap().db.execute("INSERT INTO usage(at,account,stage,effort,units) VALUES(?1,'a','build','L',300000)",[now.to_string()]).unwrap();
-        assert!(select(&core, &machine, &config, "build", "S", None)
-            .unwrap()
-            .0
-            .is_none());
-        assert!(select(&core, &machine, &config, "review", "S", None)
-            .unwrap()
-            .0
-            .is_some());
-        assert!(select(&core, &machine, &config, "prioritise", "S", None)
-            .unwrap()
-            .0
-            .is_some());
-        core.store()
-            .unwrap()
-            .db
-            .execute("UPDATE usage SET units=1999999", [])
-            .unwrap();
-        assert!(select(&core, &machine, &config, "review", "S", None)
-            .unwrap()
-            .0
-            .is_none());
-        core.store()
-            .unwrap()
-            .db
-            .execute("UPDATE usage SET units=0", [])
-            .unwrap();
-        core.store()
-            .unwrap()
-            .db
-            .execute(
-                "UPDATE account_state SET empty_until=?1",
-                [now.checked_add(jiff::SignedDuration::from_hours(1))
+        for stage in ["build", "review", "plan"] {
+            assert!(select(&core, &machine, &config, stage, "S", None)
+                .unwrap()
+                .0
+                .is_some());
+        }
+        pace::limit(
+            &core.store().unwrap(),
+            "a",
+            &machine.accounts["a"],
+            now.checked_add(jiff::SignedDuration::from_hours(1))
+                .unwrap(),
+            now,
+            true,
+            "Provider retry time",
+        )
+        .unwrap();
+        for stage in ["build", "review", "plan"] {
+            assert!(
+                select_with_pace(&core, &machine, &config, stage, "S", None, true)
                     .unwrap()
-                    .to_string()],
-            )
-            .unwrap();
-        assert!(select(&core, &machine, &config, "review", "S", None)
-            .unwrap()
-            .0
-            .is_none());
-        assert!(
-            select_with_pace(&core, &machine, &config, "build", "S", None, true)
-                .unwrap()
-                .0
-                .is_none()
-        );
+                    .0
+                    .is_none()
+            );
+        }
     }
+
     #[test]
-    fn force_start_bypasses_soft_pacing_while_keeping_hard_caps() {
+    fn manual_and_automatic_work_are_not_throttled_by_legacy_guesses() {
         let dir = tempfile::tempdir().unwrap();
         let core = Foreman::open(dir.path()).unwrap();
-        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":2000000}}}})).unwrap();
+        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"fake":{"adapter":"unused","accounts":["a"]}},"accounts":{"a":{"windows":["5h"],"guess":{"5h":1}}}})).unwrap();
         let config = ProjectConfig::parse("checks: {quick: []}").unwrap();
-        let now = jiff::Timestamp::now();
-        pace::initialise(&core.store().unwrap(), "a", &machine.accounts["a"], now).unwrap();
-        core.store().unwrap().db.execute("INSERT INTO usage(at,account,stage,effort,units) VALUES(?1,'a','build','L',300000)",[now.to_string()]).unwrap();
-        assert!(
-            select_with_pace(&core, &machine, &config, "build", "S", None, false)
-                .unwrap()
-                .0
-                .is_none()
-        );
-        assert!(
-            select_with_pace(&core, &machine, &config, "build", "S", None, true)
-                .unwrap()
-                .0
-                .is_some()
-        );
+        core.store().unwrap().db.execute("INSERT INTO usage(at,account,input,output,units) VALUES(?1,'a',9000000,1000000,10000000)",[jiff::Timestamp::now().to_string()]).unwrap();
+        for owner in [false, true] {
+            assert!(
+                select_with_pace(&core, &machine, &config, "build", "S", None, owner)
+                    .unwrap()
+                    .0
+                    .is_some()
+            );
+        }
     }
+
     #[test]
     fn disabled_models_are_excluded_from_routing_and_review_fallback() {
         let dir = tempfile::tempdir().unwrap();
@@ -696,74 +664,58 @@ mod tests {
         );
     }
     #[test]
-    fn nothing_automatic_lands_on_a_subscription() {
+    fn subscriptions_and_apis_both_run_automatically_in_the_configured_order() {
         let dir = tempfile::tempdir().unwrap();
         let core = Foreman::open(dir.path()).unwrap();
-        let machine: MachineConfig = serde_json::from_value(serde_json::json!({
-            "agents": {
-                "cli": {"adapter": "claude", "accounts": ["sub"]},
-                "custom": {"adapter": "openai-compatible", "accounts": ["key"], "secret_ref": "holt-custom:x"}
-            },
-            "accounts": {
-                "sub": {"windows": ["5h"], "guess": {"5h": 2000000}},
-                "key": {"windows": ["5h"], "guess": {"5h": 2000000}}
-            }
-        }))
-        .unwrap();
-        // Fail-safe default: a CLI account is a subscription, a key-only account is api.
+        let machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"cli":{"adapter":"unused-sub","accounts":["sub"]},"custom":{"adapter":"unused-api","accounts":["key"],"secret_ref":"test"}},"accounts":{"sub":{},"key":{}}})).unwrap();
         assert_eq!(machine.billing("sub"), Billing::Subscription);
         assert_eq!(machine.billing("key"), Billing::Api);
-        let now = jiff::Timestamp::now();
-        for account in ["sub", "key"] {
-            pace::initialise(
-                &core.store().unwrap(),
-                account,
-                &machine.accounts[account],
-                now,
-            )
-            .unwrap();
-        }
-        let cli = ProjectConfig::parse("checks: {quick: []}\nroute: {build: [cli]}").unwrap();
         for stage in ["build", "review", "plan", "research", "repair"] {
-            assert!(select(&core, &machine, &cli, stage, "S", None)
-                .unwrap()
-                .0
-                .is_none_or(|s| s.agent == "custom"));
+            let config =
+                ProjectConfig::parse(&format!("route: {{{stage}: [cli, custom]}}")).unwrap();
+            assert_eq!(
+                select(&core, &machine, &config, stage, "S", None)
+                    .unwrap()
+                    .0
+                    .unwrap()
+                    .agent,
+                "cli"
+            );
+            assert!(api_route(&machine, &config, stage, None));
         }
-        assert_eq!(
-            select_with_pace(&core, &machine, &cli, "build", "S", None, true)
-                .unwrap()
-                .0
-                .unwrap()
-                .agent,
-            "cli"
-        );
-        let both = ProjectConfig::parse("route: {build: [cli, custom]}").unwrap();
-        assert_eq!(
-            select(&core, &machine, &both, "build", "S", None)
-                .unwrap()
-                .0
-                .unwrap()
-                .agent,
-            "custom"
-        );
-        assert!(api_route(&machine, &both, "build", None));
-        assert!(!api_route(&machine, &cli, "build", None));
-        // The review card must not blame capacity when only the subscription can review.
-        assert!(!api_route(
+    }
+    #[test]
+    fn explicit_copilot_selection_checks_the_stage_instead_of_the_route_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let mut machine:MachineConfig=serde_json::from_value(serde_json::json!({"agents":{"custom":{"adapter":"unused","accounts":["a"],"stages":["plan","build","review"]}},"accounts":{"a":{}}})).unwrap();
+        let config = ProjectConfig::parse("route: {copilot_override: [custom]}").unwrap();
+        assert!(select_route(
+            &core,
             &machine,
-            &both,
-            "build",
-            Some("openai-compatible")
-        ));
-        let mut builder_only = machine.clone();
-        builder_only.agents.get_mut("custom").unwrap().stages = Some(vec!["build".into()]);
-        assert!(!api_route(
-            &builder_only,
-            &ProjectConfig::parse("checks: {quick: []}").unwrap(),
-            "review",
-            None
-        ));
+            &config,
+            ("copilot_override", "copilot"),
+            "S",
+            None,
+            true
+        )
+        .unwrap()
+        .selected
+        .is_some());
+        machine.agents.get_mut("custom").unwrap().stages = Some(vec!["build".into()]);
+        let blocked = select_route(
+            &core,
+            &machine,
+            &config,
+            ("copilot_override", "copilot"),
+            "S",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(blocked.selected.is_none());
+        assert!(blocked.reason.contains("not enabled for copilot"));
+        assert!(!blocked.reason.contains("capacity"));
     }
 
     #[test]

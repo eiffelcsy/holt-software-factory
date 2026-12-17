@@ -176,7 +176,7 @@ docs are not a forum or a scratchpad.
 | 8 | Release | foreman assembles | **owner approves** | tag + generated changelog |
 
 "auto" above is `autonomy: full`. Under `split` (the default), stages 0–3 start only from an owner action, and
-unattended stages run on API-key accounts only (§7.9).
+approved unattended work may use any enabled account (§7.9).
 
 Approval in stage 3 is per idea, by title: **Up next** on Next lists ideas by value, and the owner picks some and
 presses **Start these**, or rejects one with ×, opening an idea's details only when the title is not enough. It is
@@ -272,37 +272,40 @@ projects:                 # ~/.holt/config.yaml
 
 ### 7.3 Accounts
 
-Accounts are the owner's, so they are machine-wide (`~/.holt/config.yaml`), with one usage log in `state.db` for every
-project. Two projects never spend the same subscription twice.
+Accounts are machine-wide, sharing measured usage across projects. Both subscription CLIs and custom API
+connections may execute approved work. Estimates, cached percentages, reserves and owner hours never impose quotas.
 
 ```yaml
-agents:
-  claude: { run: "claude -p --output-format stream-json", accounts: [claude-sub] }
-  codex:  { run: "codex exec --json", accounts: [chatgpt-sub] }
-  gemini: { run: "gemini -p --output-format json", accounts: [google-sub] }
-  api:    { run: "...", accounts: [api-key] }
 accounts:
-  claude-sub:  { windows: [5h, 7d], reserve: 0.3, owner_hours: "09:00-19:00" }
-  chatgpt-sub: { windows: [5h, 7d], reserve: 0.2 }
-  api-key:     { monthly_cap_usd: 50 }
+  subscription: {billing: subscription}
+  api-key: {billing: api}
+  budgeted: # optional owner choices
+    monthly_cap_usd: 50 # requires model prices or provider USD reporting
+    enforce_token_budget: true
+    windows: [1d]
+    guess: {1d: 5000000} # explicit capacity with enforcement enabled
+limits:
+  max_parallel_runs: 2
+  verify_tries: 3
+  run_max_tokens: 0
+  run_max_turns: 0
+  response_max_tokens: 0
+  run_timeout_seconds: 0
+  request_timeout_seconds: 0
+  request_connect_timeout_seconds: 30
+  request_retries: 3
+  rate_limit_retry_seconds: 30
 ```
 
-- **Measuring:** no vendor reports what's left, so the foreman keeps its own usage log: tokens per run from each CLI's
-  JSON output; a limit hit marks the account empty until the reset time in the error; each window's real size is
-  learned from where hits happen. Unofficial meters (ccusage, codex usage tools) are optional, behind an adapter,
-  marked fragile.
-- **Spending: one plan for the whole pool.** Every connected account is planned together, each in its own units
-  (tokens, messages, dollars). The aim is to use every week fully without burning a window early:
-  - **Week:** each account's weekly limit is split over the windows left in its week, weighted so windows outside
-    `owner_hours` take more and those inside hold `reserve` back for the owner's own sessions.
-  - **Window:** a window's share is paced across it, not spent at once. A run starts only while the account's
-    spend in the window is at or below the share for the time elapsed, plus one step's estimate, so work is
-    spread through the window and the account is never empty when the owner needs it.
-  - **Use it or lose it:** near a window's reset, unspent share and any `reserve` not needed by then go to that
-    account's next steps first. A window cut short by a real limit hit lowers that account's learned size.
-  - **Accounts without windows** (`monthly_cap_usd`) are spread evenly over the month and used last, after the
-    subscriptions, which are lost if unused.
-- **Cost estimates** per step come from its effort size, refined from the usage log.
+Zero leaves optional token, round, output and runtime caps unset. Output zero omits max_tokens, using the
+provider default. Native CLIs may retain their own defaults. Existing explicit execution settings survive upgrades.
+Token budgets are opt-in and count measured input plus output. Monthly budgets count measured USD, never token
+units. Start-time budget checks may overshoot during concurrent requests. Legacy window guesses are telemetry.
+
+Real limit errors use the reported reset or Retry-After (seconds or HTTP date). Missing resets use the configurable
+short recheck delay, never an invented five-hour lockout. Eligible fallback accounts may continue. Auth, billing
+and invalid-request errors require owner action. Interrupted streams, exhausted turn caps and truncated tool calls
+fail visibly. Transport/server retries use the chosen count. Unproven legacy cooldowns are rechecked on upgrade.
 
 ### 7.4 Routing
 
@@ -394,46 +397,21 @@ Checklist and smoke steps use slugs, so parallel branches never renumber.
 
 ### 7.9 Brain and muscle
 
-Subscription plans (Claude, ChatGPT, Gemini) are for a person's own attended use, so every account has a `billing`,
-and the foreman enforces in code who may start a run on it. Prompts never decide this.
+Billing labels accounting and connection type; subscription and API accounts have the same execution, retry,
+repair, review and fallback eligibility. Model enablement, stage permissions and configured routes govern selection.
+Route aliases choose a model independently of the actual stage permission.
 
-```yaml
-autonomy: split           # ~/.holt/config.yaml: split (default) | full
-accounts:
-  claude-sub: { billing: subscription, windows: [5h, 7d] }
-  deepseek:   { billing: api, monthly_cap_usd: 50 }
-```
-
-- **`billing`**: `subscription` or `api`. Omitted, it fails safe: an account used by a CLI agent adapter is
-  `subscription`; one used only by an owner-defined API connection is `api`. An API key used through a CLI says
-  `billing: api` explicitly.
-- **Owner action**: a click in the app, a CLI command, or an MCP tool call from the owner's own session. It starts
-  the runs it names at once, ahead of automatic work and outside soft pacing (hard caps, cooldowns and locks
-  still hold). If the parallel cap is full they wait at most 15 minutes, then expire and show "click again".
-  Runs started on approving an idea batch, a direction or a release are that click's runs, including the
-  direction prune and the prioritise that follows a research click; a project paused at that moment runs them
-  on its Start click instead.
-- **Subscription runs** start only from an owner action. **Build** on an idea is one action for that item's
-  chain: plan, each step in order, checks, the one item review (§8) and merges, each run started only as the one
-  before it passes. They are never retried, repaired or carried past the item automatically: a failure, a
-  malformed answer or a follow-up stage outside that chain on a subscription account comes straight to Needs you
-  (not held for a sitting, since the owner just acted), with a one-click Retry that is itself an owner action.
-  A mid-run limit hit falls through only to accounts the same trigger allows.
-- **Brain stages**: direction, research, prioritise, plan, status and owner-requested review. **Muscle**: build, the
-  automatic item review (§8), the format repair of any stage answer (`route.repair`), and the
-  owner's `take` and `ask` (on the `ask` route, else `build`). Ask frontier and Escalate run on the `plan` route.
-- **`split`** (default): brain stages run on owner action, on any account, typically the subscriptions. Muscle runs
-  automatically on `api` accounts only. Research and prioritise lose their timer and become buttons. A step whose
-  route has no `api` account waits with that reason and a **Start now** button (an owner action, so a subscription
-  may run it); its verify review then needs an `api` reviewer or waits as a **Review** button.
-- **`full`**: every stage, brain included, runs automatically, on `api` accounts only. Owner actions may still use
-  subscriptions.
-- **Visible**: Models shows each account's billing and Settings the mode; Runs and Usage say which runs were owner-started and
-  why automatic work waits. With no `api` account, split mode still works fully by clicks.
+- **Split** (default): direction, research, prioritise, planning and status start on owner action. Approved builds,
+  reviews and bounded retries run automatically on either account type. Research timers stay off.
+- **Full**: approved workflows, including research timers, may run on either account type.
+- **Owner action**: a click, CLI command or MCP call starts requested work ahead of automatic work. A start that
+  never dispatches expires after 15 minutes. Approved attempts may retry within the configured task attempt count.
+- Project pause, direction/release approval, independent review, device locks and concurrency remain workflow gates.
+  Runs displays the specific model, permission, cooldown or owner-budget reason for waits.
 
 ## 8. Verification and review
 
-Automatic review and fall-through follow §7.9: unattended reviews use `api` accounts only.
+Automatic review and fallback use any eligible account under §7.9.
 
 Code first, costing no tokens:
 - the project's check levels (`quick` on stop, `standard` before merge, `full` when `config.yaml` says so)
@@ -598,6 +576,8 @@ Its other docs get a header (§4.6): DESIGN and REQUIREMENTS are `reference`; AU
 
 ## 15. Roadmap
 
+Provider-led execution (M): inferred token windows and percentages are telemetry, never quotas. Both subscription and API accounts may execute and retry approved work. Default run/turn/response/request caps are unset (0); expose optional numeric execution caps and explicit account budgets in Settings. Respect provider reset/Retry-After values, briefly recheck unknown resets, report routing/cooldown/budget reasons accurately, and never report turn exhaustion or a partial network response as success. Recheck unverified legacy cooldowns on upgrade. Apply this policy in shared defaults, adapters, UI, launchers and regression tests, not only the local trial config.
+
 Native Windows preview (M): keep the owner workflow and adapters on Windows, using owner-only named pipes, Windows process identity/termination, Credential Manager, native CLI discovery and PowerShell commands; build a local Tauri executable with isolated paused trial state. Retain Unix behavior and do not start provider work or publish during setup.
 
 Windows records (S): accept CRLF and optional UTF-8 BOM in record headers, preserving line endings, comments, body and field/step edit offsets.
@@ -651,6 +631,8 @@ External account setup, physical devices and signed distribution still need thei
 H-8 implementation: reuse the bounded agent runner in read-only mode for typed direction, planning, research
 and prioritisation results; validate and apply only stage-permitted record fields in code. Idea approval is
 required before planning. Existing projects without a research schedule stay unchanged.
+
+Historical plans below are superseded by provider-led execution (§7.3, §7.9) where they impose inferred quotas or billing-type restrictions.
 
 H-7 implementation: anchor account windows persistently, reserve estimated in-flight usage, apply owner-hour
 reserves and weekly window shares, rank projects by normalised spend/share, and enforce monthly USD caps only

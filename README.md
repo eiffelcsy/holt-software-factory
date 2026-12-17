@@ -48,7 +48,7 @@ node --experimental-vm-modules --test app/tests/main.test.mjs
    preserving the task branch and work log when it changes models after a recognisable quota/rate-limit signal.
    Hard limits are never bypassed by **Start now**.
    Set **Setup → Worker capacity** to allow 1–32 simultaneous runs. More workers can use more tokens
-   sooner; provider pacing, cooldowns and account allowances remain binding. Add project research
+   sooner; provider cooldowns and optional owner budgets remain binding. Add project research
    settings to let Holt discover ideas automatically; generated ideas still wait for your approval.
 4. Add an idea on **Board**. Approve its plan, then **Start project** on Bridge. Holt schedules the implementation,
    checks the exact commit, requests model review when needed, merges locally or through a PR, and asks you to
@@ -66,7 +66,7 @@ merging and release publication passed in private test repositories. A custom Op
 an end-to-end build using file tools and tests; Codex work passed Antigravity general and security reviews.
 Evidence is in [.factory/checks/local-acceptance.md](.factory/checks/local-acceptance.md).
 
-Typed proposals, account pacing/reservations, risk-based reviews, measured health, owner sittings, device locks
+Typed proposals, optional account budgets, risk-based reviews, measured health, owner sittings, device locks
 and a persisted host queue are implemented. **Setup → Models** manages connected CLI agents and their On/Off
 switches while retaining accounts and routes. Native tray controls and a sitting notification adapter are included.
 Real mid-step vendor continuation, extended unattended/live-provider calibration, signed distribution/updates

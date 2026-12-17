@@ -19,12 +19,18 @@ pub struct Allow {
 pub struct Caps {
     pub max_turns: u32,
     pub max_tokens: u64,
+    #[serde(default)]
+    pub response_max_tokens: u64,
+    #[serde(default)]
+    pub request_timeout_seconds: u64,
+    #[serde(default)]
+    pub request_connect_timeout_seconds: u64,
+    #[serde(default)]
+    pub request_retries: u32,
 }
 impl Caps {
     #[must_use]
-    pub fn bounded(mut self) -> Self {
-        self.max_turns = self.max_turns.clamp(1, 256);
-        self.max_tokens = self.max_tokens.clamp(1, 100_000_000);
+    pub fn bounded(self) -> Self {
         self
     }
 }
@@ -66,6 +72,8 @@ pub enum Event {
         reset_at: Option<String>,
         #[serde(default)]
         reset_after_seconds: Option<u64>,
+        #[serde(default)]
+        reason: Option<String>,
     },
     Done {
         ok: bool,

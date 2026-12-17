@@ -18,37 +18,53 @@ fn holt(repo: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn sh(repo: &Path, cmd: &str) {
+fn git(repo: &Path, args: &[&str]) {
     assert!(
-        Command::new("sh")
-            .args(["-c", cmd])
+        Command::new("git")
+            .args(args)
             .current_dir(repo)
             .status()
             .unwrap()
             .success(),
-        "{cmd}"
+        "{args:?}"
     );
 }
 
 fn repo() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join(".factory")).unwrap();
+    let checks = if cfg!(windows) {
+        "quick: [{ name: fine, run: 'exit 0' }, { name: fixed, run: 'if (!(Test-Path fixed)) {exit 1}' }]\n  full: [{ extends: quick }, { name: more, run: 'exit 0' }]"
+    } else {
+        "quick: [{ name: fine, run: 'true' }, { name: fixed, run: 'test -f fixed' }]\n  full: [{ extends: quick }, { name: more, run: 'true' }]"
+    };
     std::fs::write(
         d.path().join(".factory/config.yaml"),
-        r#"
+        format!(
+            r#"
 base: main
 checks:
   default: quick
-  quick: [{ name: fine, run: "true" }, { name: fixed, run: "test -f fixed" }]
-  full: [{ extends: quick }, { name: more, run: "true" }]
-risk: { guarded: ["src/safe/**"], low: ["**/*.md"] }
-routes: [{ when: ["src/**"], say: "Run the eval." }]
-"#,
+  {checks}
+risk: {{ guarded: ["src/safe/**"], low: ["**/*.md"] }}
+routes: [{{ when: ["src/**"], say: "Run the eval." }}]
+"#
+        ),
     )
     .unwrap();
-    sh(
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", "-A"]);
+    git(
         d.path(),
-        "git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm init",
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "init",
+        ],
     );
     d
 }
@@ -64,10 +80,10 @@ fn text(o: &Output) -> String {
 #[test]
 fn a_level_runs_every_command_then_routes() {
     let d = repo();
-    sh(
-        d.path(),
-        "mkdir -p src/safe && touch src/safe/a.rs README.md",
-    );
+    std::fs::create_dir_all(d.path().join("src/safe")).unwrap();
+    for file in ["src/safe/a.rs", "README.md"] {
+        std::fs::write(d.path().join(file), "").unwrap();
+    }
     let o = holt(d.path(), &["check", "full"]);
     assert_eq!(o.status.code(), Some(1));
     let t = text(&o);
@@ -98,7 +114,7 @@ fn stop_mode_lets_an_agent_go_on_the_second_identical_red() {
         Some(0),
         "nothing changed"
     );
-    sh(d.path(), "touch work");
+    std::fs::write(d.path().join("work"), "").unwrap();
     let o = holt(d.path(), &["check", "--stop"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(
@@ -111,12 +127,12 @@ fn stop_mode_lets_an_agent_go_on_the_second_identical_red() {
         Some(0),
         "same red twice"
     );
-    sh(d.path(), "echo more > work2");
+    std::fs::write(d.path().join("work2"), "more").unwrap();
     assert_eq!(
         holt(d.path(), &["check", "--stop"]).status.code(),
         Some(2),
         "a new change is checked again"
     );
-    sh(d.path(), "touch fixed");
+    std::fs::write(d.path().join("fixed"), "").unwrap();
     assert_eq!(holt(d.path(), &["check", "--stop"]).status.code(), Some(0));
 }

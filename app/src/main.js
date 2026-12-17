@@ -2050,8 +2050,13 @@ function renderRouting() {
       </section>
       <div class="split">
         <section class="panel pad">
-          <h3>Account reserves & caps</h3>
-          ${accounts.map(([name, a]) => `<div class="setting-row"><div><strong>${esc(name)}</strong><small>Reserve ${Math.round((a.reserve || 0) * 100)}% for your own sessions${a.monthly_cap_usd ? ` · $${a.monthly_cap_usd}/mo cap` : ''}</small></div><select data-account-reserve="${esc(name)}" aria-label="${esc(name)} reserve">${[0.1, 0.2, 0.3, 0.5].map(v => `<option value="${v}" ${Math.abs((a.reserve || 0.3) - v) < 0.05 ? 'selected' : ''}>${Math.round(v * 100)}%</option>`).join('')}</select></div>`).join('') || '<p class="muted" style="font-size:11px;margin-top:10px">No pacing accounts configured.</p>'}
+          <h3>Optional account budgets</h3>
+          <p class="quiet">Provider limits are automatic. These budgets apply only when you choose them; usage estimates never throttle an account.</p>
+          ${accounts.map(([name,a])=>`<div class="setting-row"><div><strong>${esc(name)}</strong><small>Monthly spend budget (USD, 0 = none). Set model prices for accurate metering.</small></div><input type="number" min="0" step="0.01" data-account-usd="${esc(name)}" aria-label="${esc(name)} monthly budget" value="${a.monthly_cap_usd??0}" style="width:110px"></div>
+          <div class="setting-row"><div><strong>Enforce my token-window budgets</strong><small>Off by default. Capacities below are your choices, not provider quotas.</small></div><input type="checkbox" data-account-token-budget="${esc(name)}" ${a.enforce_token_budget?'checked':''}></div>
+          ${(a.windows||[]).map(w=>`<label class="setting-row"><span>${esc(w)} token budget</span><input type="number" min="1" step="1" data-account-window="${esc(name)}" data-window="${esc(w)}" value="${a.guess?.[w]||1}" style="width:140px"></label>`).join('')}
+          <button type="button" class="small" data-action="add-token-window" data-name="${esc(name)}">Add token-budget window</button>`).join('') || '<p class="muted">No accounts configured.</p>'}
+          <button type="button" class="small" data-action="settings">Edit task and API execution limits</button>
         </section>
         <section class="panel pad">
           <div class="between" style="margin-bottom:8px"><h3>Sticky chains</h3><button type="button" class="textbtn small" data-view="models">Edit ↗</button></div>
@@ -2464,6 +2469,21 @@ function openProjectModal(mode = 'new') {
   `;
   showModal('Project workspaces', switchList + tabs + formBody, `<button type="button" class="small" data-action="close-modal">Close</button>`);
   $('#modal')?.classList?.add('modal-wide');
+}
+
+const EXECUTION_LIMITS = [
+  ['run_max_tokens', 'Tokens per task attempt', 'All models. 0 = no Holt token cap.', 0, 0],
+  ['run_max_turns', 'Model rounds per attempt', 'Custom APIs and supported CLIs. 0 = unlimited.', 0, 0],
+  ['response_max_tokens', 'Output tokens per API response', 'Custom APIs. 0 = use the provider default.', 0, 0],
+  ['run_timeout_seconds', 'Task timeout (seconds)', 'All models and verification. 0 = no runtime cap.', 0, 0],
+  ['request_timeout_seconds', 'API response timeout (seconds)', 'Custom APIs. 0 = no response timeout.', 0, 0],
+  ['request_connect_timeout_seconds', 'API connection timeout (seconds)', 'Time to establish a connection. 0 = unlimited.', 30, 0],
+  ['request_retries', 'API recovery retries', 'Temporary network/server failures and truncated responses. 0 = none.', 3, 0],
+  ['rate_limit_retry_seconds', 'Unknown-reset retry delay (seconds)', 'Used only when the provider supplies no reset. Retry-After takes priority.', 30, 1],
+  ['verify_tries', 'Task attempts', 'Automatic attempts before asking you to resolve a failure.', 3, 1],
+];
+function executionLimitControls() {
+  return EXECUTION_LIMITS.map(([key,label,help,fallback,min]) => `<div class="setting-row"><div><strong>${label}</strong><small>${help}</small></div><input type="number" min="${min}" step="1" data-limit-field="${key}" aria-label="${label}" value="${state.config?.limits?.[key] ?? fallback}" style="width:120px"></div>`).join('');
 }
 
 function openProviderModal() {
@@ -2993,7 +3013,7 @@ async function handleAction(el) {
     const cfg = structuredClone(state.config);
     cfg.accounts = cfg.accounts || {};
     cfg.agents = cfg.agents || {};
-    if (!cfg.accounts[p.account]) cfg.accounts[p.account] = { windows: ['5h', '7d'], reserve: 0.3, guess: { '5h': 2000000, '7d': 20000000 } };
+    if (!cfg.accounts[p.account]) cfg.accounts[p.account] = { windows: [], reserve: 0, guess: {}, enforce_token_budget: false };
     cfg.agents[p.name] = { adapter: p.adapter, accounts: [p.account], enabled: true };
     await api('write_machine_config', cfg);
     toast(`Connected ${p.label}.`);
@@ -3008,13 +3028,20 @@ async function handleAction(el) {
     await api('write_machine_config', cfg);
     toast(`Removed ${d.name}.`);
     await refresh();
+  } else if (a === 'add-token-window') {
+    showModal('Add token-budget window', `<form id="token-window-form" data-account="${esc(d.name)}">
+      <label class="field"><span>Period (for example 5h or 1d)</span><input name="period" value="1d" required pattern="[1-9][0-9]*[mhd]"></label>
+      <label class="field"><span>Your token budget</span><input name="capacity" type="number" min="1" step="1" required></label>
+      <p class="quiet">This budget only applies when you enable token-window budgets for the account.</p>
+      <button type="submit" class="primary small">Save window</button></form>`);
   } else if (a === 'settings') {
     const maxW = state.config?.limits?.max_parallel_runs || 2;
-    const maxTok = state.config?.limits?.run_max_tokens ?? 3000000;
+
     showModal('Workspace settings', `
-      <div class="setting-row"><div><strong>Maximum parallel workers</strong><small>Simultaneous runs across your machine (1–32).</small></div><select id="modal-max-workers">${[1, 2, 4, 8, 16, 32].map(n => `<option value="${n}" ${maxW === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-      <div class="setting-row"><div><strong>Per-run token cap</strong><small>Safety limit per worker run (0 = no cap).</small></div><select id="modal-max-tokens">${[[300000, '300k'], [1000000, '1M'], [3000000, '3M (default)'], [10000000, '10M'], [0, 'No cap']].map(([v, l]) => `<option value="${v}" ${maxTok === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div class="setting-row"><div><strong>Autonomy mode</strong><small>Split keeps brain stages on owner clicks; Full allows API-only automation.</small></div><select id="modal-autonomy">${[['split', 'Split (recommended)'], ['full', 'Full (API accounts)']].map(([v, l]) => `<option value="${v}" ${(state.config?.autonomy || 'split') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <p class="quiet">Provider limits always apply. Holt adds no estimated token quota. Set optional caps below; 0 leaves execution/output caps unset.</p>
+      <div class="setting-row"><div><strong>Maximum parallel workers</strong><small>Your chosen concurrency; applies to all enabled model types.</small></div><input type="number" id="modal-max-workers" min="1" step="1" value="${maxW}" style="width:120px"></div>
+      ${executionLimitControls()}
+      <div class="setting-row"><div><strong>Autonomy mode</strong><small>Split asks before new planning work; Full runs approved workflows automatically. Both use API and subscription models.</small></div><select id="modal-autonomy">${[['split', 'Split (recommended)'], ['full', 'Full (all enabled accounts)']].map(([v, l]) => `<option value="${v}" ${(state.config?.autonomy || 'split') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     `, `<button type="button" class="primary small" data-action="close-modal">Done</button>`);
   } else if (a === 'help') {
     showModal('A factory you can actually follow', `
@@ -3077,20 +3104,20 @@ document.addEventListener('change', async e => {
     if (t.id === 'max-workers-select' || t.id === 'modal-max-workers') {
       const cfg = structuredClone(state.config);
       cfg.limits = cfg.limits || {};
+      if (!Number.isSafeInteger(Number(t.value)) || Number(t.value) < 1) throw new Error('Enter a positive whole number.');
       cfg.limits.max_parallel_runs = Number(t.value);
       await api('write_machine_config', cfg);
       toast(`Max parallel workers set to ${t.value}.`);
       await refresh();
       return;
     }
-    if (t.id === 'modal-max-tokens') {
-      const cfg = structuredClone(state.config);
-      cfg.limits = cfg.limits || {};
-      cfg.limits.run_max_tokens = Number(t.value);
-      await api('write_machine_config', cfg);
-      toast(`Per-run token cap updated.`);
-      await refresh();
-      return;
+    if (t.dataset.limitField) {
+      const key=t.dataset.limitField;
+      const entry=EXECUTION_LIMITS.find(([name])=>name===key);
+      const value=Number(t.value);
+      if (!entry || !Number.isSafeInteger(value) || value<entry[4]) throw new Error('Enter a whole number within the stated range.');
+      const cfg=structuredClone(state.config); cfg.limits=cfg.limits||{}; cfg.limits[key]=value;
+      await api('write_machine_config',cfg); toast('Execution limit saved.'); await refresh(); return;
     }
     if (t.id === 'modal-autonomy' || t.id === 'wf-autonomy-select') {
       const cfg = structuredClone(state.config);
@@ -3099,6 +3126,14 @@ document.addEventListener('change', async e => {
       toast(`Autonomy mode set to ${t.value}.`);
       await refresh();
       return;
+    }
+    if (t.dataset.accountUsd || t.dataset.accountTokenBudget || t.dataset.accountWindow) {
+      const cfg=structuredClone(state.config); const name=t.dataset.accountUsd||t.dataset.accountTokenBudget||t.dataset.accountWindow; const account=cfg.accounts?.[name];
+      if (!account) throw new Error('Account no longer exists.');
+      if (t.dataset.accountUsd) { const value=Number(t.value); if(!Number.isFinite(value)||value<0)throw new Error('Enter a non-negative amount.'); account.monthly_cap_usd=value||null; }
+      if (t.dataset.accountTokenBudget) { if(t.checked && !(account.windows||[]).length)throw new Error('Add a token-budget window first.'); account.enforce_token_budget=t.checked; }
+      if (t.dataset.accountWindow) { const value=Number(t.value);if(!Number.isSafeInteger(value)||value<=0)throw new Error('Enter a positive whole number.');account.guess=account.guess||{};account.guess[t.dataset.window]=value; }
+      await api('write_machine_config',cfg);toast('Account budget saved.');await refresh();return;
     }
     if (t.dataset.accountReserve) {
       const cfg = structuredClone(state.config);
@@ -3110,8 +3145,6 @@ document.addEventListener('change', async e => {
       }
     }
   } catch (err) {
-    const b = form.querySelector('button[type=submit]');
-    if (b) b.disabled = false;
     showError(err);
   }
 });
@@ -3278,6 +3311,22 @@ document.addEventListener('submit', async e => {
       await api('write_workflow_prompt', { project: state.project, text });
       state.workflowDraft = null;
       toast('Workflow prompt saved to .factory/workflow.md.');
+      await refresh();
+    } else if (form.id === 'token-window-form') {
+      const period = String(data.period || '').trim();
+      const capacity = Number(data.capacity);
+      if (!/^[1-9][0-9]*[mhd]$/.test(period)) throw new Error('Use a positive period such as 5h or 1d.');
+      if (!Number.isSafeInteger(capacity) || capacity <= 0) throw new Error('Enter a positive whole number.');
+      const cfg = structuredClone(state.config);
+      const account = cfg.accounts?.[form.dataset.account];
+      if (!account) throw new Error('Account no longer exists.');
+      account.windows ||= [];
+      if (!account.windows.includes(period)) account.windows.push(period);
+      account.guess ||= {};
+      account.guess[period] = capacity;
+      await api('write_machine_config', cfg);
+      $('#modal')?.close();
+      toast('Token-budget window saved.');
       await refresh();
     } else if (form.id === 'provider-form') {
       await api('add_custom_model', {

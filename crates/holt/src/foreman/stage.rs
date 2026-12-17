@@ -1,7 +1,7 @@
 //! Models propose typed records. Deterministic stage handlers alone write approved fields on main.
 use super::{agent, run, Foreman};
 use crate::{
-    adapter::{Allow, Caps, CommandRequest},
+    adapter::{Allow, CommandRequest},
     config::{Autonomy, MachineConfig, ProjectConfig},
     git,
     records::{
@@ -818,22 +818,7 @@ pub fn execute(
                 vec![]
             },
         },
-        caps: Caps {
-            // A normal-risk review is close to one shot on the quoted diff; guarded work may read the repo.
-            max_turns: if repair.is_some() {
-                2
-            } else if r.stage == "review"
-                && (request["risk"] == "normal" || request["mode"] == "pre")
-            {
-                8
-            } else if matches!(r.stage.as_str(), "take" | "ask") {
-                6
-            } else {
-                15
-            },
-            max_tokens: machine.limits.effective_run_tokens(),
-        }
-        .bounded(),
+        caps: machine.limits.caps(),
     };
     let exec_res = agent::execute(
         core,
@@ -1440,6 +1425,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         )?)?;
         if machine.autonomy == Autonomy::Split
             && !r.owner_started
+            && r.tries == 0
             && matches!(
                 r.stage.as_str(),
                 "direction" | "research" | "prioritise" | "plan" | "status"
@@ -1514,29 +1500,23 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
         } else {
             request["route"].as_str().unwrap_or(r.stage.as_str())
         };
-        let (selected, due) = super::schedule::select_with_pace(
+        let permission_stage = if request["repair"].is_object() {
+            "repair"
+        } else {
+            r.stage.as_str()
+        };
+        let outcome = super::schedule::select_route(
             core,
             &machine,
             &config,
-            route,
+            (route, permission_stage),
             "S",
             excluded,
             force_start,
         )?;
-        wait = wait.min(due);
-        let Some(selected) = selected else {
-            core.waiting(
-                r.id,
-                if machine.agents.is_empty() {
-                    "No coding agent configured; connect one in Setup"
-                } else if machine.agents.values().all(|agent| !agent.enabled) {
-                    "No enabled coding model; enable one in Setup"
-                } else if !force_start && !super::schedule::api_route(&machine, &config, route, excluded) {
-                    "No api account can run this automatically; press Start now to run it on your subscription"
-                } else {
-                    "Waiting for account capacity or an account reset"
-                },
-            )?;
+        wait = wait.min(outcome.wait);
+        let Some(selected) = outcome.selected else {
+            core.waiting(r.id, &outcome.reason)?;
             continue;
         };
         let super::schedule::Selection {

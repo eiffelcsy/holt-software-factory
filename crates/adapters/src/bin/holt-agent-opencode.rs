@@ -68,14 +68,14 @@ fn command(v: &Value) -> Result<Value> {
     let has_shell = v["allow"]["shell"]
         .as_array()
         .is_some_and(|cmds| !cmds.is_empty());
-    let max_turns = v["caps"]["max_turns"].as_u64().unwrap_or(28).clamp(4, 40);
+    let max_turns = v["caps"]["max_turns"].as_u64().unwrap_or(0);
 
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.to_str().map(String::from))
         .unwrap_or_else(|| "holt-agent-opencode".to_string());
 
-    let argv = vec![
+    let mut argv = vec![
         exe,
         "run-native".into(),
         "--base-url".into(),
@@ -91,6 +91,17 @@ fn command(v: &Value) -> Result<Value> {
         "--max-turns".into(),
         max_turns.to_string(),
     ];
+    for (key, flag, fallback) in [
+        ("response_max_tokens", "--max-output-tokens", 0),
+        ("request_timeout_seconds", "--request-timeout", 0),
+        ("request_connect_timeout_seconds", "--connect-timeout", 30),
+        ("request_retries", "--request-retries", 3),
+    ] {
+        argv.extend([
+            flag.into(),
+            v["caps"][key].as_u64().unwrap_or(fallback).to_string(),
+        ]);
+    }
     Ok(json!({
         "argv": argv,
         "env": {},
@@ -1058,6 +1069,82 @@ fn exec_tool(
     }
 }
 
+#[derive(Clone, Copy)]
+struct RequestLimits {
+    output_tokens: u64,
+    timeout_seconds: u64,
+    connect_timeout_seconds: u64,
+    retries: u32,
+}
+impl Default for RequestLimits {
+    fn default() -> Self {
+        Self {
+            output_tokens: 0,
+            timeout_seconds: 0,
+            connect_timeout_seconds: 30,
+            retries: 3,
+        }
+    }
+}
+struct RequestFiles {
+    config: PathBuf,
+    headers: PathBuf,
+}
+impl Drop for RequestFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.config);
+        let _ = fs::remove_file(&self.headers);
+    }
+}
+
+fn response_metadata(headers: &str, now: jiff::Timestamp) -> (u16, Option<u64>) {
+    let mut status = 0;
+    let mut retry = None;
+    for line in headers.lines() {
+        if line.starts_with("HTTP/") {
+            status = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            retry = None;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("retry-after") {
+                let value = value.trim();
+                retry = value.parse::<u64>().ok().or_else(|| {
+                    jiff::fmt::rfc2822::DateTimeParser::new()
+                        .parse_timestamp(value)
+                        .ok()
+                        .map(|t| (t.as_second() - now.as_second()).max(0) as u64)
+                });
+            }
+        }
+    }
+    (status, retry)
+}
+fn hard_provider_error(status: u16, value: &Value) -> bool {
+    matches!(status, 400 | 401 | 402 | 403 | 404 | 422)
+        || value["code"].as_str().is_some_and(|s| {
+            [
+                "insufficient_quota",
+                "billing_hard_limit_reached",
+                "credits_exhausted",
+                "insufficient_balance",
+                "invalid_api_key",
+                "authentication_error",
+            ]
+            .contains(&s)
+        })
+}
+fn rate_error(status: u16, value: &Value, message: &str) -> bool {
+    !hard_provider_error(status, value)
+        && (status == 429
+            || ["rate limit", "rate_limit", "usage limit", "quota"]
+                .iter()
+                .any(|s| message.to_lowercase().contains(s)))
+}
+
 struct StreamResult {
     content: String,
     reasoning: String,
@@ -1066,13 +1153,17 @@ struct StreamResult {
     usage: Option<Value>,
     error: Option<String>,
     rate_limited: bool,
+    http_status: u16,
+    retry_after_seconds: Option<u64>,
+    non_retryable: bool,
 }
 
 fn stream_chat_completions(
     endpoint: &str,
     api_key: &str,
     payload: &Value,
-    out: &mut io::StdoutLock<'_>,
+    limits: RequestLimits,
+    out: &mut dyn Write,
 ) -> Result<StreamResult> {
     // Write Authorization header to a 0600 temp file so the key never appears in `ps` argv.
     let cfg_path = std::env::temp_dir().join(format!(
@@ -1083,6 +1174,10 @@ fn stream_chat_completions(
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
+    let _files = RequestFiles {
+        headers: cfg_path.with_extension("headers"),
+        config: cfg_path.clone(),
+    };
     let mut f = fs::File::create(&cfg_path)?;
     #[cfg(unix)]
     fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600))?;
@@ -1091,23 +1186,38 @@ fn stream_chat_completions(
     drop(f);
 
     let body = serde_json::to_vec(payload)?;
-    let mut child = holt_platform::command("curl")
-        .args([
-            "-sS",
-            "--no-buffer",
-            "--max-time",
-            "300",
-            "--config",
-            cfg_path.to_str().context("curl config path")?,
-            "--data-binary",
-            "@-",
-            endpoint,
-        ])
+    let mut request = holt_platform::command("curl");
+    request.args([
+        "-sS",
+        "--no-buffer",
+        "--include",
+        "--config",
+        cfg_path.to_str().context("curl config path")?,
+        "--data-binary",
+        "@-",
+        endpoint,
+    ]);
+    if limits.timeout_seconds > 0 {
+        request.args(["--max-time", &limits.timeout_seconds.to_string()]);
+    }
+    if limits.connect_timeout_seconds > 0 {
+        request.args([
+            "--connect-timeout",
+            &limits.connect_timeout_seconds.to_string(),
+        ]);
+    }
+    let mut child = request
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .context("spawn curl")?;
+    let mut errors = child.stderr.take().context("curl stderr")?;
+    let error_reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = errors.read_to_end(&mut b);
+        String::from_utf8_lossy(&b).into_owned()
+    });
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(&body)?;
     }
@@ -1123,11 +1233,30 @@ fn stream_chat_completions(
     let mut finish_reason: Option<String> = None;
     let mut raw_non_sse = String::new();
     let mut saw_sse = false;
+    let mut saw_done = false;
+    let mut header_text = String::new();
+    let mut in_headers = false;
+    let mut stream_error: Option<Value> = None;
     let mut tc_map: std::collections::BTreeMap<usize, (String, String, String)> =
         std::collections::BTreeMap::new();
 
     for line in reader.lines().map_while(Result::ok) {
         let trimmed = line.trim();
+        if trimmed.starts_with("HTTP/") && !saw_sse && raw_non_sse.is_empty() {
+            in_headers = true;
+            header_text.push_str(trimmed);
+            header_text.push('\n');
+            continue;
+        }
+        if in_headers {
+            if trimmed.is_empty() {
+                in_headers = false;
+            } else {
+                header_text.push_str(trimmed);
+                header_text.push('\n');
+            }
+            continue;
+        }
         if trimmed.is_empty() || trimmed.starts_with(':') {
             continue;
         }
@@ -1139,11 +1268,15 @@ fn stream_chat_completions(
         saw_sse = true;
         let data = data.trim();
         if data == "[DONE]" {
+            saw_done = true;
             break;
         }
         let Ok(chunk) = serde_json::from_str::<Value>(data) else {
             continue;
         };
+        if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
+            stream_error = Some(error.clone());
+        }
         if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
             usage = Some(u.clone());
         }
@@ -1217,23 +1350,56 @@ fn stream_chat_completions(
         }
     }
 
+    let stopped_at_done = saw_done && child.try_wait()?.is_none();
+    if stopped_at_done {
+        let _ = child.kill();
+    }
     let status = child.wait()?;
-    let _ = fs::remove_file(&cfg_path);
-    if !status.success() && !saw_sse {
-        bail!("HTTP request failed (curl exit {:?})", status.code());
+    let errors = error_reader
+        .join()
+        .unwrap_or_else(|_| "curl diagnostics reader failed".into());
+    let (http_status, retry_after_seconds) =
+        response_metadata(&header_text, jiff::Timestamp::now());
+    if !status.success() && !stopped_at_done {
+        bail!(
+            "API connection failed or response was interrupted (curl exit {:?}): {}",
+            status.code(),
+            truncate(&errors.replace(api_key, "[redacted]"), 400)
+        );
+    }
+    anyhow::ensure!(
+        !saw_sse || saw_done || finish_reason.is_some() || stream_error.is_some(),
+        "API stream ended before a completion marker; response was interrupted"
+    );
+    if let Some(error) = stream_error {
+        let message = error["message"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| error.to_string())
+            .replace(api_key, "[redacted]");
+        return Ok(StreamResult {
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: vec![],
+            finish_reason: None,
+            usage,
+            rate_limited: rate_error(http_status, &error, &message),
+            http_status,
+            retry_after_seconds,
+            non_retryable: hard_provider_error(http_status, &error),
+            error: Some(message),
+        });
     }
 
     if !saw_sse && !raw_non_sse.trim().is_empty() {
         if let Ok(parsed) = serde_json::from_str::<Value>(raw_non_sse.trim()) {
-            if parsed["error"].is_object() {
+            if !parsed["error"].is_null() {
                 let msg = parsed["error"]["message"]
                     .as_str()
                     .unwrap_or(&raw_non_sse)
                     .to_string();
-                let lower = msg.to_lowercase();
-                let rate_limited = ["rate limit", "quota", "usage limit", "429"]
-                    .iter()
-                    .any(|w| lower.contains(w));
+                let msg = msg.replace(api_key, "[redacted]");
+                let rate_limited = rate_error(http_status, &parsed["error"], &msg);
                 return Ok(StreamResult {
                     content: String::new(),
                     reasoning: String::new(),
@@ -1242,37 +1408,71 @@ fn stream_chat_completions(
                     usage: None,
                     error: Some(msg),
                     rate_limited,
+                    http_status,
+                    retry_after_seconds,
+                    non_retryable: hard_provider_error(http_status, &parsed["error"]),
                 });
             }
             // Fallback if provider ignored stream:true and returned a standard JSON response.
-            let msg = &parsed["choices"][0]["message"];
-            let c = msg["content"].as_str().unwrap_or("").to_string();
-            let r = msg["reasoning_content"]
-                .as_str()
-                .or_else(|| msg["reasoning"].as_str())
-                .unwrap_or("")
-                .to_string();
-            if !r.trim().is_empty() {
-                let snippet: String = r.trim().chars().take(220).collect();
-                let _ = emit(out, json!({"t": "text", "s": format!("[think] {snippet}")}));
+            if http_status < 400 && parsed["choices"].is_array() {
+                let msg = &parsed["choices"][0]["message"];
+                let c = msg["content"].as_str().unwrap_or("").to_string();
+                let r = msg["reasoning_content"]
+                    .as_str()
+                    .or_else(|| msg["reasoning"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !r.trim().is_empty() {
+                    let snippet: String = r.trim().chars().take(220).collect();
+                    let _ = emit(out, json!({"t": "text", "s": format!("[think] {snippet}")}));
+                }
+                let tcs = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+                let fr = parsed["choices"][0]["finish_reason"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                return Ok(StreamResult {
+                    content: c,
+                    reasoning: r,
+                    tool_calls: tcs,
+                    finish_reason: fr,
+                    usage: parsed.get("usage").cloned(),
+                    error: None,
+                    rate_limited: false,
+                    http_status,
+                    retry_after_seconds,
+                    non_retryable: false,
+                });
             }
-            let tcs = msg["tool_calls"].as_array().cloned().unwrap_or_default();
-            let fr = parsed["choices"][0]["finish_reason"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            return Ok(StreamResult {
-                content: c,
-                reasoning: r,
-                tool_calls: tcs,
-                finish_reason: fr,
-                usage: parsed.get("usage").cloned(),
-                error: None,
-                rate_limited: false,
-            });
         }
     }
 
+    if http_status >= 400 {
+        let msg = format!(
+            "Provider HTTP {http_status}: {}",
+            truncate(&raw_non_sse.replace(api_key, "[redacted]"), 400)
+        );
+        return Ok(StreamResult {
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: vec![],
+            finish_reason: None,
+            usage,
+            rate_limited: rate_error(http_status, &Value::Null, &msg),
+            http_status,
+            retry_after_seconds,
+            non_retryable: hard_provider_error(http_status, &Value::Null),
+            error: Some(msg),
+        });
+    }
+    anyhow::ensure!(
+        saw_sse,
+        "API returned no completion choices or event stream"
+    );
+    anyhow::ensure!(
+        !content.is_empty() || !reasoning.is_empty() || !tc_map.is_empty(),
+        "Provider returned an empty completion"
+    );
     let tool_calls: Vec<Value> = tc_map
         .into_values()
         .map(|(id, name, args)| {
@@ -1292,10 +1492,39 @@ fn stream_chat_completions(
         usage,
         error: None,
         rate_limited: false,
+        http_status,
+        retry_after_seconds,
+        non_retryable: false,
     })
 }
 
-fn emit(out: &mut io::StdoutLock<'_>, v: Value) -> Result<()> {
+fn request_completion(
+    endpoint: &str,
+    key: &str,
+    payload: &Value,
+    limits: RequestLimits,
+    out: &mut dyn Write,
+) -> Result<StreamResult> {
+    let mut attempt = 0;
+    loop {
+        let result = stream_chat_completions(endpoint, key, payload, limits, out);
+        let retry = match &result {
+            Err(_) => true,
+            Ok(r) => (500..600).contains(&r.http_status) && r.retry_after_seconds.is_none(),
+        };
+        if !retry || attempt >= limits.retries {
+            return result;
+        }
+        emit(
+            out,
+            json!({"t":"text","s":format!("[think] Temporary API failure; retry {}/{}",attempt+1,limits.retries)}),
+        )?;
+        std::thread::sleep(std::time::Duration::from_secs(1u64 << attempt.min(5)));
+        attempt += 1;
+    }
+}
+
+fn emit(out: &mut dyn Write, v: Value) -> Result<()> {
     writeln!(out, "{v}")?;
     out.flush()?;
     Ok(())
@@ -1313,13 +1542,267 @@ fn run_native(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn completion_payload(
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+    output_tokens: u64,
+    no_think: bool,
+) -> Value {
+    let mut p = json!({"model":model,"messages":messages,"tools":tools,"tool_choice":"auto","stream":true,"stream_options":{"include_usage":true}});
+    if output_tokens > 0 {
+        p["max_tokens"] = json!(output_tokens);
+    }
+    if no_think {
+        p["thinking"] = json!({"type":"disabled"});
+        p["enable_thinking"] = json!(false);
+    }
+    p
+}
+fn turn_limit_event(completed: u64, limit: u64) -> Option<Value> {
+    (limit>0 && completed>=limit).then(||json!({"t":"done","ok":false,"summary":format!("worker turn cap exceeded ({limit} model rounds); increase or clear the configured cap to continue")}))
+}
+
+#[cfg(test)]
+mod provider_policy_tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread,
+    };
+
+    fn server(responses: Vec<String>) -> (String, thread::JoinHandle<()>) {
+        server_with_hold(responses, None)
+    }
+    fn server_with_hold(
+        responses: Vec<String>,
+        hold: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/chat/completions", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            for response in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                socket.write_all(response.as_bytes()).unwrap();
+                if let Some(wait) = &hold {
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
+                }
+            }
+        });
+        (endpoint, handle)
+    }
+    fn response(status: u16, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",body.len())
+    }
+    #[test]
+    fn a_done_marker_finishes_even_if_the_provider_keeps_the_connection_open() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let (url, handle) = server_with_hold(
+            vec![format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}"
+            )],
+            Some(rx),
+        );
+        let started = std::time::Instant::now();
+        let result = stream_chat_completions(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits::default(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        tx.send(()).unwrap();
+        handle.join().unwrap();
+        assert_eq!(result.content, "complete");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+    #[test]
+    fn nonstandard_json_errors_still_obey_the_http_rate_limit() {
+        let (url, handle) = server(vec![response(
+            429,
+            "Retry-After: 7\r\n",
+            r#"{"message":"Too many requests"}"#,
+        )]);
+        let result = stream_chat_completions(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits::default(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(result.rate_limited);
+        assert_eq!(result.retry_after_seconds, Some(7));
+        handle.join().unwrap();
+    }
+    #[test]
+    fn provider_defaults_and_large_owner_caps_are_preserved() {
+        let payload = completion_payload("model", &[], &[], 0, false);
+        assert!(payload.get("max_tokens").is_none());
+        assert!(payload.get("thinking").is_none());
+        assert_eq!(
+            completion_payload("model", &[], &[], 65536, false)["max_tokens"],
+            65536
+        );
+        assert!(turn_limit_event(1_000_000, 0).is_none());
+        assert!(turn_limit_event(40, 1000).is_none());
+        let exhausted = turn_limit_event(1000, 1000).unwrap();
+        assert_eq!(exhausted["ok"], false);
+        assert!(exhausted["summary"]
+            .as_str()
+            .unwrap()
+            .contains("turn cap exceeded"));
+    }
+    #[test]
+    fn retry_after_supports_seconds_and_http_dates_after_proxy_headers() {
+        let now = "2015-10-21T07:27:00Z".parse().unwrap();
+        assert_eq!(
+            response_metadata("HTTP/1.1 429 Rate\r\nRetry-After: 17\r\n", now),
+            (429, Some(17))
+        );
+        assert_eq!(response_metadata("HTTP/1.1 200 Connected\r\nRetry-After: 9\r\n\r\nHTTP/2 429\r\nretry-after: Wed, 21 Oct 2015 07:28:00 GMT\r\n",now),(429,Some(60)));
+    }
+    #[test]
+    fn rate_limit_retains_the_real_provider_reset() {
+        let (url, handle) = server(vec![response(
+            429,
+            "Retry-After: 2\r\n",
+            r#"{"error":{"message":"Too many requests","code":"rate_limit"}}"#,
+        )]);
+        let result = request_completion(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits {
+                retries: 0,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(result.rate_limited);
+        assert_eq!(result.retry_after_seconds, Some(2));
+        handle.join().unwrap();
+    }
+    #[test]
+    fn billing_exhaustion_requires_owner_action_instead_of_an_endless_rate_retry() {
+        let (url, handle) = server(vec![response(
+            402,
+            "",
+            r#"{"error":{"message":"Quota exhausted","code":"insufficient_quota"}}"#,
+        )]);
+        let result = request_completion(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits {
+                retries: 0,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(result.non_retryable);
+        assert!(!result.rate_limited);
+        handle.join().unwrap();
+    }
+    #[test]
+    fn temporary_server_failures_retry_and_then_return_the_complete_response() {
+        let body="data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let (url, handle) = server(vec![
+            response(
+                503,
+                "",
+                r#"{"error":{"message":"Temporarily unavailable"}}"#,
+            ),
+            response(200, "", body),
+        ]);
+        let result = request_completion(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits {
+                retries: 1,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(result.content, "complete");
+        assert!(result.error.is_none());
+        handle.join().unwrap();
+    }
+    #[test]
+    fn interrupted_streams_are_not_accepted_as_finished_work() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let (url, handle) = server(vec![format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len() + 100
+        )]);
+        let result = stream_chat_completions(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits {
+                retries: 0,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        );
+        assert!(result.is_err());
+        assert!(result.err().unwrap().to_string().contains("interrupted"));
+        handle.join().unwrap();
+    }
+    #[test]
+    fn streaming_error_envelopes_are_not_silently_treated_as_empty_successes() {
+        let body = "data: {\"error\":{\"message\":\"rate limit reached\"}}\n\ndata: [DONE]\n\n";
+        let (url, handle) = server(vec![response(200, "Retry-After: 9\r\n", body)]);
+        let result = stream_chat_completions(
+            &url,
+            "test-key",
+            &json!({}),
+            RequestLimits {
+                retries: 0,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(result.rate_limited);
+        assert_eq!(result.retry_after_seconds, Some(9));
+        handle.join().unwrap();
+    }
+}
 fn run_native_inner(args: &[String]) -> Result<()> {
     let mut base_url = String::new();
     let mut worktree = PathBuf::from(".");
     let mut model_override = String::new();
     let mut writes = false;
     let mut shell = false;
-    let mut max_turns: usize = 28;
+    let mut max_turns: u64 = 0;
+    let mut limits = RequestLimits::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1344,7 +1827,23 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 i += 2;
             }
             "--max-turns" if i + 1 < args.len() => {
-                max_turns = args[i + 1].parse().unwrap_or(28).clamp(4, 40);
+                max_turns = args[i + 1].parse().context("invalid model round limit")?;
+                i += 2;
+            }
+            "--max-output-tokens" if i + 1 < args.len() => {
+                limits.output_tokens = args[i + 1].parse()?;
+                i += 2;
+            }
+            "--request-timeout" if i + 1 < args.len() => {
+                limits.timeout_seconds = args[i + 1].parse()?;
+                i += 2;
+            }
+            "--connect-timeout" if i + 1 < args.len() => {
+                limits.connect_timeout_seconds = args[i + 1].parse()?;
+                i += 2;
+            }
+            "--request-retries" if i + 1 < args.len() => {
+                limits.retries = args[i + 1].parse()?;
                 i += 2;
             }
             _ => i += 1,
@@ -1372,7 +1871,6 @@ fn run_native_inner(args: &[String]) -> Result<()> {
 
     let system_prompt = if writes {
         "You are a thorough, precise senior engineer working inside an isolated workspace.\n\
-         THINKING BUDGET RULE: Keep internal thinking concise (under 250 words per turn). NEVER draft or rehearse full file contents inside your thinking trace — write code directly via tool calls.\n\
          Target files are pre-loaded in the prompt — start editing on Turn 1 without unnecessary read calls.\n\
          Use `batch_write` (at most 2 files per call), `write_file`, or surgical `edit_file` calls one or two files per turn, and use `run_shell`, `api_smoke_test`, or `browser_interact` to verify zero console errors.\n\
          Do NOT run `git commit` or `holt check` — the foreman commits and verifies automatically. Reply concisely once done."
@@ -1396,9 +1894,8 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     let mut disable_thinking = match thinking_mode.as_str() {
         "on" | "true" | "1" => false,
         "off" | "false" | "0" => use_low_reasoning,
-        _ => use_low_reasoning && !writes,
+        _ => false,
     };
-    let turn_max_tokens: u64 = if writes { 16384 } else { 3072 };
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -1411,43 +1908,42 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         json!({"t": "text", "s": "[think] Reading pre-loaded context and planning edits…"}),
     );
 
-    for _turn in 0..max_turns {
-        let build_payload = |no_think: bool| {
-            let mut p = json!({
-                "model": model,
-                "messages": messages,
-                "tools": tools,
-                "tool_choice": "auto",
-                "max_tokens": turn_max_tokens,
-                "stream": true,
-                "stream_options": {"include_usage": true}
-            });
-            if no_think {
-                p["thinking"] = json!({"type": "disabled"});
-                p["enable_thinking"] = json!(false);
-            }
-            p
+    let mut turn = 0u64;
+    loop {
+        if let Some(event) = turn_limit_event(turn, max_turns) {
+            emit(&mut out, event)?;
+            return Ok(());
+        }
+        turn = turn.saturating_add(1);
+        let build_payload = |no_think| {
+            completion_payload(&model, &messages, &tools, limits.output_tokens, no_think)
         };
 
-        let mut res = stream_chat_completions(
+        let mut res = request_completion(
             &endpoint,
             &api_key,
             &build_payload(disable_thinking),
+            limits,
             &mut out,
         )?;
         // If a provider rejects `thinking` / `enable_thinking`, seamlessly retry without them.
         if disable_thinking && res.error.is_some() && !res.rate_limited {
             disable_thinking = false;
-            res = stream_chat_completions(&endpoint, &api_key, &build_payload(false), &mut out)?;
+            res = request_completion(&endpoint, &api_key, &build_payload(false), limits, &mut out)?;
         }
-        if res.rate_limited {
-            emit(&mut out, json!({"t": "limit", "reset_at": null}))?;
+        if res.rate_limited
+            || ((500..600).contains(&res.http_status) && res.retry_after_seconds.is_some())
+        {
+            emit(
+                &mut out,
+                json!({"t":"limit","reset_at":null,"reset_after_seconds":res.retry_after_seconds,"reason":res.error.unwrap_or_else(||format!("Provider HTTP {}",res.http_status))}),
+            )?;
             return Ok(());
         }
         if let Some(err_msg) = res.error {
             emit(
                 &mut out,
-                json!({"t": "done", "ok": false, "summary": truncate(&err_msg, 400)}),
+                json!({"t": "done", "ok": false, "summary": format!("{}{}",if res.non_retryable {"provider rejected request (non-retryable): "} else {""},truncate(&err_msg,400))}),
             )?;
             return Ok(());
         }
@@ -1477,6 +1973,13 @@ fn run_native_inner(args: &[String]) -> Result<()> {
             emit(&mut out, json!({"t": "text", "s": content}))?;
         }
 
+        if !res.tool_calls.is_empty() && res.finish_reason.as_deref() == Some("length") {
+            emit(
+                &mut out,
+                json!({"t":"done","ok":false,"summary":"Provider truncated tool arguments at its output-token limit; no incomplete tool calls were executed. Increase the response token setting or provider limit."}),
+            )?;
+            return Ok(());
+        }
         if !res.tool_calls.is_empty() {
             let mut assistant_msg = json!({
                 "role": "assistant",
@@ -1522,15 +2025,15 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         let truncated = res.finish_reason.as_deref() == Some("length")
             || (content.is_empty() && !res.reasoning.is_empty());
         if truncated {
-            if truncation_nudges < 2 {
+            if truncation_nudges < limits.retries {
                 truncation_nudges += 1;
-                if truncation_nudges >= 2 && use_low_reasoning {
+                if thinking_mode == "off" && use_low_reasoning {
                     // Second truncation in a row: disable thinking so the model immediately emits tool calls / output.
                     disable_thinking = true;
                 }
                 let _ = emit(
                     &mut out,
-                    json!({"t": "text", "s": format!("[think] Response hit token limit mid-thought (retry {truncation_nudges}/2) — nudging direct tool calls…")}),
+                    json!({"t": "text", "s": format!("[think] Provider truncated the response (recovery {truncation_nudges}/{})", limits.retries)}),
                 );
                 messages.push(json!({
                     "role": "user",
@@ -1544,7 +2047,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
             }
             emit(
                 &mut out,
-                json!({"t": "done", "ok": false, "summary": "worker output truncated at token limit before completing edits"}),
+                json!({"t": "done", "ok": false, "summary": "Provider truncated the response at its token limit before the task completed; adjust response tokens or provider settings"}),
             )?;
             return Ok(());
         }
@@ -1572,12 +2075,6 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         )?;
         return Ok(());
     }
-
-    emit(
-        &mut out,
-        json!({"t": "done", "ok": true, "summary": if last_text.is_empty() { "Completed step (reached turn limit)".into() } else { last_text }}),
-    )?;
-    Ok(())
 }
 
 /// Normalize either native Holt events (passed straight through) or legacy opencode JSONL events.

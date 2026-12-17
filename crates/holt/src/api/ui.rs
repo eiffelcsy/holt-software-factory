@@ -394,7 +394,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::state::Store::open(dir.path()).unwrap();
         let now: jiff::Timestamp = "2026-12-01T10:00Z".parse().unwrap();
-        let account = config::Account::default();
+        let account = config::Account {
+            windows: vec!["5h".into()],
+            ..Default::default()
+        };
         foreman::pace::initialise(&store, "a", &account, now).unwrap();
         store.db.execute("INSERT INTO usage(at,account,units,input,output) VALUES('2026-12-01T10:01Z','a',120,100,20)",[]).unwrap();
         let at: jiff::Timestamp = "2026-12-01T10:02Z".parse().unwrap();
@@ -413,7 +416,7 @@ mod tests {
             monthly_cap_usd: Some(10.),
             ..config::Account::default()
         };
-        store.db.execute("INSERT INTO usage(at,account,units) VALUES('2026-11-30T23:59:00Z','paid',2),('2026-12-01T00:01:00Z','paid',0.5),('2026-12-02T00:00:00Z','paid',3)",[]).unwrap();
+        store.db.execute("INSERT INTO usage(at,account,units,cost_usd) VALUES('2026-11-30T23:59:00Z','paid',20000,2),('2026-12-01T00:01:00Z','paid',50000,0.5),('2026-12-02T00:00:00Z','paid',30000,3)",[]).unwrap();
         let now = "2026-12-01T00:02:00Z".parse().unwrap();
         let measured = foreman::pace::telemetry(&store, "paid", &account, now).unwrap();
         assert_eq!(measured["month_used"], 0.5);

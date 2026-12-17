@@ -48,6 +48,16 @@ impl Foreman {
     pub fn open(home: &Path) -> Result<Arc<Self>> {
         crate::platform::private_dir(home)?;
         let mut store = Store::open(home)?;
+        // Old versions did not distinguish provider resets from guessed five-hour waits.
+        // Recheck those once; cooldowns written by the new policy carry their provenance.
+        let legacy = store.db.execute("UPDATE account_state SET empty_until=NULL WHERE empty_until IS NOT NULL AND CASE WHEN json_valid(learned) THEN json_extract(learned,'$.cooldown_version') IS NULL ELSE 1 END", [])?;
+        if legacy > 0 {
+            store.event(
+                None,
+                "limit_policy_upgrade",
+                "Rechecking legacy cooldowns whose provider reset source was not recorded",
+            )?;
+        }
         recovery::recover(&mut store)?;
         Ok(Arc::new(Self {
             home: home.into(),

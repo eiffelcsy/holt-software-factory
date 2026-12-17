@@ -515,10 +515,10 @@ pub struct MachineConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Autonomy {
-    /// Brain stages run on owner action; muscle runs automatically on api accounts.
+    /// Brain stages run on owner action; approved muscle work uses any enabled account.
     #[default]
     Split,
-    /// Every stage runs automatically, on api accounts only.
+    /// Every approved stage may run automatically on any enabled account.
     Full,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -545,6 +545,26 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
 }
+impl Agent {
+    pub fn allows_stage(&self, stage: &str) -> bool {
+        let capability = match stage {
+            "copilot" | "ask" | "take" | "blueprint" | "kickoff" | "workflow" | "diagnose" => {
+                "plan"
+            }
+            "ui_build" => "build",
+            "prereview" | "review_guarded" => "review",
+            other => other,
+        };
+        self.stages.as_ref().map_or(true, |allowed| {
+            capability == "repair"
+                || allowed.iter().any(|s| {
+                    s == stage
+                        || s == capability
+                        || (matches!(stage, "ask" | "take") && s == "build")
+                })
+        })
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Price {
@@ -563,6 +583,8 @@ fn enabled() -> bool {
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Account {
+    /// Only an explicit owner opt-in makes estimated token windows enforceable budgets.
+    pub enforce_token_budget: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub billing: Option<Billing>,
     pub windows: Vec<String>,
@@ -574,12 +596,13 @@ pub struct Account {
 impl Default for Account {
     fn default() -> Self {
         Self {
+            enforce_token_budget: false,
             billing: None,
-            windows: vec!["5h".into(), "7d".into()],
-            reserve: 0.3,
+            windows: vec![],
+            reserve: 0.,
             owner_hours: None,
             monthly_cap_usd: None,
-            guess: BTreeMap::from([("5h".into(), 25_000_000.), ("7d".into(), 250_000_000.)]),
+            guess: BTreeMap::new(),
         }
     }
 }
@@ -599,16 +622,28 @@ pub struct Limits {
     pub max_parallel_runs: usize,
     pub verify_tries: u32,
     pub run_max_tokens: u64,
+    pub run_max_turns: u32,
+    pub response_max_tokens: u64,
     pub run_timeout_seconds: u64,
+    pub request_timeout_seconds: u64,
+    pub request_connect_timeout_seconds: u64,
+    pub request_retries: u32,
+    pub rate_limit_retry_seconds: u64,
 }
 impl Limits {
-    /// `0` records the owner's no-cap choice while retaining a large safety bound.
+    /// Zero means no Holt token ceiling; provider limits remain authoritative.
     #[must_use]
     pub fn effective_run_tokens(&self) -> u64 {
-        if self.run_max_tokens == 0 {
-            100_000_000
-        } else {
-            self.run_max_tokens
+        self.run_max_tokens
+    }
+    pub fn caps(&self) -> crate::adapter::Caps {
+        crate::adapter::Caps {
+            max_turns: self.run_max_turns,
+            max_tokens: self.run_max_tokens,
+            response_max_tokens: self.response_max_tokens,
+            request_timeout_seconds: self.request_timeout_seconds,
+            request_connect_timeout_seconds: self.request_connect_timeout_seconds,
+            request_retries: self.request_retries,
         }
     }
 }
@@ -617,8 +652,14 @@ impl Default for Limits {
         Self {
             max_parallel_runs: 2,
             verify_tries: 3,
-            run_max_tokens: 3_000_000,
-            run_timeout_seconds: 3600,
+            run_max_tokens: 0,
+            run_max_turns: 0,
+            response_max_tokens: 0,
+            run_timeout_seconds: 0,
+            request_timeout_seconds: 0,
+            request_connect_timeout_seconds: 30,
+            request_retries: 3,
+            rate_limit_retry_seconds: 30,
         }
     }
 }
@@ -670,8 +711,8 @@ impl MachineConfig {
     pub fn validate(&self) -> Result<()> {
         let c = self;
         anyhow::ensure!(
-            c.limits.max_parallel_runs > 0 && c.limits.run_timeout_seconds > 0,
-            "limits must be positive"
+            c.limits.max_parallel_runs > 0 && c.limits.rate_limit_retry_seconds > 0 && c.limits.verify_tries > 0,
+            "worker count, task attempts and unknown-reset retry delay must be positive; other execution caps may be zero"
         );
         for (name, a) in &c.agents {
             anyhow::ensure!(
@@ -700,8 +741,9 @@ impl MachineConfig {
                 "monthly cap must be positive"
             );
             anyhow::ensure!(
-                !a.windows.is_empty() || a.monthly_cap_usd.is_some(),
-                "an account needs windows or a monthly cap"
+                !a.enforce_token_budget
+                    || (!a.windows.is_empty() && a.windows.iter().all(|w| a.guess.contains_key(w))),
+                "an enabled token budget needs explicitly configured windows and capacities"
             );
             for w in &a.windows {
                 crate::foreman::pace::seconds(w)?;
@@ -1010,6 +1052,40 @@ mod audit_tests {
 
 #[cfg(test)]
 mod agent_tests {
+    #[test]
+    fn provider_defaults_are_uncapped_and_legacy_guesses_are_not_budgets() {
+        let machine: super::MachineConfig = serde_json::from_value(serde_json::json!({
+            "accounts": {"legacy": {"windows": ["5h"], "guess": {"5h": 1000}, "reserve": 0.3}}
+        }))
+        .unwrap();
+        machine.validate().unwrap();
+        assert!(!machine.accounts["legacy"].enforce_token_budget);
+        assert_eq!(machine.limits.run_max_tokens, 0);
+        assert_eq!(machine.limits.run_max_turns, 0);
+        assert_eq!(machine.limits.response_max_tokens, 0);
+        assert_eq!(machine.limits.run_timeout_seconds, 0);
+        assert_eq!(machine.limits.request_timeout_seconds, 0);
+        let mut limits = machine.limits;
+        limits.run_max_tokens = 500_000_000;
+        limits.run_max_turns = 1000;
+        limits.response_max_tokens = 65536;
+        assert_eq!(limits.effective_run_tokens(), 500_000_000);
+        assert_eq!(limits.caps().max_turns, 1000);
+        assert_eq!(limits.caps().response_max_tokens, 65536);
+    }
+
+    #[test]
+    fn aliases_and_explicit_stage_permissions_both_work() {
+        let agent: super::Agent = serde_json::from_value(serde_json::json!({
+            "adapter":"test", "stages":["plan", "diagnose", "take"]
+        }))
+        .unwrap();
+        for stage in ["plan", "copilot", "ask", "diagnose", "take", "repair"] {
+            assert!(agent.allows_stage(stage), "{stage}");
+        }
+        assert!(!agent.allows_stage("build"));
+    }
+
     #[test]
     fn existing_agents_default_to_enabled_and_can_be_disabled() {
         let mut machine: super::MachineConfig = serde_json::from_value(serde_json::json!({

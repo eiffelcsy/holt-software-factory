@@ -5,15 +5,15 @@ use std::process::Command;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/otty");
 
-fn sh(dir: &Path, cmd: &str) {
+fn git(dir: &Path, args: &[&str]) {
     assert!(
-        Command::new("sh")
-            .args(["-c", cmd])
+        Command::new("git")
+            .args(args)
             .current_dir(dir)
             .status()
             .unwrap()
             .success(),
-        "{cmd}"
+        "{args:?}"
     );
 }
 
@@ -56,9 +56,19 @@ fn otty() -> tempfile::TempDir {
     ] {
         w(f, "//\n");
     }
-    sh(
+    git(p, &["init", "-q", "-b", "main"]);
+    git(p, &["add", "-A"]);
+    git(
         p,
-        "git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm otty",
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "otty",
+        ],
     );
     d
 }

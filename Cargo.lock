@@ -295,6 +295,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "holt-platform",
+ "jiff",
  "serde_json",
  "tempfile",
  "url",

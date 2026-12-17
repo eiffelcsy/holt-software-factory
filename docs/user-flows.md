@@ -75,13 +75,22 @@ Your daily loop is **Next**: open it and work down the page. Everything else is 
 5. Not sure what something means or what to do? **Ask** on that card, run, item or doc, or **Ask about this
    project** at the bottom of Next (flow 12).
 
-**With subscriptions** (`autonomy: split`, the default): subscriptions run only on your clicks, so steps 2 and 3
-are the loop. Builds and their reviews run on their own only if an API connection is routed to them; otherwise each
-build waits in Queued for **Start now**. Expect to sit down once or twice a day.
+### Execution and account controls
 
-**With API connections only** (`autonomy: full`): research, prioritise, plan, build and review all run on their own,
-paced by each account's monthly cap. Your part shrinks to step 1: approve ideas, unblock failures, release. Check
-**Usage** for the month's cost.
+Both subscription and custom API models run and retry approved work. Split mode requires an action for new
+planning/research; Full mode also enables those automatic workflows. Provider limits always apply.
+
+Open **Workspace settings** to set tokens per attempt, model rounds, API output tokens, task/request/connection
+timeouts, request retries, unknown-reset delay, task attempts and parallel workers. Zero leaves optional caps
+unset. API output zero omits max_tokens and uses the provider default. CLIs may apply their own defaults.
+Existing explicit execution settings survive upgrades.
+
+In **Routing**, enable optional token-window budgets and edit every capacity, or set a monthly USD budget.
+USD budgets need model prices or provider dollar reporting. Token budgets count measured input plus output.
+These are owner budgets, not provider quotas; concurrent requests may overshoot a start-time budget check.
+Legacy guessed windows, reserves and percentages never block a start. Real cooldowns use provider resets or
+Retry-After; missing resets use the chosen short recheck delay (default 30 seconds). Billing/auth failures stop
+with a clear error. Interrupted streams and exhausted turn caps are failures.
 
 The menu-bar count and the daily digest tell you when step 1 has something; zero means Holt is working.
 
@@ -93,12 +102,8 @@ On Next, `j`/`k` move the selection, `a` approves, `r` rejects with a reason, `1
   start ideas from Up next (flow 5).
 - **Research** runs when a project is low on ideas waiting for you, not on a clock alone, so it never piles up
   a backlog you haven't read.
-- **Usage is paced, not spent greedily.** All your connected accounts are planned as one pool. Each account's week
-  is split over its remaining windows (more outside `owner_hours`, your `reserve` held back inside them), and each
-  window's share is spread across the window, so Holt never burns a five-hour window in its first hour and you
-  can always use your own subscription. Near a reset, any unspent share is used rather than lost.
-- **Builds** run when a step is ready and an account is within its pace: the project furthest below its share,
-  then its best step by value per effort, then the first worker in that stage's route with pace to spare.
+- **Usage follows provider limits.** Only real cooldowns and owner-enabled token/USD budgets restrict accounts.
+- **Builds** run when an approved step and worker/device capacity are ready, in configured route order.
 - **Your review never slows Holt.** Only the item that needs you waits; everything else keeps going, however much
   is unread. What needs you arrives in batches at your `owner.sittings` (start: once a day, with the digest), so
   asks are spread as far apart as they can be, and Holt times the steps that will ask so each lands in a batch.

@@ -1,3 +1,4 @@
+#![cfg(unix)] // Unix daemon fixture; provider HTTP policy tests also run natively on Windows.
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},

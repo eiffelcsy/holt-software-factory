@@ -348,6 +348,7 @@ pub fn read(vendor: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -425,6 +426,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn account_reader_handshakes_and_terminates_even_on_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("codex");

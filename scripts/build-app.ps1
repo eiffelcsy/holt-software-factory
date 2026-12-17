@@ -1,3 +1,4 @@
+param([string]$Destination)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -15,7 +16,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
 & cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path app/src-tauri/Cargo.toml
 if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed.' }
 $ErrorActionPreference = 'Stop'
-$destination = Join-Path $repo 'dist\windows'
+if (-not $Destination) { $Destination = Join-Path $repo 'dist\windows' }
 New-Item -ItemType Directory -Force -Path (Join-Path $destination 'bin') | Out-Null
 Copy-Item -LiteralPath (Join-Path $repo 'app\src-tauri\target\release\holt-ui.exe') -Destination (Join-Path $destination 'Holt.exe') -Force
 Get-ChildItem -LiteralPath (Join-Path $repo 'target\release') -Filter 'holt*.exe' -File | Copy-Item -Destination (Join-Path $destination 'bin') -Force
