@@ -800,31 +800,68 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
 
 /* Usage multi-model clocks, stacked hover bar chart & stage breakdown */
 .usage-clocks-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 18px;
 }
 .usage-model-card {
-  padding: 16px 18px;
+  flex: 1 1 270px;
+  max-width: 390px;
+  padding: 26px 22px 22px;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
   min-width: 0;
 }
-.usage-model-top {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.mini-wheel {
-  width: 78px;
-  height: 78px;
-  flex-shrink: 0;
+.usage-model-wheel {
+  width: 156px;
+  height: 156px;
   display: grid;
   place-items: center;
 }
-.mini-wheel svg {
-  width: 78px !important;
-  height: 78px !important;
+.usage-model-wheel svg {
+  width: 156px !important;
+  height: 156px !important;
+}
+.usage-model-meta {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.usage-model-stats {
+  width: 100%;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  text-align: left;
+}
+.usage-model-stats > div {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.usage-model-stats small {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.usage-model-stats strong {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
 }
 .model-swatch {
   width: 9px;

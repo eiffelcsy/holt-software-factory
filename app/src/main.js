@@ -1395,17 +1395,19 @@ function renderUsage() {
         const color = modelColor(a.name);
         const reservePct = Math.round((a.reserve || 0.3) * 100);
         return `<article class="panel usage-model-card">
-          <div class="usage-model-top">
-            <div class="mini-wheel">${renderWheel(a)}</div>
-            <div style="min-width:0;flex:1">
-              <div class="flex" style="gap:7px;align-items:center">
-                <span class="model-swatch" style="background:${color}"></span>
-                <strong style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</strong>
-              </div>
-              <small class="muted" style="display:block;font-size:11px;margin-top:2px">${esc((a.agents || []).join(', ') || a.billing || 'account')}${a.provider_usage?.plan ? ` · ${esc(a.provider_usage.plan)}` : ''}</small>
-              <div class="mono" style="font-size:12.5px;margin-top:8px;color:var(--ink)">${fmtNum(tot.input + tot.output)} tok <span class="muted">(${tot.runs.size} runs)</span></div>
-              <div class="mono muted" style="font-size:10.5px;margin-top:2px">In ${fmtNum(tot.input)} · Out ${fmtNum(tot.output)}${tot.cost > 0 ? ` · $${tot.cost.toFixed(3)}` : ` · ${reservePct}% reserve`}</div>
+          <div class="usage-model-wheel">${renderWheel(a)}</div>
+          <div class="usage-model-meta">
+            <div class="flex" style="gap:7px;align-items:center;justify-content:center">
+              <span class="model-swatch" style="background:${color}"></span>
+              <strong style="font-size:15px">${esc(a.name)}</strong>
             </div>
+            <small class="muted" style="font-size:11.5px">${esc((a.agents || []).join(', ') || a.billing || 'account')}${a.provider_usage?.plan ? ` · ${esc(a.provider_usage.plan)}` : ''}</small>
+          </div>
+          <div class="usage-model-stats">
+            <div><small>Tokens (${state.period}d)</small><strong>${fmtNum(tot.input + tot.output)}</strong></div>
+            <div><small>Runs</small><strong>${tot.runs.size}</strong></div>
+            <div><small>In / Out</small><strong>${fmtNum(tot.input)} / ${fmtNum(tot.output)}</strong></div>
+            <div><small>${tot.cost > 0 ? 'API spend' : 'Reserve'}</small><strong>${tot.cost > 0 ? `$${tot.cost.toFixed(3)}` : `${reservePct}%`}</strong></div>
           </div>
         </article>`;
       }).join('') || '<div class="panel pad empty">Connect a model in Models to track usage.</div>'}</div>
