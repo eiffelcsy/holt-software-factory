@@ -576,10 +576,10 @@ impl Default for Account {
         Self {
             billing: None,
             windows: vec!["5h".into(), "7d".into()],
-            reserve: 0.3,
+            reserve: 0.0,
             owner_hours: None,
             monthly_cap_usd: None,
-            guess: BTreeMap::from([("5h".into(), 25_000_000.), ("7d".into(), 250_000_000.)]),
+            guess: BTreeMap::from([("5h".into(), 200_000_000.), ("7d".into(), 2_000_000_000.)]),
         }
     }
 }
@@ -606,7 +606,7 @@ impl Limits {
     #[must_use]
     pub fn effective_run_tokens(&self) -> u64 {
         if self.run_max_tokens == 0 {
-            100_000_000
+            500_000_000
         } else {
             self.run_max_tokens
         }
@@ -615,9 +615,9 @@ impl Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_parallel_runs: 2,
-            verify_tries: 3,
-            run_max_tokens: 3_000_000,
+            max_parallel_runs: 8,
+            verify_tries: 4,
+            run_max_tokens: 0,
             run_timeout_seconds: 3600,
         }
     }

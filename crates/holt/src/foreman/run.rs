@@ -1097,7 +1097,7 @@ pub fn execute(
             ],
         },
         caps: Caps {
-            max_turns: 30,
+            max_turns: 64,
             max_tokens: machine.limits.effective_run_tokens(),
         }
         .bounded(),

@@ -24,7 +24,7 @@ impl Caps {
     #[must_use]
     pub fn bounded(mut self) -> Self {
         self.max_turns = self.max_turns.clamp(1, 256);
-        self.max_tokens = self.max_tokens.clamp(1, 100_000_000);
+        self.max_tokens = self.max_tokens.clamp(1, 500_000_000);
         self
     }
 }

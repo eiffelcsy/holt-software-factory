@@ -802,15 +802,15 @@ pub fn execute(
         caps: Caps {
             // A normal-risk review is close to one shot on the quoted diff; guarded work may read the repo.
             max_turns: if repair.is_some() {
-                2
+                3
             } else if r.stage == "review"
                 && (request["risk"] == "normal" || request["mode"] == "pre")
             {
-                8
+                12
             } else if matches!(r.stage.as_str(), "take" | "ask") {
-                6
+                10
             } else {
-                15
+                25
             },
             max_tokens: machine.limits.effective_run_tokens(),
         }

@@ -2049,8 +2049,12 @@ function renderRouting() {
       </section>
       <div class="split">
         <section class="panel pad">
-          <h3>Account reserves & caps</h3>
-          ${accounts.map(([name, a]) => `<div class="setting-row"><div><strong>${esc(name)}</strong><small>Reserve ${Math.round((a.reserve || 0) * 100)}% for your own sessions${a.monthly_cap_usd ? ` · $${a.monthly_cap_usd}/mo cap` : ''}</small></div><select data-account-reserve="${esc(name)}" aria-label="${esc(name)} reserve">${[0.1, 0.2, 0.3, 0.5].map(v => `<option value="${v}" ${Math.abs((a.reserve || 0.3) - v) < 0.05 ? 'selected' : ''}>${Math.round(v * 100)}%</option>`).join('')}</select></div>`).join('') || '<p class="muted" style="font-size:11px;margin-top:10px">No pacing accounts configured.</p>'}
+          <div class="between" style="margin-bottom:8px"><h3>Account reserves & caps</h3><button type="button" class="small subtle" data-action="unlock-all-limits" title="Remove artificial token caps and set 0% reserve on all accounts">Unlock all</button></div>
+          ${accounts.map(([name, a]) => {
+            const firstWin = (a.windows || [])[0] || '5h';
+            const curGuess = Number(a.guess?.[firstWin] || 200000000);
+            return `<div class="setting-row"><div><strong>${esc(name)}</strong><small>Reserve ${Math.round((a.reserve ?? 0) * 100)}%${a.monthly_cap_usd ? ` · $${a.monthly_cap_usd}/mo cap` : ''}</small></div><div class="flex" style="gap:6px"><select data-account-reserve="${esc(name)}" aria-label="${esc(name)} reserve">${[0, 0.1, 0.2, 0.3, 0.5].map(v => `<option value="${v}" ${Math.abs((a.reserve ?? 0) - v) < 0.05 ? 'selected' : ''}>${v === 0 ? '0% reserve' : `${Math.round(v * 100)}%`}</option>`).join('')}</select><select data-account-budget="${esc(name)}" aria-label="${esc(name)} window budget">${[[10_000_000, '10M'], [50_000_000, '50M'], [200_000_000, '200M'], [1_000_000_000_000, 'Unlimited']].map(([v, l]) => `<option value="${v}" ${(curGuess >= 500_000_000_000 ? v === 1_000_000_000_000 : Math.abs(curGuess - v) < v * 0.5) ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>`;
+          }).join('') || '<p class="muted" style="font-size:11px;margin-top:10px">No pacing accounts configured.</p>'}
         </section>
         <section class="panel pad">
           <div class="between" style="margin-bottom:8px"><h3>Sticky chains</h3><button type="button" class="textbtn small" data-view="models">Edit ↗</button></div>
@@ -2992,7 +2996,7 @@ async function handleAction(el) {
     const cfg = structuredClone(state.config);
     cfg.accounts = cfg.accounts || {};
     cfg.agents = cfg.agents || {};
-    if (!cfg.accounts[p.account]) cfg.accounts[p.account] = { windows: ['5h', '7d'], reserve: 0.3, guess: { '5h': 2000000, '7d': 20000000 } };
+    if (!cfg.accounts[p.account]) cfg.accounts[p.account] = { windows: ['5h', '7d'], reserve: 0, guess: { '5h': 200000000, '7d': 2000000000 } };
     cfg.agents[p.name] = { adapter: p.adapter, accounts: [p.account], enabled: true };
     await api('write_machine_config', cfg);
     toast(`Connected ${p.label}.`);
@@ -3007,14 +3011,36 @@ async function handleAction(el) {
     await api('write_machine_config', cfg);
     toast(`Removed ${d.name}.`);
     await refresh();
+  } else if (a === 'unlock-all-limits') {
+    const cfg = structuredClone(state.config);
+    cfg.limits = cfg.limits || {};
+    cfg.limits.max_parallel_runs = Math.max(8, Number(cfg.limits.max_parallel_runs || 8));
+    cfg.limits.run_max_tokens = 0;
+    cfg.limits.run_timeout_seconds = Math.max(3600, Number(cfg.limits.run_timeout_seconds || 3600));
+    cfg.limits.verify_tries = Math.max(4, Number(cfg.limits.verify_tries || 4));
+    for (const [, acc] of Object.entries(cfg.accounts || {})) {
+      acc.reserve = 0;
+      acc.monthly_cap_usd = null;
+      acc.guess = acc.guess || {};
+      for (const w of (acc.windows || ['1d'])) {
+        acc.guess[w] = 1_000_000_000_000;
+      }
+    }
+    await api('write_machine_config', cfg);
+    toast('All artificial token caps & reserves unlocked.');
+    await refresh();
   } else if (a === 'settings') {
-    const maxW = state.config?.limits?.max_parallel_runs || 2;
-    const maxTok = state.config?.limits?.run_max_tokens ?? 3000000;
-    showModal('Workspace settings', `
+    const maxW = state.config?.limits?.max_parallel_runs || 8;
+    const maxTok = state.config?.limits?.run_max_tokens ?? 0;
+    const timeoutS = state.config?.limits?.run_timeout_seconds ?? 3600;
+    const tries = state.config?.limits?.verify_tries ?? 4;
+    showModal('Workspace limits & settings', `
       <div class="setting-row"><div><strong>Maximum parallel workers</strong><small>Simultaneous runs across your machine (1–32).</small></div><select id="modal-max-workers">${[1, 2, 4, 8, 16, 32].map(n => `<option value="${n}" ${maxW === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-      <div class="setting-row"><div><strong>Per-run token cap</strong><small>Safety limit per worker run (0 = no cap).</small></div><select id="modal-max-tokens">${[[300000, '300k'], [1000000, '1M'], [3000000, '3M (default)'], [10000000, '10M'], [0, 'No cap']].map(([v, l]) => `<option value="${v}" ${maxTok === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="setting-row"><div><strong>Per-run token cap</strong><small>Safety limit per worker run (0 = unlimited).</small></div><select id="modal-max-tokens">${[[0, 'No cap (default)'], [1000000, '1M'], [5000000, '5M'], [15000000, '15M'], [50000000, '50M']].map(([v, l]) => `<option value="${v}" ${maxTok === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="setting-row"><div><strong>Per-run timeout</strong><small>Max wall time before stopping a stuck worker.</small></div><select id="modal-run-timeout">${[[900, '15 min'], [1800, '30 min'], [3600, '1 hour (default)'], [7200, '2 hours'], [14400, '4 hours']].map(([v, l]) => `<option value="${v}" ${timeoutS === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="setting-row"><div><strong>Auto-retry attempts</strong><small>Retries on test/check failure before asking you.</small></div><select id="modal-verify-tries">${[1, 2, 3, 4, 6, 8].map(n => `<option value="${n}" ${tries === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Autonomy mode</strong><small>Split keeps brain stages on owner clicks; Full allows API-only automation.</small></div><select id="modal-autonomy">${[['split', 'Split (recommended)'], ['full', 'Full (API accounts)']].map(([v, l]) => `<option value="${v}" ${(state.config?.autonomy || 'split') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    `, `<button type="button" class="primary small" data-action="close-modal">Done</button>`);
+    `, `<button type="button" class="small subtle" data-action="unlock-all-limits">Unlock all limits</button><button type="button" class="primary small" data-action="close-modal">Done</button>`);
   } else if (a === 'help') {
     showModal('A factory you can actually follow', `
       <p class="quiet" style="font-size:12px;line-height:1.85;margin-bottom:18px">Your direction is the lasting system brief. A capable planner turns approved ideas into <10-minute micro-steps, cheap workhorses build them in isolated worktrees, local checks verify them, and focused review + instant preview let you ship fast.</p>
@@ -3089,6 +3115,39 @@ document.addEventListener('change', async e => {
       await api('write_machine_config', cfg);
       toast(`Per-run token cap updated.`);
       await refresh();
+      return;
+    }
+    if (t.id === 'modal-run-timeout') {
+      const cfg = structuredClone(state.config);
+      cfg.limits = cfg.limits || {};
+      cfg.limits.run_timeout_seconds = Number(t.value);
+      await api('write_machine_config', cfg);
+      toast(`Per-run timeout updated.`);
+      await refresh();
+      return;
+    }
+    if (t.id === 'modal-verify-tries') {
+      const cfg = structuredClone(state.config);
+      cfg.limits = cfg.limits || {};
+      cfg.limits.verify_tries = Number(t.value);
+      await api('write_machine_config', cfg);
+      toast(`Auto-retry attempts set to ${t.value}.`);
+      await refresh();
+      return;
+    }
+    if (t.dataset.accountBudget) {
+      const cfg = structuredClone(state.config);
+      const acc = cfg.accounts?.[t.dataset.accountBudget];
+      if (acc) {
+        const val = Number(t.value);
+        acc.guess = acc.guess || {};
+        for (const w of (acc.windows || ['5h', '7d'])) {
+          acc.guess[w] = w === '7d' && val < 1_000_000_000_000 ? val * 10 : val;
+        }
+        await api('write_machine_config', cfg);
+        toast(`Updated token budget for ${t.dataset.accountBudget}.`);
+        await refresh();
+      }
       return;
     }
     if (t.id === 'modal-autonomy' || t.id === 'wf-autonomy-select') {

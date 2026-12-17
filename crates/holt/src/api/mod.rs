@@ -904,7 +904,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     reserve: 0.,
                     owner_hours: None,
                     monthly_cap_usd: None,
-                    guess: std::collections::BTreeMap::from([("1d".into(), 1_000_000.)]),
+                    guess: std::collections::BTreeMap::from([("1d".into(), 1_000_000_000_000.)]),
                 },
             );
             if let Err(error) = config.save(&core.home) {
