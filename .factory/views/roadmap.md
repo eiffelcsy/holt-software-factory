@@ -4,6 +4,5 @@
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
 | H-17 | Live acceptance of holt-agent-claude for every stage | H | S | 3.00 | building |
-| H-5 | Foreman core | H | M | 1.50 | planned |
 | H-7 | All accounts, reserve, shares, routing, cross-vendor review, review pruning | H | M | 1.50 | planned |
 | H-32 | Diagnose failed runs inside Holt | M | M | 1.00 | building |
