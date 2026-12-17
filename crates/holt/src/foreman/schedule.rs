@@ -245,32 +245,40 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 select_with_pace(core, &machine, &config, &route, &effort, None, force_start)?;
             wait = wait.min(due);
             let Some(selected) = selected else {
+                let stage_matches = |agent: &crate::config::Agent, st: &str| {
+                    let canonical = match st {
+                        "copilot" | "kickoff" | "blueprint" | "workflow" | "direction"
+                        | "take" | "ask" | "prioritise" => "plan",
+                        "ui_build" => "build",
+                        other => other,
+                    };
+                    agent.stages.as_ref().map_or(true, |stages| {
+                        st == "repair"
+                            || stages
+                                .iter()
+                                .any(|allowed| allowed == st || allowed == canonical)
+                    })
+                };
                 let eligible = match config.route.get(route.as_str()) {
                     Some(crate::config::AgentRoute::Agents(names))
-                        if names
-                            .iter()
-                            .any(|n| machine.agents.contains_key(n.split(':').next().unwrap_or(n))) =>
+                        if names.iter().any(|n| {
+                            machine
+                                .agents
+                                .get(n.split(':').next().unwrap_or(n))
+                                .is_some_and(|a| !a.enabled || stage_matches(a, &route))
+                        }) =>
                     {
                         names.iter().any(|n| {
                             machine
                                 .agents
                                 .get(n.split(':').next().unwrap_or(n))
-                                .is_some_and(|agent| {
-                                    agent.enabled
-                                        && agent
-                                            .stages
-                                            .as_ref()
-                                            .map_or(true, |stages| stages.contains(&route))
-                                })
+                                .is_some_and(|agent| agent.enabled && stage_matches(agent, &route))
                         })
                     }
-                    _ => machine.agents.values().any(|agent| {
-                        agent.enabled
-                            && agent
-                                .stages
-                                .as_ref()
-                                .map_or(true, |stages| stages.contains(&route))
-                    }),
+                    _ => machine
+                        .agents
+                        .values()
+                        .any(|agent| agent.enabled && stage_matches(agent, &route)),
                 };
                 core.waiting(
                     run.id,
@@ -436,16 +444,33 @@ pub fn select_with_pace(
     excluded: Option<&str>,
     owner: bool,
 ) -> Result<(Option<Selection>, Duration)> {
+    let stage_allowed = |agent: &crate::config::Agent, st: &str| {
+        let canonical = match st {
+            "copilot" | "kickoff" | "blueprint" | "workflow" | "direction" | "take" | "ask"
+            | "prioritise" => "plan",
+            "ui_build" => "build",
+            other => other,
+        };
+        agent.stages.as_ref().map_or(true, |stages| {
+            st == "repair"
+                || stages
+                    .iter()
+                    .any(|allowed| allowed == st || allowed == canonical)
+        })
+    };
     let route = match config.route.get(stage) {
         Some(crate::config::AgentRoute::Agents(agents))
-            if agents
-                .iter()
-                .any(|w| machine.agents.contains_key(w.split(':').next().unwrap_or(w))) =>
+            if agents.iter().any(|w| {
+                machine
+                    .agents
+                    .get(w.split(':').next().unwrap_or(w))
+                    .is_some_and(|a| !a.enabled || stage_allowed(a, stage))
+            }) =>
         {
             agents.clone()
         }
-        // If a cloned/existing repo references model names that don't exist on this machine,
-        // automatically fall back to the user's own configured models instead of stalling.
+        // If a project's route only references missing model names OR models whose stage filter
+        // excludes this stage, automatically fall back to the user's other enabled models.
         _ => machine.agents.keys().cloned().collect(),
     };
     let now = jiff::Timestamp::now();
@@ -458,9 +483,7 @@ pub fn select_with_pace(
         let Some(agent) = machine.agents.get(name).filter(|agent| agent.enabled) else {
             continue;
         };
-        if agent.stages.as_ref().is_some_and(|stages| {
-            stage != "repair" && !stages.iter().any(|allowed| allowed == stage)
-        }) {
+        if !stage_allowed(agent, stage) {
             continue;
         }
         if excluded == Some(agent.adapter.as_str()) {

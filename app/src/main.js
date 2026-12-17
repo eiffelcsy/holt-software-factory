@@ -237,10 +237,24 @@ function resetProjectScopedState() {
   state.termProcId = null;
   state.initialAnswersLoaded = false;
   state.seenReplyRuns = new Set();
+  state.items = [];
+  state.itemDetails = {};
+  state.telemetry = {};
+  state.routes = {};
+  state.answers = [];
+  state.kickoffDrafts = {};
+  state._lastMainHtml = '';
 }
 
+let refreshQueued = false;
+let refreshForceQueued = false;
+
 async function refresh(doRender = true, forceRender = false) {
-  if (refreshing) return;
+  if (refreshing) {
+    if (doRender) refreshQueued = true;
+    if (forceRender) refreshForceQueued = true;
+    return;
+  }
   refreshing = true;
   try {
     const status = await api('status');
@@ -262,14 +276,21 @@ async function refresh(doRender = true, forceRender = false) {
     state.needs = needs || [];
     state.usage = usage || [];
     state.pending = Number(pending || 0);
-    state.config = config || { agents: {}, accounts: {}, limits: { max_parallel_runs: 2 } };
-    if (state.project) {
+    state.config = config || { agents: {}, accounts: {}, limits: { max_parallel_runs: 8 } };
+    const targetProject = state.project;
+    if (targetProject) {
       const [items, telemetry, routes, answers] = await Promise.all([
-        api('items', { project: state.project }),
-        api('ui_snapshot', { project: state.project }),
-        api('route_snapshot', { project: state.project }),
-        api('answers', { project: state.project }),
+        api('items', { project: targetProject }),
+        api('ui_snapshot', { project: targetProject }),
+        api('route_snapshot', { project: targetProject }),
+        api('answers', { project: targetProject }),
       ]);
+      // Discard stale fetch if the user switched projects mid-request.
+      if (state.project !== targetProject) {
+        refreshQueued = true;
+        refreshForceQueued = true;
+        return;
+      }
       state.items = (items || []).slice().sort(compareItemId);
       state.telemetry = telemetry || {};
       state.routes = routes || {};
@@ -302,6 +323,12 @@ async function refresh(doRender = true, forceRender = false) {
   } finally {
     refreshing = false;
     if (doRender) render(forceRender);
+    if (refreshQueued) {
+      const nextForce = refreshForceQueued;
+      refreshQueued = false;
+      refreshForceQueued = false;
+      refresh(true, nextForce);
+    }
   }
 }
 

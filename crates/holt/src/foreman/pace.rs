@@ -177,6 +177,15 @@ fn available(
     {
         return Ok(false);
     }
+    // When the owner explicitly sets an account to Unlimited (>= 500B) with no monthly cap
+    // and 0% reserve, bypass synthetic window pacing and stale learned sizes completely.
+    if a.monthly_cap_usd.is_none()
+        && a.reserve <= 0.0
+        && !a.guess.is_empty()
+        && a.guess.values().all(|&v| v >= 500_000_000_000.0)
+    {
+        return Ok(true);
+    }
     let outstanding = reserved(store, name)?;
     if let Some(cap) = a.monthly_cap_usd {
         let (start, end) = month(now)?;
