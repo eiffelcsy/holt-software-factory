@@ -745,10 +745,13 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         || run.agent.as_deref() == Some("verification");
     // A subscription is never retried or repaired unattended; that takes another owner click (SPEC §7.9).
     let machine = MachineConfig::load(&core.home)?;
-    let subscription = run
-        .account
-        .as_deref()
-        .is_some_and(|a| machine.billing(a) == crate::config::Billing::Subscription);
+    let subscription = run.account.as_deref().is_some_and(|a| {
+        machine.billing(a) == crate::config::Billing::Subscription
+            && !machine
+                .accounts
+                .get(a)
+                .is_some_and(super::pace::is_unlimited)
+    });
     let transient = [
         "index.lock",
         "rebase conflict",

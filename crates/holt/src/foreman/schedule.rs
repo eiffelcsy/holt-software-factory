@@ -405,10 +405,10 @@ pub fn api_route(
                     && !agent.stages.as_ref().is_some_and(|stages| {
                         stage != "repair" && !stages.iter().any(|s| s == stage)
                     })
-                    && agent
-                        .accounts
-                        .iter()
-                        .any(|a| machine.billing(a) == Billing::Api)
+                    && agent.accounts.iter().any(|a| {
+                        machine.billing(a) == Billing::Api
+                            || machine.accounts.get(a).is_some_and(pace::is_unlimited)
+                    })
             })
     })
 }
@@ -495,8 +495,11 @@ pub fn select_with_pace(
             let Some(account) = machine.accounts.get(account_name) else {
                 continue;
             };
-            // Subscriptions run only when the owner acts; nothing automatic may pick one (SPEC §7.9).
-            if !owner && machine.billing(account_name) == Billing::Subscription {
+            // Subscriptions run only when the owner acts, unless explicitly unlocked to Unlimited.
+            if !owner
+                && machine.billing(account_name) == Billing::Subscription
+                && !pace::is_unlimited(account)
+            {
                 continue;
             }
             if account.monthly_cap_usd.is_some() {
@@ -871,5 +874,29 @@ mod tests {
             .0
             .expect("should select deepseek");
         assert_eq!(picked2.agent, "deepseek");
+    }
+
+    #[test]
+    fn unlimited_subscription_runs_automatically_on_build_without_switching() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let machine: MachineConfig = serde_json::from_value(serde_json::json!({
+            "agents": {
+                "antigravity": {"adapter": "antigravity", "accounts": ["agy-sub"]},
+                "deepseek": {"adapter": "openai-compatible", "accounts": ["ds-api"], "secret_ref": "holt-custom:x"}
+            },
+            "accounts": {
+                "agy-sub": {"windows": ["5h", "7d"], "guess": {"5h": 1000000000000.0, "7d": 1000000000000.0}},
+                "ds-api": {"windows": ["1d"], "guess": {"1d": 1000000000000.0}}
+            }
+        }))
+        .unwrap();
+        let cfg = ProjectConfig::parse("route: {build: [antigravity, deepseek]}").unwrap();
+        assert!(api_route(&machine, &cfg, "build", None));
+        let picked = select(&core, &machine, &cfg, "build", "S", None)
+            .unwrap()
+            .0
+            .expect("should select antigravity automatically");
+        assert_eq!(picked.agent, "antigravity");
     }
 }

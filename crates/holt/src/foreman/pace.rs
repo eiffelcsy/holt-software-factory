@@ -150,6 +150,15 @@ pub fn can_finish(
 ) -> Result<bool> {
     available(store, name, a, estimate, now, false)
 }
+/// Returns true when the owner has explicitly unlocked an account to Unlimited (>= 500B per window
+/// with no USD monthly cap). Unlimited accounts bypass synthetic window pacing and subscription
+/// auto-run gating so Holt uses the exact model the owner routed without stalling or switching.
+#[must_use]
+pub fn is_unlimited(a: &Account) -> bool {
+    a.monthly_cap_usd.is_none()
+        && !a.guess.is_empty()
+        && a.guess.values().all(|&v| v >= 500_000_000_000.0)
+}
 fn available(
     store: &Store,
     name: &str,
@@ -177,13 +186,9 @@ fn available(
     {
         return Ok(false);
     }
-    // When the owner explicitly sets an account to Unlimited (>= 500B) with no monthly cap
-    // and 0% reserve, bypass synthetic window pacing and stale learned sizes completely.
-    if a.monthly_cap_usd.is_none()
-        && a.reserve <= 0.0
-        && !a.guess.is_empty()
-        && a.guess.values().all(|&v| v >= 500_000_000_000.0)
-    {
+    // When the owner explicitly sets an account to Unlimited (>= 500B) with no monthly cap,
+    // bypass synthetic window pacing and stale learned sizes completely.
+    if is_unlimited(a) {
         return Ok(true);
     }
     let outstanding = reserved(store, name)?;
