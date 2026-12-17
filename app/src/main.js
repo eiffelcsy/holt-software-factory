@@ -400,7 +400,6 @@ function renderTerminalDrawer() {
       ${activeServer
         ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(activeServer.url)}" title="Open dev server">${icon('external')} Open</button><button type="button" class="small danger" data-action="stop-term-proc" data-id="${activeServer.id}" title="Stop dev server">Stop</button>`
         : `<button type="button" class="small subtle" data-action="start-dev-server" title="Start dev server">${icon('play')} Start dev server</button>`}
-      <button type="button" class="small subtle" data-action="run-quick-test" title="Run project tests & browser E2E check">${icon('check')} Test</button>
       <button type="button" class="small subtle" data-action="open-deploy" title="One-click deploy & cloud databases (Cloudflare, Vercel, Supabase, Neon, Postgres)">${icon('external')} Deploy</button>
     </div>`;
 }
@@ -2481,16 +2480,6 @@ async function handleAction(el) {
     await openCheckpointsModal();
   } else if (a === 'open-deploy') {
     await openDeployModal();
-  } else if (a === 'run-quick-test') {
-    if (!state.project) { toast('Select a project first.'); return; }
-    toast('Running tests…');
-    try {
-      await api('run_terminal', { project: state.project, command: 'npm test', label: 'Run tests', background: false });
-      toast('Tests finished — check Runs or Copilot for details.');
-      await refresh();
-    } catch (e) {
-      toast(e.message || e);
-    }
   } else if (a === 'cloud-install-cli') {
     const provider = d.provider;
     toast(`Installing ${provider} CLI…`);
