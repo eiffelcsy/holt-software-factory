@@ -1303,57 +1303,121 @@ function renderWheel(acct) {
   </svg>`;
 }
 
+function modelColor(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.includes('antigravity') || n.includes('gemini')) return '#60a5fa';
+  if (n.includes('deepseek')) return '#34d399';
+  if (n.includes('codex') || n.includes('openai') || n.includes('gpt')) return '#f59e0b';
+  if (n.includes('claude')) return '#c084fc';
+  return '#a3a3a3';
+}
+
 function renderUsage() {
   const accounts = state.telemetry?.accounts || [];
-  const acct = accounts.find(a => a.name === state.usageAccount) || accounts[0] || null;
   const samples = state.telemetry?.samples || [];
   const cutoff = Date.now() - state.period * 86400 * 1000;
   const filtered = samples.filter(s => !s.at || new Date(s.at).getTime() >= cutoff);
   const totalInput = filtered.reduce((n, s) => n + (s.input || 0), 0);
   const totalOutput = filtered.reduce((n, s) => n + (s.output || 0), 0);
+  const totalTokens = totalInput + totalOutput;
   const totalCost = filtered.reduce((n, s) => n + (s.cost || 0), 0);
   const distinctRuns = new Set(filtered.map(s => s.run).filter(Boolean)).size;
   const routeStats = state.telemetry?.route_stats || [];
 
-  const buckets = Array.from({ length: Math.min(state.period === 1 ? 12 : state.period, 14) }, () => 0);
+  const acctTotals = new Map();
+  const modelNames = new Set();
+  for (const a of accounts) modelNames.add(a.name);
   for (const s of filtered) {
-    const age = Math.max(0, Date.now() - new Date(s.at).getTime());
-    const idx = Math.min(buckets.length - 1, Math.floor((1 - age / (state.period * 86400 * 1000)) * buckets.length));
-    if (idx >= 0) buckets[idx] += (s.input || 0) + (s.output || 0);
+    const key = s.account || 'unknown';
+    modelNames.add(key);
+    const cur = acctTotals.get(key) || { input: 0, output: 0, cost: 0, runs: new Set() };
+    cur.input += s.input || 0;
+    cur.output += s.output || 0;
+    cur.cost += s.cost || 0;
+    if (s.run) cur.runs.add(s.run);
+    acctTotals.set(key, cur);
   }
-  const maxB = Math.max(1, ...buckets);
+  const activeModels = [...modelNames].filter(m => m !== 'unknown' || acctTotals.has('unknown'));
 
-  return pageHead('Usage', 'Token volume, API spend, and first-pass rates across your models.', `<div class="periods" aria-label="Usage period">${[1, 7, 30].map(n => `<button type="button" class="${state.period === n ? 'selected' : ''}" data-period="${n}" aria-pressed="${state.period === n}">${n === 1 ? 'Today' : `${n} days`}</button>`).join('')}</div>`)
-    + `<section class="panel usage-hero">
-        ${renderWheel(acct)}
-        <div>
-          <span class="eyebrow">Your usage clock</span>
-          <h2 style="font-size:24px;font-weight:350;margin:10px 0">${acct ? esc(acct.name) : 'No accounts configured'}</h2>
-          <p class="quiet" style="font-size:12px;max-width:360px">Holt keeps the planner selective and your coding pool busy while protecting your personal reserve.</p>
-          <div class="wheel-legend"><span><i></i>Holt recorded activity</span><span><i style="background:#b9b1a0"></i>Personal reserve · ${Math.round((acct?.reserve || 0.3) * 100)}%</span></div>
-          ${accounts.length ? `<label class="sr-only" for="usage-provider">Account</label><select id="usage-provider" style="margin-top:16px">${accounts.map(a => `<option value="${esc(a.name)}" ${a.name === acct?.name ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : ''}
-        </div>
-        <div class="budget-info">
-          <span class="eyebrow">API spend (${state.period}d)</span>
-          <strong>$${totalCost.toFixed(2)}</strong>
-          <p>reported by configured APIs</p>
-          <button type="button" class="textbtn small" data-view="routing">Manage limits ↗</button>
-        </div>
-      </section>
-      <div class="between" style="margin-bottom:14px"><h2 style="font-size:14px">Connected allowances</h2><div class="periods">${[false, true].map(v => `<button type="button" data-allowance="${v}" class="${state.left === v ? 'selected' : ''}" aria-pressed="${state.left === v}">${v ? 'Remaining' : 'Used'}</button>`).join('')}</div></div>
-      <div class="allowances">${accounts.map(a => {
+  const bucketCount = Math.min(state.period === 1 ? 12 : state.period, 14);
+  const spanMs = state.period * 86400 * 1000;
+  const bucketMs = spanMs / bucketCount;
+  const nowMs = Date.now();
+  const buckets = Array.from({ length: bucketCount }, (_, idx) => {
+    const startMs = nowMs - spanMs + idx * bucketMs;
+    const d = new Date(startMs);
+    const label = state.period === 1
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    return { label, total: 0, byModel: {} };
+  });
+  for (const s of filtered) {
+    const t = s.at ? new Date(s.at).getTime() : nowMs;
+    const age = Math.max(0, nowMs - t);
+    const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((1 - age / spanMs) * bucketCount)));
+    const tok = (s.input || 0) + (s.output || 0);
+    const m = s.account || 'unknown';
+    buckets[idx].total += tok;
+    buckets[idx].byModel[m] = (buckets[idx].byModel[m] || 0) + tok;
+  }
+  const maxB = Math.max(1, ...buckets.map(b => b.total));
+
+  const stageOrder = ['build', 'blueprint', 'plan', 'review', 'kickoff', 'research', 'copilot'];
+  const stageMap = new Map();
+  for (const s of filtered) {
+    const st = String(s.stage || 'build').toLowerCase();
+    const cur = stageMap.get(st) || { stage: st, total: 0, input: 0, output: 0, runs: new Set(), byModel: {} };
+    const tok = (s.input || 0) + (s.output || 0);
+    const m = s.account || 'unknown';
+    cur.total += tok;
+    cur.input += s.input || 0;
+    cur.output += s.output || 0;
+    if (s.run) cur.runs.add(s.run);
+    cur.byModel[m] = (cur.byModel[m] || 0) + tok;
+    stageMap.set(st, cur);
+  }
+  const stageRows = [...stageMap.values()].sort((a, b) => {
+    const ia = stageOrder.indexOf(a.stage);
+    const ib = stageOrder.indexOf(b.stage);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return b.total - a.total;
+  });
+
+  return pageHead('Usage', 'Live model allowances, per-model token activity, and stage breakdown.', `<div class="periods" aria-label="Usage period">${[1, 7, 30].map(n => `<button type="button" class="${state.period === n ? 'selected' : ''}" data-period="${n}" aria-pressed="${state.period === n}">${n === 1 ? 'Today' : `${n} days`}</button>`).join('')}</div>`)
+    + `<div class="between" style="margin-bottom:12px">
+        <span class="eyebrow">Your usage clock · all connected models</span>
+        <div class="periods">${[false, true].map(v => `<button type="button" data-allowance="${v}" class="${state.left === v ? 'selected' : ''}" aria-pressed="${state.left === v}">${v ? 'Remaining' : 'Used'}</button>`).join('')}</div>
+      </div>
+      <div class="usage-clocks-grid">${accounts.map(a => {
         const wins = effectiveWindows(a);
         const live = a.provider_usage?.available === true;
-        return `<article class="panel allowance">
-        <div class="provider"><span class="letter">${esc(a.name.slice(0, 1).toUpperCase())}</span><div><strong>${esc(a.name)}</strong><small>${esc((a.agents || []).join(', ') || a.billing || 'account')}${a.provider_usage?.plan ? ` · ${esc(a.provider_usage.plan)}` : ''}</small></div></div>
-        ${wins.map(w => {
-          const val = state.left ? 100 - w.pct : w.pct;
-          return `<div class="meter-label"><span>${esc(w.name)} window</span><strong>${val}% ${state.left ? 'left' : 'used'}</strong></div><div class="meter ${w.live ? 'blue' : ''}"><i style="width:${val}%"></i></div><span class="meter-note">${esc(w.source)}${w.reset ? ` · resets ${fmtTime(w.reset)}` : ''}</span>`;
-        }).join('') || '<span class="meter-note">No rolling windows configured</span>'}
-        <footer>${live ? esc(a.provider_usage.source || 'Live CLI provider reading') : esc(a.provider_usage?.reason || 'Holt-only accounting')}</footer>
-      </article>`;
-      }).join('') || '<div class="panel pad empty">Connect a model in Models to track allowances.</div>'}</div>
-      <div class="summary-strip">
+        const tot = acctTotals.get(a.name) || { input: 0, output: 0, cost: 0, runs: new Set() };
+        const color = modelColor(a.name);
+        return `<article class="panel usage-model-card">
+          <div class="usage-model-top">
+            <div class="mini-wheel">${renderWheel(a)}</div>
+            <div style="min-width:0;flex:1">
+              <div class="flex" style="gap:7px;align-items:center">
+                <span class="model-swatch" style="background:${color}"></span>
+                <strong style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</strong>
+              </div>
+              <small class="muted" style="display:block;font-size:11px;margin-top:2px">${esc((a.agents || []).join(', ') || a.billing || 'account')}${a.provider_usage?.plan ? ` · ${esc(a.provider_usage.plan)}` : ''}</small>
+              <div class="mono" style="font-size:12px;margin-top:8px;color:var(--ink)">${fmtNum(tot.input + tot.output)} tok <span class="muted">(${tot.runs.size} runs)</span></div>
+              ${tot.cost > 0 ? `<div class="mono muted" style="font-size:11px">$${tot.cost.toFixed(3)} API spend</div>` : ''}
+            </div>
+          </div>
+          <div style="margin-top:12px">
+            ${wins.map(w => {
+              const val = state.left ? 100 - w.pct : w.pct;
+              return `<div class="meter-label"><span>${esc(w.name)} window</span><strong>${val}% ${state.left ? 'left' : 'used'}</strong></div><div class="meter ${w.live ? 'blue' : ''}"><i style="width:${val}%;background:${color}"></i></div><span class="meter-note">${esc(w.source)}${w.reset ? ` · resets ${fmtTime(w.reset)}` : ''}</span>`;
+            }).join('') || '<span class="meter-note">Uncapped / pay-as-you-go API</span>'}
+          </div>
+          <footer style="margin-top:10px;font-size:10px;color:var(--muted)">${live ? esc(a.provider_usage.source || 'Live CLI provider reading') : esc(a.provider_usage?.reason || 'Holt-recorded accounting')}</footer>
+        </article>`;
+      }).join('') || '<div class="panel pad empty">Connect a model in Models to track usage.</div>'}</div>
+      <div class="summary-strip" style="margin-top:18px">
         <div><span class="eyebrow">Runs with usage</span><strong>${distinctRuns}</strong><small>In selected period</small></div>
         <div><span class="eyebrow">Input tokens</span><strong>${fmtNum(totalInput)}</strong><small>Context + prompts</small></div>
         <div><span class="eyebrow">Output tokens</span><strong>${fmtNum(totalOutput)}</strong><small>Generated responses</small></div>
@@ -1361,17 +1425,62 @@ function renderUsage() {
       </div>
       <div class="split">
         <section class="panel pad">
-          <div class="between"><h3>Token activity</h3><span class="mono muted">${state.period === 1 ? 'TODAY' : `${state.period} DAYS`}</span></div>
-          <div class="usage-chart" role="img" aria-label="Token activity chart">${buckets.map(b => `<div style="--h:${Math.max(4, Math.round((b / maxB) * 100))}%"></div>`).join('')}</div>
-          <div class="chart-days"><span>START</span><span>MID</span><span>NOW</span></div>
+          <div class="between" style="flex-wrap:wrap;gap:8px">
+            <h3>Token activity by model</h3>
+            <div class="chart-legend">${activeModels.map(m => {
+              const t = acctTotals.get(m);
+              const sum = t ? t.input + t.output : 0;
+              return `<span class="legend-item"><i style="background:${modelColor(m)}"></i>${esc(m)} <span class="mono muted">${fmtNum(sum)}</span></span>`;
+            }).join('')}</div>
+          </div>
+          <div class="usage-chart stacked" role="img" aria-label="Token activity by model">${buckets.map(b => {
+            const pct = b.total ? Math.max(6, Math.round((b.total / maxB) * 100)) : 2;
+            const entries = Object.entries(b.byModel).filter(([, v]) => v > 0).sort((a, c) => c[1] - a[1]);
+            const segs = entries.map(([m, v]) => {
+              const share = Math.max(4, Math.round((v / Math.max(1, b.total)) * 100));
+              return `<span class="usage-seg" style="height:${share}%;background:${modelColor(m)}"></span>`;
+            }).join('');
+            const tipRows = entries.length
+              ? entries.map(([m, v]) => `<div class="tip-row"><span class="flex" style="gap:5px"><i style="background:${modelColor(m)}"></i>${esc(m)}</span><strong class="mono">${fmtNum(v)}</strong></div>`).join('')
+              : '<div class="muted" style="font-size:10px">No activity</div>';
+            return `<div class="usage-bar-col" tabindex="0">
+              <div class="usage-tooltip">
+                <div class="tip-head"><span>${esc(b.label)}</span><strong class="mono">${fmtNum(b.total)}</strong></div>
+                ${tipRows}
+              </div>
+              <div class="usage-bar-stack" style="height:${pct}%">${segs || '<span class="usage-seg empty"></span>'}</div>
+            </div>`;
+          }).join('')}</div>
+          <div class="chart-days"><span>${esc(buckets[0]?.label || 'START')}</span><span>${esc(buckets[Math.floor(buckets.length / 2)]?.label || 'MID')}</span><span>NOW</span></div>
         </section>
-        <section class="panel" style="overflow:hidden">
-          <div class="panel-head"><h3>First-pass rate by stage & model</h3></div>
-          <table class="usage-table"><thead><tr><th>Stage / Model</th><th>Runs</th><th>1st-pass</th><th>Tokens</th></tr></thead><tbody>
-            ${routeStats.map(s => `<tr><td>${esc(s.stage)} · ${esc(s.agent)}</td><td>${s.runs}</td><td>${s.runs ? Math.round((s.first_pass / s.runs) * 100) : 0}%</td><td>${fmtNum((s.input || 0) + (s.output || 0))}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No completed runs recorded yet.</td></tr>'}
-          </tbody></table>
+        <section class="panel pad">
+          <div class="between" style="margin-bottom:12px">
+            <h3>Breakdown by stage</h3>
+            <span class="mono muted">${fmtNum(totalTokens)} TOTAL</span>
+          </div>
+          ${stageRows.length ? `<div class="stage-breakdown">${stageRows.map(row => {
+            const pct = totalTokens ? Math.round((row.total / totalTokens) * 100) : 0;
+            const modelEntries = Object.entries(row.byModel).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+            return `<div class="stage-row">
+              <div class="between" style="margin-bottom:5px">
+                <div class="flex" style="gap:8px;align-items:center">
+                  <strong style="text-transform:capitalize;font-size:12.5px">${esc(row.stage)}</strong>
+                  <span class="mono muted" style="font-size:10px">${row.runs.size} run${row.runs.size === 1 ? '' : 's'}</span>
+                </div>
+                <span class="mono" style="font-size:11.5px">${fmtNum(row.total)} <span class="muted">(${pct}%)</span></span>
+              </div>
+              <div class="stage-bar">${modelEntries.map(([m, v]) => `<span style="width:${Math.max(2, (v / Math.max(1, row.total)) * 100)}%;background:${modelColor(m)}" title="${esc(m)}: ${fmtNum(v)}"></span>`).join('')}</div>
+              <div class="stage-models">${modelEntries.map(([m, v]) => `<span class="stage-model-chip"><i style="background:${modelColor(m)}"></i>${esc(m)}: <strong class="mono">${fmtNum(v)}</strong></span>`).join('')}</div>
+            </div>`;
+          }).join('')}</div>` : '<p class="muted" style="font-size:12px">No stage usage recorded in this period.</p>'}
         </section>
-      </div>`;
+      </div>
+      <section class="panel section-space" style="overflow:hidden">
+        <div class="panel-head"><h3>First-pass rate by stage &amp; model</h3></div>
+        <table class="usage-table"><thead><tr><th>Stage / Model</th><th>Runs</th><th>1st-pass</th><th>Input</th><th>Output</th><th>Total</th></tr></thead><tbody>
+          ${routeStats.map(s => `<tr><td><strong style="text-transform:capitalize">${esc(s.stage)}</strong> · ${esc(s.agent)}</td><td>${s.runs}</td><td>${s.runs ? Math.round((s.first_pass / s.runs) * 100) : 0}%</td><td class="mono">${fmtNum(s.input || 0)}</td><td class="mono">${fmtNum(s.output || 0)}</td><td class="mono">${fmtNum((s.input || 0) + (s.output || 0))}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No completed runs recorded yet.</td></tr>'}
+        </tbody></table>
+      </section>`;
 }
 
 function parseMarkdownSections(md) {
