@@ -37,13 +37,23 @@ irreversible:
   - app/src-tauri/Cargo.toml
 route:
   build:
-  - deepseek
+  - deepseek-v4-1flash
+  kickoff:
+  - antigravity
+  plan:
+  - antigravity
   prereview:
   - deepseek
+  prioritise:
+  - antigravity
+  research:
+  - antigravity
   review:
-  - claude:sonnet
+  - deepseek-v4-1flash
   review_guarded:
   - claude:opus
+  ui_build:
+  - antigravity
 git:
   merge: pr
   adapter: holt-host-github
