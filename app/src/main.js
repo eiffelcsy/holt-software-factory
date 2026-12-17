@@ -509,11 +509,30 @@ function renderFactory() {
   }
 
   const visibleItems = state.items.filter(i => !['parked', 'dropped'].includes(i.status));
+  const activePrepRun = projectRuns().find(r =>
+    ['kickoff', 'blueprint', 'direction'].includes(r.stage) &&
+    ['queued', 'starting', 'running', 'checking'].includes(r.status)
+  );
+  const prepBanner = activePrepRun ? (() => {
+    const latestEv = (state.telemetry?.events || []).find(ev => ev.run === activePrepRun.id && ev.detail);
+    const snippet = latestEv ? String(latestEv.detail).replace(/^\[(think|tool:[^\]]+)\]\s*/, '').slice(0, 120) : (activePrepRun.summary || 'Thinking…');
+    const title = activePrepRun.stage === 'kickoff' ? 'Designing Kickoff Proposal' : activePrepRun.stage === 'blueprint' ? 'Writing Architecture Blueprint & UI Spec' : 'Drafting Direction';
+    return `<div class="panel pad" style="margin-bottom:10px;border-left:3px solid var(--blue);flex:none">
+      <div class="between" style="gap:10px;align-items:center">
+        <span class="inline mono blue" style="font-size:11.5px"><span class="dot blue live"></span><strong>${title}</strong> · ${esc(activePrepRun.agent || routeModel('plan'))} · <span data-live-since="${esc(activePrepRun.started || '')}">${fmtDur(activePrepRun.started, null)}</span></span>
+        <div class="flex" style="gap:6px">
+          <button type="button" class="small subtle" data-action="open-run" data-id="${activePrepRun.id}">Live log ↗</button>
+          <button type="button" class="small danger" data-action="stop-run" data-id="${activePrepRun.id}">Cancel</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(snippet)}</div>
+    </div>`;
+  })() : '';
 
   return topBar
     + `<div class="factory-layout ${state.railOpen ? '' : 'rail-collapsed'}">
         <section class="workspace">
-          ${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
+          ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
         </section>
         ${state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
           <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
@@ -1185,7 +1204,7 @@ function renderNext() {
       <h2 style="margin-top:8px">${r.stage === 'kickoff' ? 'Architect is scoping your features, phases, and UI style…' : 'Architect is writing the full blueprint & UI spec…'}</h2>
       <p class="muted" style="margin-top:6px;font-size:12px">${esc(snippet)}</p>
       <div class="actions" style="margin-top:12px">
-        <button type="button" class="small subtle" data-action="open-drawer-tab" data-drawer-tab="live" data-id="${r.id}">Watch live thinking ▾</button>
+        <button type="button" class="small subtle" data-action="open-run" data-id="${r.id}">View live log ↗</button>
         <button type="button" class="small danger" data-action="stop-run" data-id="${r.id}">Cancel</button>
       </div>
     </article>`;
