@@ -688,6 +688,15 @@ pub fn execute(
              - {{\"type\":\"propose_wave\"}} — trigger the 4-lens next-wave critic\n\
              - {{\"type\":\"pause_project\"}} / {{\"type\":\"resume_project\"}} — pause or resume autonomous work\n\
              - {{\"type\":\"start_dev_server\"}} — start the project's local dev server\n\
+             - {{\"type\":\"open_browser\"}} — start the project's dev server (if needed) and open it in the user's browser\n\
+             - {{\"type\":\"browser_test\",\"viewport\":\"1280,800\",\"actions\":[{{\"type\":\"click\",\"selector\":\"#btn-new\"}},{{\"type\":\"type\",\"selector\":\"#f-title\",\"text\":\"Hi\"}}]}} — interactive headless Chrome computer-use test (click/type/press/drag/wait/eval/screenshot + checks JS console errors, failed HTTP requests, and horizontal overflow)\n\
+             - {{\"type\":\"set_target_branch\",\"branch\":\"feat/my-branch\"}} — create/switch git target branch so all Holt merges go to that branch instead of main\n\
+             - {{\"type\":\"git_push\"}} — push the project's target branch to origin on GitHub\n\
+             - {{\"type\":\"create_pr\",\"title\":\"...\",\"body\":\"...\"}} — open a GitHub Pull Request for the current target branch\n\
+             - {{\"type\":\"set_routing\",\"stage\":\"build\",\"models\":[\"deepseekv4-1-flash\",\"antigravity\"]}} — change which model(s) handle kickoff, plan, ui_build, build, review, or research\n\
+             - {{\"type\":\"toggle_model\",\"agent\":\"deepseekv4-1-flash\",\"enabled\":true}} — enable or disable a model in machine setup\n\
+             - {{\"type\":\"set_workflow\",\"profile\":\"web\",\"recipe\":\"fast\"}} — update project workflow profile or recipe\n\
+             - {{\"type\":\"redo_kickoff\",\"pitch\":\"Updated app pitch\"}} — re-run kickoff & re-scope the app from scratch\n\
              - {{\"type\":\"run_command\",\"command\":\"npm test\",\"label\":\"Run tests\"}} — run a shell command in the Terminal drawer\n\
              - {{\"type\":\"save_memory\",\"note\":\"Durable preference or rule\"}} — save a rule to .factory/memory.md\n\
              Return ONLY one JSON object in this shape, with no other keys: {}\n{retry}Do not edit files directly in the worktree — use `actions` to trigger Foreman changes and builds.\n\
@@ -1957,6 +1966,250 @@ fn execute_one_copilot_action(
             std::fs::write(&mem_path, existing)?;
             super::run::commit(repo, "Copilot: save project memory", &[".factory"])?;
             Ok(format!("Saved to project memory: {note}"))
+        }
+        "open_browser" => {
+            let cfg = ProjectConfig::load(repo).ok();
+            let cmd = cfg
+                .as_ref()
+                .and_then(|c| c.preview.as_ref())
+                .map(|pv| pv.command.as_str());
+            let url = cfg
+                .as_ref()
+                .and_then(|c| c.preview.as_ref())
+                .and_then(|pv| pv.url.as_deref());
+            let proc_val = core
+                .processes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
+                .start_dev_server(project, repo, cmd, url)?;
+            let shown_url = proc_val["url"].as_str().unwrap_or("").to_string();
+            ensure!(!shown_url.is_empty(), "dev server URL not available yet");
+            let _ = std::process::Command::new("open").arg(&shown_url).spawn();
+            Ok(format!("Opened {shown_url} in browser"))
+        }
+        "browser_test" => {
+            const CDP_JS: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
+            let script_path = std::env::temp_dir().join("holt-browser-cdp.mjs");
+            std::fs::write(&script_path, CDP_JS)?;
+            let mut spec = json!({
+                "cwd": repo.display().to_string(),
+                "viewport": act["viewport"].as_str().unwrap_or("1280,800"),
+                "actions": act["actions"].as_array().cloned().unwrap_or_default(),
+            });
+            if let Some(u) = act["url"].as_str() {
+                spec["url"] = json!(u);
+            }
+            if let Some(sc) = act["start_command"].as_str() {
+                spec["start_command"] = json!(sc);
+            }
+            let mut child = std::process::Command::new("node")
+                .arg(&script_path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .context("spawn node for browser_test")?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(spec.to_string().as_bytes());
+            }
+            let out = child.wait_with_output()?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let parsed: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
+            let ok = parsed["ok"].as_bool().unwrap_or(false);
+            let errs = parsed["consoleErrors"].as_array().map(|a| a.len()).unwrap_or(0);
+            let fails = parsed["failedRequests"].as_array().map(|a| a.len()).unwrap_or(0);
+            let overflow = parsed["overflowX"].as_bool().unwrap_or(false);
+            let title = parsed["title"].as_str().unwrap_or("");
+            Ok(format!(
+                "Browser test {}: title=\"{title}\", consoleErrors={errs}, failedRequests={fails}, overflowX={overflow}",
+                if ok { "PASSED" } else { "ISSUES FOUND" }
+            ))
+        }
+        "set_target_branch" => {
+            let branch = act["branch"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("branch name required")?;
+            ensure!(
+                !branch.contains("..")
+                    && !branch.starts_with('-')
+                    && branch
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '.')),
+                "invalid branch name"
+            );
+            let lock = core.repo_lock(project)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            ensure!(
+                super::run::source_status(repo)?.trim().is_empty(),
+                "commit or stash uncommitted changes before switching branch"
+            );
+            let exists = git::git(repo, &["show-ref", "--verify", &format!("refs/heads/{branch}")]).is_ok();
+            if exists {
+                git::git(repo, &["switch", branch])?;
+            } else {
+                git::git(repo, &["switch", "-c", branch])?;
+            }
+            let cfg_path = repo.join(crate::config::PATH);
+            if cfg_path.is_file() {
+                let raw = std::fs::read_to_string(&cfg_path)?;
+                let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
+                if let Some(map) = doc.as_mapping_mut() {
+                    let mut gm = map
+                        .get(serde_yaml_ng::Value::String("git".into()))
+                        .and_then(|v| v.as_mapping())
+                        .cloned()
+                        .unwrap_or_default();
+                    gm.insert(
+                        serde_yaml_ng::Value::String("target_branch".into()),
+                        serde_yaml_ng::Value::String(branch.into()),
+                    );
+                    map.insert(
+                        serde_yaml_ng::Value::String("git".into()),
+                        serde_yaml_ng::Value::Mapping(gm),
+                    );
+                    records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
+                    let _ = super::run::commit(repo, &format!("Copilot: set target branch to {branch}"), &[crate::config::PATH]);
+                }
+            }
+            core.notify();
+            Ok(format!("Switched target branch to `{branch}`"))
+        }
+        "git_push" => {
+            let lock = core.repo_lock(project)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let target = crate::config::target_branch(repo);
+            let out = git::git(repo, &["push", "-u", "origin", &target])
+                .or_else(|_| git::git(repo, &["push"]))?;
+            Ok(format!("Pushed `{target}` to origin ({})", out.trim()))
+        }
+        "create_pr" => {
+            let title = act["title"].as_str().unwrap_or("Holt updates");
+            let body = act["body"].as_str().unwrap_or("Automated changes built by Holt.");
+            let out = std::process::Command::new("gh")
+                .args(["pr", "create", "--title", title, "--body", body])
+                .current_dir(repo)
+                .output()
+                .context("run gh pr create")?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            ensure!(out.status.success(), "gh pr create failed: {stderr}");
+            Ok(format!("Opened PR: {stdout}"))
+        }
+        "set_routing" => {
+            let stage_name = act["stage"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("stage required")?;
+            let models: Vec<String> = act["models"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .context("models array required")?;
+            let lock = core.repo_lock(project)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            super::owner::clean_main(repo)?;
+            let cfg_path = repo.join(crate::config::PATH);
+            let raw = std::fs::read_to_string(&cfg_path)?;
+            let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
+            let map = doc.as_mapping_mut().context("config root mapping")?;
+            let mut route_map = map
+                .get(serde_yaml_ng::Value::String("route".into()))
+                .and_then(|v| v.as_mapping())
+                .cloned()
+                .unwrap_or_default();
+            route_map.insert(
+                serde_yaml_ng::Value::String(stage_name.into()),
+                serde_yaml_ng::Value::Sequence(
+                    models.iter().cloned().map(serde_yaml_ng::Value::String).collect(),
+                ),
+            );
+            map.insert(
+                serde_yaml_ng::Value::String("route".into()),
+                serde_yaml_ng::Value::Mapping(route_map),
+            );
+            records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
+            let _ = super::run::commit(repo, &format!("Copilot: route {stage_name}"), &[crate::config::PATH]);
+            core.notify();
+            Ok(format!("Updated `{stage_name}` route to [{}]", models.join(", ")))
+        }
+        "toggle_model" => {
+            let agent_name = act["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("agent name required")?;
+            let enabled = act["enabled"].as_bool().unwrap_or(true);
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("machine lock"))?;
+            let mut machine = MachineConfig::load(&core.home)?;
+            let agent = machine
+                .agents
+                .get_mut(agent_name)
+                .context("unknown agent")?;
+            agent.enabled = enabled;
+            machine.save(&core.home)?;
+            core.notify();
+            Ok(format!(
+                "{} model `{agent_name}`",
+                if enabled { "Enabled" } else { "Disabled" }
+            ))
+        }
+        "set_workflow" => {
+            let lock = core.repo_lock(project)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            super::owner::clean_main(repo)?;
+            let cfg_path = repo.join(crate::config::PATH);
+            let raw = std::fs::read_to_string(&cfg_path)?;
+            let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
+            let map = doc.as_mapping_mut().context("config root mapping")?;
+            let mut wf = map
+                .get(serde_yaml_ng::Value::String("workflow".into()))
+                .and_then(|v| v.as_mapping())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(prof) = act["profile"].as_str() {
+                wf.insert(
+                    serde_yaml_ng::Value::String("profile".into()),
+                    serde_yaml_ng::Value::String(prof.into()),
+                );
+            }
+            if let Some(rec) = act["recipe"].as_str() {
+                wf.insert(
+                    serde_yaml_ng::Value::String("default_recipe".into()),
+                    serde_yaml_ng::Value::String(rec.into()),
+                );
+            }
+            map.insert(
+                serde_yaml_ng::Value::String("workflow".into()),
+                serde_yaml_ng::Value::Mapping(wf),
+            );
+            records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
+            let _ = super::run::commit(repo, "Copilot: update workflow settings", &[crate::config::PATH]);
+            core.notify();
+            Ok("Updated project workflow settings".into())
+        }
+        "redo_kickoff" => {
+            let pitch = act["pitch"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("pitch required")?;
+            let run_id = enqueue_owner(
+                core,
+                project,
+                "@kickoff",
+                "kickoff",
+                &json!({"pitch": pitch, "redo": true}),
+            )?;
+            Ok(format!("Restarted kickoff (run #{run_id})"))
         }
         other => anyhow::bail!("unsupported copilot action: {other}"),
     }
