@@ -407,6 +407,7 @@ function renderFactory() {
       ${activeServer
         ? `<button type="button" class="small subtle dev-play-btn live" data-action="open-external-url" data-url="${esc(activeServer.url)}" title="Open dev server (${esc(activeServer.url)})">↗</button><button type="button" class="small danger dev-play-btn" data-action="stop-term-proc" data-id="${activeServer.id}" title="Stop dev server">■</button>`
         : `<button type="button" class="small subtle dev-play-btn" data-action="start-dev-server" title="Start dev server">${icon('play')}</button>`}
+      <button type="button" class="small subtle" data-action="open-deploy" title="One-click deploy & cloud databases (Cloudflare, Vercel, Supabase, Neon, Postgres)">${icon('external')} Deploy</button>
       <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
       <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
       <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
@@ -2467,6 +2468,51 @@ async function handleAction(el) {
     showModal('What would you like to build?', `<p class="quiet" style="font-size:12px;margin-bottom:16px">Describe the outcome. Holt relates it to your direction and breaks it into small, fast steps.</p><form id="idea-form"><label class="field"><span>Your idea</span><input name="title" required maxlength="160" placeholder="Add keyboard shortcuts to the editor…" autofocus></label><label class="field"><span>Context (optional)</span><textarea name="body" rows="4" placeholder="Who is it for? Any constraints?"></textarea></label><button type="submit" class="primary small">Create idea ${icon('arrow')}</button></form>`);
   } else if (a === 'open-checkpoints') {
     await openCheckpointsModal();
+  } else if (a === 'open-deploy') {
+    await openDeployModal();
+  } else if (a === 'cloud-install-cli') {
+    const provider = d.provider;
+    toast(`Installing ${provider} CLI…`);
+    try {
+      const res = await api('install_cloud_cli', { provider });
+      toast(res.message || `Installed ${provider} CLI`);
+      await openDeployModal();
+    } catch (e) {
+      toast(e.message || e);
+    }
+  } else if (a === 'cloud-deploy') {
+    const provider = d.provider;
+    const prod = Boolean($('#deploy-prod-toggle')?.checked);
+    const outEl = $('#deploy-status-out');
+    if (outEl) { outEl.hidden = false; outEl.innerHTML = `<span class="mono muted">Deploying to ${esc(provider)}…</span>`; }
+    try {
+      const res = await api('deploy_project', { project: state.project, provider, prod });
+      if (res.url) {
+        if (outEl) outEl.innerHTML = `<div class="between" style="gap:8px"><span class="green">Live on ${esc(provider)}: <strong>${esc(res.url)}</strong></span><button type="button" class="small primary" data-action="open-external-url" data-url="${esc(res.url)}">Open ↗</button></div>`;
+        toast(`Deployed live: ${res.url}`);
+      } else {
+        if (outEl) outEl.innerHTML = `<span class="green">${esc(res.output || 'Deployed!')}</span>`;
+        toast(`Deployed to ${provider}`);
+      }
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (outEl) outEl.innerHTML = `<span class="red">${esc(msg)}</span>`;
+      toast(msg);
+    }
+  } else if (a === 'cloud-provision-db') {
+    const provider = d.provider;
+    const outEl = $('#deploy-status-out');
+    if (outEl) { outEl.hidden = false; outEl.innerHTML = `<span class="mono muted">Connecting ${esc(provider)}…</span>`; }
+    try {
+      const res = await api('provision_db', { project: state.project, provider });
+      if (outEl) outEl.innerHTML = `<span class="${res.ok ? 'green' : 'amber'}">${esc(res.message || 'Done')}</span>`;
+      toast(res.message || `${provider} ready`);
+      if (res.ok) await openDeployModal();
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (outEl) outEl.innerHTML = `<span class="red">${esc(msg)}</span>`;
+      toast(msg);
+    }
   } else if (a === 'restore-checkpoint') {
     const sha = d.commit;
     await api('restore_checkpoint', { project: state.project, commit: sha });
@@ -3209,6 +3255,52 @@ async function uploadImageAttachment(file, target) {
   }
 }
 
+async function openDeployModal() {
+  if (!state.project) { toast('Select a project first.'); return; }
+  try {
+    const status = await api('cloud_tools_status', { project: state.project });
+    const tools = status?.tools || [];
+    const hosts = tools.filter(t => t.kind === 'host');
+    const dbs = tools.filter(t => t.kind === 'db');
+    const renderCard = (t) => {
+      const actionBtn = t.installed
+        ? (t.kind === 'host'
+            ? `<button type="button" class="small primary" data-action="cloud-deploy" data-provider="${esc(t.id)}">Deploy ↗</button>`
+            : `<button type="button" class="small primary" data-action="cloud-provision-db" data-provider="${esc(t.id)}">Connect</button>`)
+        : `<button type="button" class="small subtle" data-action="cloud-install-cli" data-provider="${esc(t.id)}" title="${esc(t.install_cmd)}">Install CLI</button>`;
+      return `
+        <div class="panel pad" style="margin-bottom:8px">
+          <div class="between" style="gap:10px;align-items:center">
+            <div style="min-width:0">
+              <div class="flex" style="gap:8px;align-items:center">
+                <strong>${esc(t.name)}</strong>
+                ${t.installed ? tag('Ready', 'green') : tag('Not installed')}
+              </div>
+              <small class="muted" style="display:block;margin-top:3px">${esc(t.desc)}</small>
+              ${!t.installed ? `<small class="mono muted" style="font-size:10px;display:block;margin-top:2px">Setup: ${esc(t.install_cmd)} &amp;&amp; ${esc(t.login_cmd)}</small>` : ''}
+            </div>
+            ${actionBtn}
+          </div>
+        </div>`;
+    };
+    showModal(`Deploy & Cloud · ${state.project}`, `
+      <div id="deploy-status-out" class="panel pad" hidden style="margin-bottom:12px;font-size:12px"></div>
+      <div class="between" style="margin-bottom:8px">
+        <span class="mono muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.06em">Host &amp; Deploy (Live URL)</span>
+        <label class="inline mono muted" style="font-size:11px;cursor:pointer"><input id="deploy-prod-toggle" type="checkbox" style="width:auto"> Production</label>
+      </div>
+      ${hosts.map(renderCard).join('')}
+      <div class="between" style="margin:14px 0 8px">
+        <span class="mono muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.06em">Hosted Database &amp; Backend</span>
+        ${status?.has_database_url ? tag('DATABASE_URL set', 'green') : ''}
+      </div>
+      ${dbs.map(renderCard).join('')}
+    `, `<button type="button" class="small" data-action="close-modal">Close</button>`);
+  } catch (e) {
+    toast(e.message || e);
+  }
+}
+
 async function openCheckpointsModal() {
   if (!state.project) { toast('Select a project first.'); return; }
   try {
@@ -3249,6 +3341,7 @@ function paletteEntries(q) {
   const entries = [
     { label: 'Project Copilot (Whole project)', meta: '⌘/', attrs: 'data-feature="__copilot__" data-action="close-modal"' },
     { label: 'New idea / feature', meta: 'Factory', attrs: 'data-action="idea"' },
+    { label: 'Deploy & Cloud (Cloudflare, Vercel, Supabase, Neon, Postgres)', meta: 'Ship', attrs: 'data-action="open-deploy"' },
     { label: 'Checkpoints (Time-travel restore)', meta: 'Versions', attrs: 'data-action="open-checkpoints"' },
     { label: 'Propose next wave of improvements', meta: '4-Lens Critic', attrs: 'data-action="propose-wave"' },
     { label: 'Start local dev server', meta: 'Preview', attrs: 'data-action="start-dev-server"' },

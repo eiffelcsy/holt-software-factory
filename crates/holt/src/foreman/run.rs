@@ -1091,6 +1091,9 @@ pub fn execute(
                 "wrangler *".into(),
                 "flyctl *".into(),
                 "supabase *".into(),
+                "neonctl *".into(),
+                "psql *".into(),
+                "createdb *".into(),
             ],
         },
         caps: Caps {

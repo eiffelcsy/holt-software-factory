@@ -285,6 +285,161 @@ fn project(core: &Foreman, p: &Value) -> Result<(String, PathBuf)> {
     let path = core.store()?.project_path(&name)?;
     Ok((name, path))
 }
+pub(crate) fn provision_database(
+    core: &Foreman,
+    name: &str,
+    path: &Path,
+    provider: &str,
+) -> Result<Value> {
+    let ensure_gitignore_env = |dir: &Path| {
+        let gi = dir.join(".gitignore");
+        let existing = std::fs::read_to_string(&gi).unwrap_or_default();
+        if !existing.lines().any(|l| l.trim() == ".env") {
+            let mut next = existing;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(".env\n");
+            let _ = std::fs::write(&gi, next);
+        }
+    };
+    let write_database_url = |dir: &Path, db_url: &str| -> Result<()> {
+        ensure_gitignore_env(dir);
+        let env_path = dir.join(".env");
+        let existing = std::fs::read_to_string(&env_path).unwrap_or_default();
+        let mut lines: Vec<String> = existing
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("DATABASE_URL="))
+            .map(String::from)
+            .collect();
+        lines.push(format!("DATABASE_URL={db_url}"));
+        std::fs::write(&env_path, format!("{}\n", lines.join("\n")))?;
+        Ok(())
+    };
+    match provider {
+        "supabase" => {
+            if !path.join("supabase/config.toml").is_file() {
+                let init = std::process::Command::new("supabase")
+                    .args(["init"])
+                    .current_dir(path)
+                    .output()
+                    .context("run supabase init (install via `brew install supabase/tap/supabase`)")?;
+                ensure!(
+                    init.status.success(),
+                    "supabase init failed: {}",
+                    String::from_utf8_lossy(&init.stderr).trim()
+                );
+            }
+            let push = std::process::Command::new("supabase")
+                .args(["db", "push"])
+                .current_dir(path)
+                .output()
+                .context("run supabase db push")?;
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&push.stdout),
+                String::from_utf8_lossy(&push.stderr)
+            );
+            if push.status.success() {
+                core.store()?.event(Some(name), "provision_db", "supabase db push succeeded")?;
+                Ok(json!({"ok": true, "provider": "supabase", "message": "Supabase schema pushed successfully.", "output": combined.trim().chars().take(600).collect::<String>()}))
+            } else {
+                Ok(json!({
+                    "ok": false,
+                    "provider": "supabase",
+                    "message": "Supabase initialized locally. Link a hosted project once with `supabase login && supabase link` to push live.",
+                    "output": combined.trim().chars().take(500).collect::<String>()
+                }))
+            }
+        }
+        "neon" | "neonctl" => {
+            let conn = std::process::Command::new("neonctl")
+                .args(["connection-string"])
+                .current_dir(path)
+                .output()
+                .context("run neonctl (install via `npm i -g neonctl && neonctl auth`)")?;
+            let db_url = if conn.status.success() {
+                String::from_utf8_lossy(&conn.stdout).trim().to_string()
+            } else {
+                let create = std::process::Command::new("neonctl")
+                    .args(["projects", "create", "--name", name, "--output", "json"])
+                    .current_dir(path)
+                    .output()
+                    .context("run neonctl projects create")?;
+                ensure!(
+                    create.status.success(),
+                    "neonctl failed (run `neonctl auth` first): {}",
+                    String::from_utf8_lossy(&create.stderr).trim()
+                );
+                let parsed: Value = serde_json::from_slice(&create.stdout).unwrap_or(Value::Null);
+                parsed["connection_uris"][0]["connection_uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            };
+            ensure!(!db_url.is_empty(), "Neon did not return a connection string; run `neonctl auth` first.");
+            write_database_url(path, &db_url)?;
+            core.store()?.event(Some(name), "provision_db", "Neon Postgres DATABASE_URL written to .env")?;
+            Ok(json!({
+                "ok": true,
+                "provider": "neon",
+                "message": "Neon serverless Postgres connected — DATABASE_URL written to gitignored .env"
+            }))
+        }
+        "postgres" | "psql" => {
+            let db_name: String = format!(
+                "holt_{}",
+                name.chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                    .collect::<String>()
+            );
+            let existing_url = std::fs::read_to_string(path.join(".env"))
+                .ok()
+                .and_then(|t| {
+                    t.lines()
+                        .find_map(|l| l.trim().strip_prefix("DATABASE_URL=").map(String::from))
+                });
+            let db_url = if let Some(u) = existing_url {
+                u
+            } else {
+                let _ = std::process::Command::new("createdb").arg(&db_name).output();
+                let u = format!("postgres://localhost/{db_name}");
+                write_database_url(path, &u)?;
+                u
+            };
+            let schema = [path.join("schema.sql"), path.join("db/schema.sql"), path.join("sql/schema.sql")]
+                .into_iter()
+                .find(|f| f.is_file());
+            let mut applied = false;
+            if let Some(sf) = schema {
+                let out = std::process::Command::new("psql")
+                    .arg(&db_url)
+                    .arg("-f")
+                    .arg(&sf)
+                    .output()
+                    .context("run psql (install via `brew install postgresql@16`)")?;
+                ensure!(
+                    out.status.success(),
+                    "psql schema apply failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                applied = true;
+            }
+            core.store()?.event(Some(name), "provision_db", &format!("Postgres ready ({db_name})"))?;
+            Ok(json!({
+                "ok": true,
+                "provider": "postgres",
+                "message": if applied {
+                    format!("Postgres connected ({db_name}) and schema.sql applied; DATABASE_URL saved to .env.")
+                } else {
+                    format!("Postgres ready ({db_name}); DATABASE_URL saved to gitignored .env.")
+                }
+            }))
+        }
+        _ => anyhow::bail!("unsupported database provider `{provider}` (use supabase, neon, or postgres)"),
+    }
+}
+
 pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
     match method {
         "ui_snapshot" => ui::snapshot(core, required(p, "project")?),
@@ -2811,6 +2966,133 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             ensure!(out.status.success(), "gh pr create failed: {stderr}");
             core.store()?.event(Some(&name), "pr_created", &stdout)?;
             Ok(json!({"url": stdout}))
+        }
+        "cloud_tools_status" => {
+            let has_bin = |bin: &str| {
+                std::process::Command::new("which")
+                    .arg(bin)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            let proj_path = p["project"]
+                .as_str()
+                .and_then(|n| core.store().ok()?.project_path(n).ok());
+            let has_env_db = proj_path
+                .as_ref()
+                .and_then(|dir| std::fs::read_to_string(dir.join(".env")).ok())
+                .is_some_and(|t| t.contains("DATABASE_URL="));
+            Ok(json!({
+                "tools": [
+                    {"id": "cloudflare", "name": "Cloudflare", "kind": "host", "cli": "wrangler", "installed": has_bin("wrangler"), "install_cmd": "npm i -g wrangler", "login_cmd": "wrangler login", "desc": "Deploy static sites & Workers to Cloudflare Pages/Workers"},
+                    {"id": "vercel", "name": "Vercel", "kind": "host", "cli": "vercel", "installed": has_bin("vercel"), "install_cmd": "npm i -g vercel", "login_cmd": "vercel login", "desc": "Instant preview & production URLs for web & Node apps"},
+                    {"id": "supabase", "name": "Supabase", "kind": "db", "cli": "supabase", "installed": has_bin("supabase"), "install_cmd": "brew install supabase/tap/supabase", "login_cmd": "supabase login", "desc": "Hosted Postgres, Auth, Storage & Edge Functions"},
+                    {"id": "neon", "name": "Neon", "kind": "db", "cli": "neonctl", "installed": has_bin("neonctl"), "install_cmd": "npm i -g neonctl", "login_cmd": "neonctl auth", "desc": "Serverless Postgres with instant branches & DATABASE_URL"},
+                    {"id": "postgres", "name": "Postgres", "kind": "db", "cli": "psql", "installed": has_bin("psql"), "install_cmd": "brew install postgresql@16", "login_cmd": "brew services start postgresql@16", "desc": "Local or remote PostgreSQL via DATABASE_URL & schema.sql"}
+                ],
+                "has_database_url": has_env_db
+            }))
+        }
+        "install_cloud_cli" => {
+            let provider = required(p, "provider")?.to_ascii_lowercase();
+            let (cmd, login_hint) = match provider.as_str() {
+                "cloudflare" | "wrangler" => ("npm i -g wrangler", "wrangler login"),
+                "vercel" => ("npm i -g vercel", "vercel login"),
+                "supabase" => ("brew install supabase/tap/supabase", "supabase login"),
+                "neon" | "neonctl" => ("npm i -g neonctl", "neonctl auth"),
+                "postgres" | "psql" => ("brew install postgresql@16", "brew services start postgresql@16"),
+                _ => anyhow::bail!("unknown cloud provider `{provider}`"),
+            };
+            let out = std::process::Command::new("sh")
+                .args(["-c", cmd])
+                .output()
+                .context("install cloud CLI")?;
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            ensure!(
+                out.status.success(),
+                "install failed (`{cmd}`): {}",
+                combined.trim().chars().take(400).collect::<String>()
+            );
+            Ok(json!({
+                "ok": true,
+                "provider": provider,
+                "login_cmd": login_hint,
+                "message": format!("Installed {provider} CLI. Run `{login_hint}` once in Terminal if not signed in yet.")
+            }))
+        }
+        "deploy_project" => {
+            let (name, path) = project(core, p)?;
+            let provider = p["provider"].as_str().unwrap_or("vercel").to_ascii_lowercase();
+            let prod = p["prod"].as_bool().unwrap_or(false);
+            let out = match provider.as_str() {
+                "cloudflare" | "wrangler" => {
+                    if path.join("wrangler.toml").is_file() || path.join("wrangler.jsonc").is_file() {
+                        std::process::Command::new("wrangler")
+                            .args(["deploy"])
+                            .current_dir(&path)
+                            .output()
+                            .context("run wrangler deploy (install with `npm i -g wrangler && wrangler login`)")?
+                    } else {
+                        let pub_dir = if path.join("dist").is_dir() {
+                            "dist"
+                        } else if path.join("public").is_dir() {
+                            "public"
+                        } else {
+                            "."
+                        };
+                        std::process::Command::new("wrangler")
+                            .args(["pages", "deploy", pub_dir, "--project-name", &name])
+                            .current_dir(&path)
+                            .output()
+                            .context("run wrangler pages deploy (install with `npm i -g wrangler && wrangler login`)")?
+                    }
+                }
+                "vercel" => {
+                    let mut args = vec!["--yes"];
+                    if prod {
+                        args.push("--prod");
+                    }
+                    std::process::Command::new("vercel")
+                        .args(&args)
+                        .current_dir(&path)
+                        .output()
+                        .context("run vercel (install with `npm i -g vercel && vercel login`)")?
+                }
+                _ => anyhow::bail!("unsupported deploy host `{provider}` (use cloudflare or vercel)"),
+            };
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            ensure!(
+                out.status.success(),
+                "{provider} deploy failed: {}",
+                combined.trim().chars().take(500).collect::<String>()
+            );
+            let live_url = combined
+                .split_whitespace()
+                .rev()
+                .find(|tok| tok.starts_with("https://"))
+                .map(|s| s.trim_end_matches(['.', ',', ')', ']']).to_string());
+            let detail = live_url
+                .clone()
+                .unwrap_or_else(|| combined.trim().chars().take(240).collect());
+            core.store()?.event(Some(&name), "deploy", &format!("{provider}: {detail}"))?;
+            Ok(json!({
+                "ok": true,
+                "provider": provider,
+                "url": live_url,
+                "output": combined.trim().chars().take(800).collect::<String>()
+            }))
+        }
+        "provision_db" => {
+            let (name, path) = project(core, p)?;
+            let provider = p["provider"].as_str().unwrap_or("postgres").to_ascii_lowercase();
+            provision_database(core, &name, &path, &provider)
         }
         "project_workflow" => {
             let (_name, path) = project(core, p)?;

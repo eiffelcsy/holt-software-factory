@@ -696,6 +696,7 @@ pub fn execute(
              - {{\"type\":\"create_pr\",\"title\":\"...\",\"body\":\"...\"}} — open a GitHub Pull Request for the current target branch\n\
              - {{\"type\":\"fetch_ci_logs\"}} — fetch the latest failing GitHub Actions CI run logs via `gh` so you can diagnose and fix CI failures\n\
              - {{\"type\":\"deploy\",\"provider\":\"auto\",\"prod\":false}} — deploy the app to a live preview/prod URL via installed CLI (`vercel`, `wrangler` for Cloudflare Pages/Workers, or `flyctl`)\n\
+             - {{\"type\":\"provision_db\",\"provider\":\"neon\"}} — provision & connect a hosted/local database (`supabase`, `neon`, or `postgres`) and write `DATABASE_URL` to gitignored `.env`\n\
              - {{\"type\":\"set_routing\",\"stage\":\"build\",\"models\":[\"deepseekv4-1-flash\",\"antigravity\"]}} — change which model(s) handle kickoff, plan, ui_build, build, review, or research\n\
              - {{\"type\":\"toggle_model\",\"agent\":\"deepseekv4-1-flash\",\"enabled\":true}} — enable or disable a model in machine setup\n\
              - {{\"type\":\"set_workflow\",\"profile\":\"web\",\"recipe\":\"fast\"}} — update project workflow profile or recipe\n\
@@ -2301,6 +2302,14 @@ fn execute_one_copilot_action(
                     combined.trim().chars().take(400).collect::<String>()
                 );
             }
+        }
+        "provision_db" => {
+            let provider = act["provider"].as_str().unwrap_or("postgres").to_ascii_lowercase();
+            let res = crate::api::provision_database(core, project, repo, &provider)?;
+            Ok(res["message"]
+                .as_str()
+                .unwrap_or("Database provisioning finished")
+                .to_string())
         }
         "set_routing" => {
             let stage_name = act["stage"]
