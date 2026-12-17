@@ -496,16 +496,14 @@ function renderFactory() {
   const ideasCount = state.items.filter(i => itemStage(i) === 'idea').length;
   const readyCount = state.items.filter(i => itemStage(i) === 'ready').length;
   const rightControls = `
-    <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Working autonomously'}</span>
-    <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
-    <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
-    <button type="button" class="small ${isPaused() ? 'primary' : 'subtle'}" data-action="toggle-project">${icon(isPaused() ? 'play' : 'pause')} ${isPaused() ? 'Start project' : 'Pause project'}</button>
+    <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center">
+      ${dirNeed ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}
+      <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
+      <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
+      <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
+      <button type="button" class="small ${isPaused() ? 'primary' : 'subtle'}" data-action="toggle-project">${icon(isPaused() ? 'play' : 'pause')} ${isPaused() ? 'Start' : 'Pause'}</button>
+    </div>
   `;
-  const dirStrip = `<div class="direction-strip ${dirNeed ? 'pending' : ''}">${icon('direction')}
-    <p><strong>The direction</strong> &nbsp; ${esc(directionSummary())}</p>
-    ${dirNeed ? `<button type="button" class="primary small" data-action="approve-direction">Approve direction</button>` : ''}
-    <button type="button" class="textbtn small" data-view="direction">Read brief ↗</button>
-  </div>`;
   if (state.tab === 'shipped') state.tab = 'live';
   const tabs = `<div class="tabs" role="tablist" aria-label="Factory views">${[
     ['live', 'Workspace', ''],
@@ -514,25 +512,20 @@ function renderFactory() {
   ].map(([v, label, n]) =>
     `<button type="button" role="tab" aria-selected="${state.tab === v}" class="${state.tab === v ? 'active' : ''}" data-tab="${v}">${label}${n !== '' ? `<span>${n}</span>` : ''}</button>`
   ).join('')}</div>`;
+  const topBar = `<div class="factory-bar">${tabs}${rightControls}</div>`;
 
   if (state.tab !== 'live') {
-    return pageHead('Your ideas, <span class="serif">in motion.</span>', 'Set the direction. Holt plans with your smart model and builds with your fast workhorse.', rightControls)
-      + dirStrip + tabs + renderFeatureList(state.tab);
+    return topBar + renderFeatureList(state.tab);
   }
 
   const visibleItems = state.items.filter(i => !['parked', 'dropped'].includes(i.status));
   const isCopilot = state.selected === '__copilot__';
   const copilotActive = projectRuns().some(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
 
-  return pageHead('Your ideas, <span class="serif">in motion.</span>', 'Set the direction. Holt plans with your smart model and builds with your fast workhorse.', rightControls)
-    + dirStrip + tabs
+  return topBar
     + `<div class="factory-layout ${state.railOpen ? '' : 'rail-collapsed'}">
         <section class="workspace">
           ${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
-          <div class="workspace-foot">
-            <span class="inline">${icon('shield')} Safe workspace · your app stays protected</span>
-            <span>PLANNER (${esc(routeModel('plan'))}) → WORKER (${esc(routeModel('build'))}) → CHECKS → REVIEW</span>
-          </div>
         </section>
         ${state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
           <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
@@ -683,9 +676,8 @@ function renderCopilotThread() {
     <div class="work-head">
       ${icon('spark')}
       <strong>Project Copilot</strong>
-      ${tag('FULL FOREMAN CONTROL', 'blue')}
       <span class="spacer"></span>
-      ${turns.length ? `<button type="button" class="small ghost" data-action="clear-copilot">Clear chat</button>` : ''}
+      ${turns.length ? `<button type="button" class="small ghost" data-action="clear-copilot">Clear</button>` : ''}
       <select id="copilot-model-select" class="copilot-model-select" aria-label="Copilot model" title="Choose which model powers Project Copilot">
         <option value="auto" ${state.copilotModel === 'auto' ? 'selected' : ''}>Auto (${esc(autoModel)})</option>
         ${enabledAgents.map(name => `<option value="${esc(name)}" ${state.copilotModel === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
@@ -693,16 +685,16 @@ function renderCopilotThread() {
       <button type="button" class="small ghost" data-action="toggle-rail">${state.railOpen ? 'Hide panel' : 'Show panel'}</button>
     </div>
     <div class="thread">
-      <div class="message">
+      ${!turns.length ? `<div class="message">
         <span class="agent-avatar brain">${mark}</span>
         <div>
-          <div class="msghead"><strong>Holt Copilot</strong>${tag(activeModel, 'blue')}</div>
-          <div class="msgbody md-body"><p class="md-p">I have full context of <strong>${esc(state.project || 'this project')}</strong> — direction, blueprint, UI spec, every feature &amp; step, recent runs, errors, and live processes. Ask me to troubleshoot stuck tasks, unblock items, add &amp; build new features, tweak multiple features at once, revamp the UI, or run commands directly.</p></div>
+          <div class="msghead"><strong>Copilot</strong>${tag(activeModel, 'blue')}</div>
+          <div class="msgbody md-body"><p class="md-p">Ask me anything about <strong>${esc(state.project || 'this project')}</strong> — build or tweak features, run interactive browser tests, switch target branch, push/PR, or change routing &amp; models.</p></div>
           <div class="copilot-chips">
-            ${quickPrompts.map(q => `<button type="button" class="small ghost copilot-chip" data-action="copilot-prompt" data-prompt="${esc(q)}">${esc(q)}</button>`).join('')}
+            ${quickPrompts.slice(0, 3).map(q => `<button type="button" class="small ghost copilot-chip" data-action="copilot-prompt" data-prompt="${esc(q)}">${esc(q)}</button>`).join('')}
           </div>
         </div>
-      </div>
+      </div>` : ''}
       ${[...turns].reverse().map(a => {
         const pending = ['queued', 'starting', 'running', 'checking'].includes(a.status);
         const reply = a.answer && typeof a.answer === 'object'
@@ -807,25 +799,9 @@ function renderThread(f) {
       `<div class="pipe ${i < idx ? 'done' : i === idx ? 'active' : ''}"><span class="node"></span>${s}<small>${['Architect', 'Planner', 'Workhorse', 'Local', 'Focused', 'You'][i]}</small></div>`
     ).join('')}</div>
     <div class="thread">
-      <div class="message">
-        <span class="agent-avatar">YOU</span>
-        <div>
-          <div class="msghead"><strong>You</strong><span class="mono muted">${esc(f.source || 'owner')}</span></div>
-          <div class="msgbody">${esc(rawBody || f.title)}</div>
-        </div>
-      </div>
-      <div class="message">
-        <span class="agent-avatar brain">${mark}</span>
-        <div>
-          <div class="msghead"><strong>Holt</strong>${tag(`Planner · ${routeModel('plan')}`)}</div>
-          <div class="msgbody">${isIdea
-            ? 'This idea is queued for your approval. Once approved, the planner scopes micro-steps and delegates implementation to your coding pool.'
-            : `Scoped into <strong>${(f.steps || []).length || 1} bounded step(s)</strong> for fast execution. Each step runs in an isolated worktree and verifies against your local checks.`}</div>
-          <div class="context-link">${icon('direction')} Using project direction <span>·</span> ${esc(recipeLabel)} workflow (${esc(wf.profile === 'auto' ? (state.telemetry?.detected_profile || 'web') : (wf.profile || 'web'))})</div>
-          ${!isIdea && workerRows ? `<div class="delegation"><div class="delegation-label"><span>DELEGATED BY HOLT</span><span>${(f.steps || []).length} STEP(S)</span></div>${workerRows}</div>` : ''}
-          ${!isIdea ? `<div class="review-note">${icon('shield')} Focused ${esc(routeModel('review'))} review after local tests pass (budget ${Math.round((state.telemetry?.review_config?.timeout_seconds ?? 120) / 60)}m).</div>` : ''}
-        </div>
-      </div>
+      ${!isIdea && workerRows ? `<div class="delegation" style="margin-top:0;margin-bottom:16px"><div class="delegation-label"><span>BUILD STEPS</span><span>${(f.steps || []).length} STEP(S)</span></div>${workerRows}</div>` : ''}
+      ${isIdea ? `<div class="eventline" style="border-top:0;padding-top:0">${icon('spark')}<span>Waiting for approval before planning.</span></div>` : ''}
+      ${rawBody ? `<details data-details-key="spec-${esc(f.id)}" style="margin-bottom:16px"><summary class="mono muted" style="cursor:pointer;font-size:11px">Feature spec (${esc(f.id)})</summary><div class="md-body" style="margin-top:8px;padding:12px 14px;border:1px solid var(--rule);border-radius:6px;background:#1d1c1a;font-size:12.5px">${renderMarkdown(rawBody)}</div></details>` : ''}
       ${[...itemAnswers].reverse().map(a => {
         const pending = ['queued', 'starting', 'running', 'checking'].includes(a.status);
         const answerText = typeof a.answer === 'string'
@@ -1485,69 +1461,57 @@ function renderDirection() {
   const mem = state.memoryDraft ?? (state.telemetry?.memory || '');
   const gmem = state.globalMemoryDraft ?? (state.telemetry?.global_memory || '');
   const bpRunning = projectRuns().some(r => r.stage === 'blueprint' && activeRunStatus(r.status));
-  return pageHead('One direction. <span class="serif">Every decision.</span>', 'The durable system brief and app blueprint that guide your planner and workers.', `<button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing codebase…' : 'Analyze codebase & blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft direction</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
+  return pageHead('Direction', 'The project brief, blueprint, and learned rules guiding every run.', `<button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing…' : 'Analyze blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft brief</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
     + `<div class="split">
         <section class="panel pad">
-          <div class="between"><h2>The project brief</h2><span class="mono muted">.FACTORY/DIRECTION.MD</span></div>
-          <p class="quiet" style="font-size:12px;margin-top:8px">Define the vision, pillars, what to build now, and what never to do. Saving commits directly to main through the foreman.</p>
+          <h2>Project brief</h2>
+          <p class="quiet" style="font-size:12px;margin-top:6px">Vision, pillars, what to build now, and what never to do.</p>
           <form id="direction-form">
             <label class="sr-only" for="direction-text">Project direction</label>
             <textarea id="direction-text" class="editor" required>${esc(text)}</textarea>
-            <div class="flex" style="margin-top:18px">
+            <div class="flex" style="margin-top:14px">
               <button type="submit" class="primary small">Save direction</button>
-              <span class="muted" style="font-size:11px">Editing pauses the project until the new draft is approved.</span>
+              <span class="muted" style="font-size:11px">Editing pauses the project until approved.</span>
             </div>
           </form>
         </section>
         <aside class="stack">
           <div class="panel pad">
             <div class="between">
-              <span class="eyebrow">App blueprint & rollout plan</span>
-              <div class="flex" style="gap:8px">
-                ${bp ? `<button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button>` : ''}
-                <span class="mono muted">BLUEPRINT</span>
-              </div>
+              <h3>Blueprint &amp; roadmap</h3>
+              ${bp ? `<button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(bp)}">Copy</button>` : ''}
             </div>
-            ${bp ? renderStructuredBlueprint(bp) : `<p class="muted" style="font-size:12px;margin-top:12px">${bpRunning ? 'Smart planner is analyzing your codebase and writing the architecture blueprint + sequential feature roadmap…' : 'No blueprint generated yet. Click “Analyze codebase & blueprint” to let your planner analyze this repo and propose the next wave of features.'}</p>`}
+            ${bp ? renderStructuredBlueprint(bp) : `<p class="muted" style="font-size:12px;margin-top:10px">${bpRunning ? 'Planner is writing the architecture blueprint and feature roadmap…' : 'Click “Analyze blueprint” to map this repo and propose features.'}</p>`}
           </div>
           ${uiSpec ? `<div class="panel pad">
             <div class="between">
-              <span class="eyebrow blue">UI Design System & Spec</span>
-              <div class="flex" style="gap:8px">
-                <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button>
-                <span class="mono muted">UI SPEC</span>
-              </div>
+              <h3>UI Design Spec</h3>
+              <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(uiSpec)}">Copy</button>
             </div>
             ${renderStructuredUiSpec(uiSpec)}
           </div>` : ''}
           <div class="panel pad">
-            <div class="between"><span class="eyebrow">Project memory (auto-learned)</span><span class="mono muted">.FACTORY/MEMORY.MD</span></div>
-            <p class="quiet" style="font-size:11px;margin-top:6px">Holt automatically remembers your tweaks, revamps, and review catches here and injects them into every planner and worker prompt.</p>
+            <h3>Project memory</h3>
+            <p class="quiet" style="font-size:11px;margin-top:4px">Auto-learned rules and review catches injected into every run for this repo.</p>
             <form id="memory-form" style="margin-top:10px">
               <label class="sr-only" for="memory-text">Project memory</label>
-              <textarea id="memory-text" name="memory" rows="6" placeholder="# Project Memory&#10;- **[style]** Prefer dark minimal UI with crisp borders">${esc(mem)}</textarea>
+              <textarea id="memory-text" name="memory" rows="5" placeholder="- Prefer dark minimal UI with crisp borders">${esc(mem)}</textarea>
               <div class="flex" style="margin-top:10px">
                 <button type="submit" class="small subtle">Save memory</button>
               </div>
             </form>
           </div>
           <div class="panel pad">
-            <div class="between"><span class="eyebrow">Global user memory (all projects)</span><span class="mono muted">~/.HOLT/MEMORY.MD</span></div>
-            <p class="quiet" style="font-size:11px;margin-top:6px">Your personal coding standards, preferred stacks, UI taste, and never-do rules shared across every repository.</p>
+            <h3>Global memory</h3>
+            <p class="quiet" style="font-size:11px;margin-top:4px">Personal standards shared across all projects.</p>
             <form id="global-memory-form" style="margin-top:10px">
               <label class="sr-only" for="global-memory-text">Global user memory</label>
-              <textarea id="global-memory-text" name="global_memory" rows="5" placeholder="# Global Preferences&#10;- Keep functions small and readable&#10;- Prefer dark minimal UI with crisp borders">${esc(gmem)}</textarea>
+              <textarea id="global-memory-text" name="global_memory" rows="4" placeholder="- Keep functions small and readable">${esc(gmem)}</textarea>
               <div class="flex" style="margin-top:10px">
                 <button type="submit" class="small subtle">Save global memory</button>
               </div>
             </form>
           </div>
-          <div class="panel pad"><span class="eyebrow">How it guides the factory</span>${[
-            ['01', 'Blueprint', 'Maps architecture and chains sequential MVP features.'],
-            ['02', 'Plan', 'Scopes <10m micro-steps aligned with your direction.'],
-            ['03', 'Build', 'Delegates coding to your fastest/cheapest workhorse.'],
-            ['04', 'Review', 'Runs one focused review pass and ships fast.'],
-          ].map(([n, t, d]) => `<div class="step" style="margin-top:14px;margin-bottom:0"><span class="mono muted">${n}</span><div>${t}<small>${d}</small></div></div>`).join('')}</div>
         </aside>
       </div>`;
 }
@@ -1568,30 +1532,23 @@ function renderWorkflow() {
   const analyzing = projectRuns().some(r => r.stage === 'workflow' && activeRunStatus(r.status));
   const modeLabel = curRecipe === 'straight' ? 'Straight through' : curRecipe === 'careful' ? 'Detailed review' : 'Fast-track (1 review)';
   return pageHead(
-    'Workflow. <span class="serif">Fast by default.</span>',
-    'Smart planner scopes the blueprint and UI foundation; fast workhorse handles implementation and ships cleanly.',
+    'Workflow',
+    'Smart planner scopes the blueprint & UI shell; fast workhorse implements and ships cleanly.',
     tag(modeLabel, 'blue')
   )
     + `<section class="panel pad">
-        <div class="between" style="flex-wrap:wrap;gap:10px">
-          <div>
-            <span class="eyebrow">Default feature harness · ${esc(activeProfile)}</span>
-            <h2 style="font-size:20px;margin-top:6px">Smart planner → Cheap workhorse → Fast ship</h2>
-          </div>
-          ${saved ? tag('Custom prompt active', 'green') : tag('Built-in default')}
-        </div>
-        <div class="workflow-line">${['Scope', 'Build', 'Local checks', curRecipe === 'straight' ? 'Auto-merge' : curRecipe === 'careful' ? 'Full review' : '1 Focused review', 'Preview'].map((s, i) => `${i ? '<span class="wf-edge"></span>' : ''}<div class="workflow-stage"><span class="circle">${i === 4 ? icon('external') : i === 2 ? icon('check') : String(i + 1).padStart(2, '0')}</span>${s}<small>${[routeModel('plan'), routeModel('build'), 'LOCAL RUNNER', curRecipe === 'straight' ? 'FAST-TRACK' : routeModel('review'), 'YOU'][i]}</small></div>`).join('')}</div>
+        <div class="workflow-line" style="margin-top:0">${['Scope', 'Build', 'Local checks', curRecipe === 'straight' ? 'Auto-merge' : curRecipe === 'careful' ? 'Full review' : '1 Focused review', 'Preview'].map((s, i) => `${i ? '<span class="wf-edge"></span>' : ''}<div class="workflow-stage"><span class="circle">${i === 4 ? icon('external') : i === 2 ? icon('check') : String(i + 1).padStart(2, '0')}</span>${s}<small>${[routeModel('plan'), routeModel('build'), 'LOCAL RUNNER', curRecipe === 'straight' ? 'FAST-TRACK' : routeModel('review'), 'YOU'][i]}</small></div>`).join('')}</div>
       </section>
       <div class="split section-space">
         <section class="panel pad">
-          <div class="between" style="margin-bottom:6px"><h3>Execution &amp; review</h3><span class="mono muted" style="font-size:10px">PIPELINE</span></div>
-          <div class="setting-row">
+          <h3 style="margin-bottom:4px">Execution &amp; review</h3>
+          <div class="setting-row stacked">
             <div><strong>Review & merge mode</strong><small>How features ship after local checks pass.</small></div>
             <div class="seg-group" role="group" aria-label="Review and merge mode">
               ${[['straight', 'Straight'], ['fast', 'Fast-track'], ['careful', 'Detailed']].map(([v, l]) => `<button type="button" class="seg-btn ${curRecipe === v ? 'active' : ''}" data-wf-recipe="${v}">${l}</button>`).join('')}
             </div>
           </div>
-          <div class="setting-row">
+          <div class="setting-row stacked">
             <div><strong>Review time budget</strong><small>Escalate stalled reviews instead of waiting forever.</small></div>
             <div class="seg-group" role="group" aria-label="Review time budget">
               ${[[120, '2m'], [300, '5m'], [600, '10m'], [0, 'Off']].map(([v, l]) => `<button type="button" class="seg-btn ${curTimeout === v ? 'active' : ''}" data-wf-timeout="${v}">${l}</button>`).join('')}
@@ -1601,15 +1558,15 @@ function renderWorkflow() {
           <div class="setting-row"><div><strong>Preview before release</strong><small>Offer one-click live dev server preview before shipping.</small></div>${toggle('Preview before release', wf.preview_before_release, 'preview_before_release')}</div>
         </section>
         <section class="panel pad">
-          <div class="between" style="margin-bottom:6px"><h3>Autonomy &amp; concurrency</h3><span class="mono muted" style="font-size:10px">CAPACITY</span></div>
-          <div class="setting-row">
+          <h3 style="margin-bottom:4px">Autonomy &amp; concurrency</h3>
+          <div class="setting-row stacked">
             <div><strong>Autonomy mode</strong><small>Full runs unattended next-wave discovery; Split waits for your approval.</small></div>
             <div class="seg-group" role="group" aria-label="Autonomy mode">
               ${[['full', 'Full (auto)'], ['split', 'Split (manual)']].map(([v, l]) => `<button type="button" class="seg-btn ${curAutonomy === v ? 'active' : ''}" data-autonomy-set="${v}">${l}</button>`).join('')}
             </div>
           </div>
           <div class="setting-row"><div><strong>Auto next-wave discovery</strong><small>Automatically propose 4 high-impact upgrades when planned work finishes.</small></div>${toggle('Auto research', researchOn, 'research_enabled')}</div>
-          <div class="setting-row">
+          <div class="setting-row stacked">
             <div><strong>Parallel workers</strong><small>Max concurrent build &amp; stage workers across projects.</small></div>
             <div class="seg-group" role="group" aria-label="Maximum parallel workers">
               ${[1, 2, 4, 8, 16].map(n => `<button type="button" class="seg-btn ${maxW === n ? 'active' : ''}" data-workers-set="${n}">${n}</button>`).join('')}

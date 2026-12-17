@@ -139,7 +139,7 @@ async function mountApp() {
 test('Factory workspace renders live direction, thread, and escapes untrusted HTML', async () => {
   const { node, hooks, calls } = await mountApp();
   const html = node('#main').innerHTML;
-  assert.match(html, /Your ideas,/);
+  assert.match(html, /Workspace/);
   assert.match(html, /Add search &lt;img src=x&gt;/);
   assert.doesNotMatch(html, /<img src=x>/);
   assert.match(html, /Build search bar/);
