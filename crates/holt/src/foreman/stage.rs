@@ -813,15 +813,27 @@ pub fn execute(
     if let Some(qa_dir) = staged_qa_dir.take() {
         let _ = std::fs::remove_dir_all(&qa_dir);
     }
+    let _ = std::fs::remove_dir_all(worktree.join(".holt-qa"));
     let Some(output) = exec_res? else {
         return Ok(());
     };
     core.change(id, "checking", "validating stage output")?;
+    let dirty_lines: Vec<String> = git::git(&worktree, &["status", "--porcelain"])?
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| {
+            let p = l.get(3..).unwrap_or(l).trim();
+            !p.is_empty()
+                && !p.starts_with(".holt-qa")
+                && !p.ends_with(".DS_Store")
+                && !p.contains("/.DS_Store")
+        })
+        .map(String::from)
+        .collect();
     ensure!(
-        git::git(&worktree, &["status", "--porcelain"])?
-            .trim()
-            .is_empty(),
-        "read-only stage edited files"
+        dirty_lines.is_empty(),
+        "read-only stage edited files: {}",
+        dirty_lines.join(", ")
     );
     if r.stage == "review" {
         ensure!(

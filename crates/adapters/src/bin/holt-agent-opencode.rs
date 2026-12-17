@@ -1255,7 +1255,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         "off" | "false" | "0" => use_low_reasoning,
         _ => use_low_reasoning && !writes,
     };
-    let turn_max_tokens: u64 = if writes { 16384 } else { 3072 };
+    let turn_max_tokens: u64 = if writes { 16384 } else { 6144 };
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
