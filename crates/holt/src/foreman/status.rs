@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Done {
     pub id: String,
     /// `None` only for an item with no steps.
@@ -18,7 +17,6 @@ pub struct Done {
     pub evidence: String,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Answer {
     pub done: Vec<Done>,
 }

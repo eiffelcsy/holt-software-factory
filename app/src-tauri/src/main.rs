@@ -29,20 +29,51 @@ fn binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     }
     Err("Bundled foreman is missing".into())
 }
+fn resolve_user_path(bin: &std::path::Path) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // Capture the user's real login-shell PATH (nvm, fnm, homebrew, cargo, agy, vercel, wrangler, etc.)
+    // so GUI launches from Spotlight/Finder have the exact same CLI visibility as Terminal.
+    let login_path = Command::new(&shell)
+        .args(["-lic", "printf %s \"$PATH\""])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let app_codex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
+    let agy_bin = format!("{home}/.gemini/antigravity/bin:{home}/Library/Application Support/Antigravity/bin");
+    format!(
+        "{}:{home}/.cargo/bin:{home}/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:{app_codex}:{agy_bin}:{login_path}",
+        bin.display()
+    )
+}
+fn install_and_start_foreman(app: &tauri::AppHandle) -> Result<(), String> {
+    let binary = binary(app)?;
+    let bin = binary.parent().ok_or("binary folder missing")?;
+    let path = resolve_user_path(bin);
+    let out = Command::new(&binary)
+        .args(["foreman", "install"])
+        .env("PATH", path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    for _ in 0..50 {
+        if holt::api::call("status", serde_json::json!({})).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("Foreman did not start; check ~/.holt/foreman.log".into())
+}
 #[tauri::command]
 async fn start_foreman(app: tauri::AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move||{
-        let binary=binary(&app)?;
-        let bin=binary.parent().ok_or("binary folder missing")?;
-        let path=std::env::var("PATH").unwrap_or_default();
-        let home=std::env::var("HOME").map_err(|e|e.to_string())?;
-        let app_codex="/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
-        let path=format!("{}:{home}/.cargo/bin:{home}/.local/bin:/usr/local/bin:/opt/homebrew/bin:{app_codex}:{path}",bin.display());
-        let out=Command::new(&binary).args(["foreman","install"]).env("PATH",path).output().map_err(|e|e.to_string())?;
-        if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).into_owned());}
-        for _ in 0..50 {if holt::api::call("status",serde_json::json!({})).is_ok(){return Ok(());}std::thread::sleep(std::time::Duration::from_millis(100));}
-        Err("Foreman did not start; check ~/.holt/foreman.log".into())
-    }).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || install_and_start_foreman(&app))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn subscribe(app: tauri::AppHandle) {
@@ -209,6 +240,15 @@ fn main() {
                 })
                 .build(app)?;
             show_main(app.handle());
+            // Auto-start the local foreman on first launch if it isn't running yet,
+            // so a freshly downloaded Holt.app opens online without manual setup.
+            let boot_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if holt::api::call("status", serde_json::json!({})).is_err() {
+                    let _ = install_and_start_foreman(&boot_handle);
+                    let _ = boot_handle.emit("holt://refresh", ());
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

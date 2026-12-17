@@ -41,7 +41,6 @@ struct PlanStep {
     status: Option<serde::de::IgnoredAny>,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Idea {
     title: String,
     body: String,
@@ -52,13 +51,11 @@ struct Idea {
     source_urls: Vec<String>,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Research {
     ideas: Vec<Idea>,
     notes: String,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Priority {
     id: String,
     impact: Impact,
@@ -70,7 +67,6 @@ struct Priority {
     off_direction: Option<String>,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Diagnosis {
     cause: Cause,
     explanation: String,
@@ -87,7 +83,6 @@ pub(crate) enum Cause {
 }
 /// The owner's new idea, answered at once: fit, overlap and size. It changes no record.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Take {
     fit: String,
     #[serde(default)]
@@ -101,13 +96,11 @@ struct Take {
 }
 /// A planner-authored bespoke project workflow & system prompt (`.factory/workflow.md`).
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct WorkflowPrompt {
     workflow_md: String,
 }
 /// One feature in a planner-authored project blueprint, optionally chained to an earlier feature.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct BlueprintFeature {
     title: String,
     body: String,
@@ -168,7 +161,6 @@ struct AskAnswer {
 }
 /// A project-wide Foreman Copilot reply plus optional concrete operator actions to execute.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CopilotAnswer {
     reply: String,
     #[serde(default)]
@@ -2501,7 +2493,7 @@ mod schema_tests {
             "diagnose",
             r#"{"cause":"step","explanation":"why","action":"retry","extra":1}"#
         )
-        .is_err());
+        .is_ok());
     }
     #[test]
     fn diagnose_rejects_an_empty_explanation() {
@@ -2526,7 +2518,7 @@ mod schema_tests {
             "take",
             r#"{"fit":"ok","effort":"S","rewrite":"Do X.","extra":1}"#
         )
-        .is_err());
+        .is_ok());
         assert!(super::validate("ask", r#"{"answer":"The checks failed in run.rs."}"#).is_ok());
         assert!(super::validate("ask", r#"{"answer":""}"#).is_err());
     }
