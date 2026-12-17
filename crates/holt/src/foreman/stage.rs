@@ -123,7 +123,6 @@ struct BlueprintFeature {
 }
 /// A planner-authored project architecture blueprint, dedicated UI spec, and sequenced feature phases.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct BlueprintOutput {
     blueprint_md: String,
     #[serde(default)]
@@ -134,7 +133,6 @@ struct BlueprintOutput {
 }
 /// One proposed feature during interactive app kickoff.
 #[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 struct KickoffFeature {
     title: String,
     why: String,
@@ -150,7 +148,6 @@ fn default_true() -> bool {
     true
 }
 #[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 struct KickoffPhase {
     phase: u32,
     name: String,
@@ -158,7 +155,6 @@ struct KickoffPhase {
 }
 /// Interactive kickoff proposal presented to the owner before generating the full blueprint & UI spec.
 #[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 struct KickoffOutput {
     summary: String,
     ui_direction: String,
@@ -167,7 +163,6 @@ struct KickoffOutput {
 }
 /// An answer to the owner's question about one run, need, item or doc.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AskAnswer {
     answer: String,
 }
