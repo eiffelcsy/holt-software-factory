@@ -1862,14 +1862,14 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
     const gid = `energy-grad-${i}`;
     const dur = (1.45 + (i % 3) * 0.22).toFixed(2);
     return `
-      <linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="503" y1="0" x2="716" y2="0">
+      <linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="503" y1="0" x2="682" y2="0">
         <stop offset="0%" stop-color="${col}" stop-opacity="0.22"/>
         <stop offset="42%" stop-color="${col}" stop-opacity="0.95"/>
         <stop offset="56%" stop-color="#ffffff" stop-opacity="0.98"/>
         <stop offset="70%" stop-color="${col}" stop-opacity="0.95"/>
         <stop offset="100%" stop-color="${col}" stop-opacity="0.22"/>
-        <animate attributeName="x1" values="290;716" dur="${dur}s" repeatCount="indefinite"/>
-        <animate attributeName="x2" values="503;929" dur="${dur}s" repeatCount="indefinite"/>
+        <animate attributeName="x1" values="324;682" dur="${dur}s" repeatCount="indefinite"/>
+        <animate attributeName="x2" values="503;861" dur="${dur}s" repeatCount="indefinite"/>
       </linearGradient>`;
   }).join('') + `
     <linearGradient id="energy-grad-in" gradientUnits="userSpaceOnUse" x1="232" y1="0" x2="427" y2="0">
@@ -1894,7 +1894,7 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
     const isLive = flows.some(f => f.model === m);
     const isPrimary = m === primaryModel;
     const isFallback = chain.includes(m) && !isPrimary;
-    const dOut = `M ${hubX + 38} ${hubY} C 595 ${hubY}, 615 ${mp.y}, 716 ${mp.y}`;
+    const dOut = `M ${hubX + 38} ${hubY} C 580 ${hubY}, 598 ${mp.y}, 682 ${mp.y}`;
     return `
       <g class="route-conduit ${isLive ? 'is-live' : isPrimary ? 'is-primary' : isFallback ? 'is-fallback' : 'is-idle'}">
         <path class="route-tube-bg" d="${dOut}"/>
@@ -1930,11 +1930,11 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
     const pctLabel = pct !== null ? `${pct}%` : 'API';
     const breatheDelay = (0.95 + (i % 3) * 0.18).toFixed(2);
     return `<g class="route-node ${mFlows.length ? 'is-live is-breathe-model' : ''}" data-action="jump-model-usage" data-account="${esc(acctName)}" style="cursor:pointer;--node-color:${mp.color};--breathe-delay:${breatheDelay}s">
-      <rect class="route-node-box" x="716" y="${mp.y - 22}" width="218" height="44" rx="9" style="stroke:${mFlows.length ? mp.color : isPrimary ? `${mp.color}77` : `${mp.color}2a`}"/>
-      <circle cx="734" cy="${mp.y - (pct !== null ? 3 : 0)}" r="4" fill="${mp.color}" class="${mFlows.length ? 'route-dot-pulse' : ''}"/>
-      <text x="748" y="${mp.y + (pct !== null ? 1 : 4)}" class="route-node-title">${esc(m.slice(0, 17))}</text>
-      <text x="920" y="${mp.y + (pct !== null ? 1 : 4)}" text-anchor="end" fill="${pct !== null ? mp.color : '#8a857a'}" style="font:600 10.5px var(--mono)">${pctLabel}</text>
-      ${pct !== null ? `<rect x="748" y="${mp.y + 11}" width="172" height="2.5" rx="1.5" fill="#ffffff12"/><rect x="748" y="${mp.y + 11}" width="${Math.round(1.72 * pct)}" height="2.5" rx="1.5" fill="${mp.color}"/>` : ''}
+      <rect class="route-node-box" x="682" y="${mp.y - 22}" width="258" height="44" rx="9" style="stroke:${mFlows.length ? mp.color : isPrimary ? `${mp.color}77` : `${mp.color}2a`}"/>
+      <circle cx="699" cy="${mp.y - (pct !== null ? 3 : 0)}" r="4" fill="${mp.color}" class="${mFlows.length ? 'route-dot-pulse' : ''}"/>
+      <text x="712" y="${mp.y + (pct !== null ? 1 : 4)}" class="route-node-title" style="font-size:11.5px">${esc(m.length > 26 ? `${m.slice(0, 25)}…` : m)}</text>
+      <text x="926" y="${mp.y + (pct !== null ? 1 : 4)}" text-anchor="end" fill="${pct !== null ? mp.color : '#8a857a'}" style="font:600 10.5px var(--mono)">${pctLabel}</text>
+      ${pct !== null ? `<rect x="712" y="${mp.y + 11}" width="214" height="2.5" rx="1.5" fill="#ffffff12"/><rect x="712" y="${mp.y + 11}" width="${Math.round(2.14 * pct)}" height="2.5" rx="1.5" fill="${mp.color}"/>` : ''}
     </g>`;
   }).join('');
 

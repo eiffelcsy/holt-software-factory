@@ -246,18 +246,24 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             wait = wait.min(due);
             let Some(selected) = selected else {
                 let eligible = match config.route.get(route.as_str()) {
-                    Some(crate::config::AgentRoute::Agents(names)) => names.iter().any(|n| {
-                        machine
-                            .agents
-                            .get(n.split(':').next().unwrap_or(n))
-                            .is_some_and(|agent| {
-                                agent.enabled
-                                    && agent
-                                        .stages
-                                        .as_ref()
-                                        .map_or(true, |stages| stages.contains(&route))
-                            })
-                    }),
+                    Some(crate::config::AgentRoute::Agents(names))
+                        if names
+                            .iter()
+                            .any(|n| machine.agents.contains_key(n.split(':').next().unwrap_or(n))) =>
+                    {
+                        names.iter().any(|n| {
+                            machine
+                                .agents
+                                .get(n.split(':').next().unwrap_or(n))
+                                .is_some_and(|agent| {
+                                    agent.enabled
+                                        && agent
+                                            .stages
+                                            .as_ref()
+                                            .map_or(true, |stages| stages.contains(&route))
+                                })
+                        })
+                    }
                     _ => machine.agents.values().any(|agent| {
                         agent.enabled
                             && agent
@@ -276,7 +282,9 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                             due.as_secs()
                         )
                     } else {
-                        "No enabled model in the build route; enable one in Setup".into()
+                        format!(
+                            "No enabled model is allowed for the {route} stage — open Models in the sidebar to enable one or allow it for {route}"
+                        )
                     },
                 )?;
                 continue;
@@ -367,7 +375,15 @@ pub fn api_route(
     excluded: Option<&str>,
 ) -> bool {
     let route = match config.route.get(stage) {
-        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
+        Some(crate::config::AgentRoute::Agents(agents))
+            if agents
+                .iter()
+                .any(|w| machine.agents.contains_key(w.split(':').next().unwrap_or(w))) =>
+        {
+            agents.clone()
+        }
+        // If a cloned/existing repo references model names that don't exist on this machine,
+        // automatically fall back to the user's own configured models instead of stalling.
         _ => machine.agents.keys().cloned().collect(),
     };
     route.iter().any(|worker| {
@@ -421,7 +437,15 @@ pub fn select_with_pace(
     owner: bool,
 ) -> Result<(Option<Selection>, Duration)> {
     let route = match config.route.get(stage) {
-        Some(crate::config::AgentRoute::Agents(agents)) => agents.clone(),
+        Some(crate::config::AgentRoute::Agents(agents))
+            if agents
+                .iter()
+                .any(|w| machine.agents.contains_key(w.split(':').next().unwrap_or(w))) =>
+        {
+            agents.clone()
+        }
+        // If a cloned/existing repo references model names that don't exist on this machine,
+        // automatically fall back to the user's own configured models instead of stalling.
         _ => machine.agents.keys().cloned().collect(),
     };
     let now = jiff::Timestamp::now();
