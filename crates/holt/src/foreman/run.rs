@@ -77,16 +77,18 @@ pub(super) mod source_status_tests {
 const CONFLICT_COMMIT: &str = "Rebase onto main; conflicts in";
 /// Rebase a branch's worktree onto main; on conflict abort and return the conflicted files.
 pub fn rebase_onto_main(worktree: &Path) -> Result<Option<Vec<String>>> {
-    if git::git(worktree, &["rebase", "main"]).is_ok() {
+    let target = crate::config::target_branch(worktree);
+    if git::git(worktree, &["rebase", &target]).is_ok() {
         return Ok(None);
     }
     let files = git::git(worktree, &["diff", "--name-only", "--diff-filter=U"])?;
     git::git(worktree, &["rebase", "--abort"])?;
     Ok(Some(files.lines().map(String::from).collect()))
 }
-/// Put a reused branch on main before work. Worker sandboxes cannot write git metadata, so on conflict the
-/// foreman makes the branch main plus one commit holding the markers and the worker only edits files.
+/// Put a reused branch on the target branch before work. Worker sandboxes cannot write git metadata, so on conflict the
+/// foreman makes the branch target plus one commit holding the markers and the worker only edits files.
 pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
+    let target = crate::config::target_branch(worktree);
     let Some(files) = rebase_onto_main(worktree)? else {
         return Ok(None);
     };
@@ -100,7 +102,7 @@ pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
             "user.email=holt@localhost",
             "merge",
             "--no-edit",
-            "main",
+            &target,
         ],
     );
     if let Err(e) = merge {
@@ -108,7 +110,7 @@ pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
             !git::git(worktree, &["diff", "--name-only", "--diff-filter=U"])?
                 .trim()
                 .is_empty(),
-            "catching up with main failed: {e}"
+            "catching up with {target} failed: {e}"
         );
     }
     // Item records are Holt's and main holds their truth; markers in one stop every run from reading the board.
@@ -128,7 +130,7 @@ pub fn catch_up(worktree: &Path) -> Result<Option<Vec<String>>> {
         .filter(|f| !f.starts_with(".factory/items/"))
         .collect();
     commit(worktree, "Merge main with conflicts", &["."])?;
-    git::git(worktree, &["reset", "--soft", "main"])?;
+    git::git(worktree, &["reset", "--soft", &target])?;
     if files.is_empty() {
         commit(
             worktree,
@@ -857,13 +859,14 @@ pub fn execute(
         .context("run missing")?;
     let repo = core.store()?.project_path(project)?;
     let repo_lock = core.repo_lock(project)?;
+    let target_branch = crate::config::target_branch(&repo);
     let (branch, worktree, conflicts) = {
         let _lock = repo_lock
             .lock()
             .map_err(|_| anyhow::anyhow!("repo lock poisoned"))?;
         ensure!(
-            git::git(&repo, &["branch", "--show-current"])?.trim() == "main",
-            "project must be on main"
+            git::git(&repo, &["branch", "--show-current"])?.trim() == target_branch,
+            "project must be on {target_branch}"
         );
         ensure!(
             source_status(&repo)?.trim().is_empty(),
@@ -943,7 +946,7 @@ pub fn execute(
                         "-b",
                         &branch,
                         worktree.to_str().context("worktree path")?,
-                        "main",
+                        &target_branch,
                     ],
                 )?;
             }

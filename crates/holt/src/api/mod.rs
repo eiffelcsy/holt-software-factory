@@ -2707,13 +2707,75 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.store()?.event(Some(&name), "git_pull", out.trim())?;
             Ok(json!({"output": out.trim()}))
         }
+        "set_target_branch" => {
+            let (name, path) = project(core, p)?;
+            let branch = required(p, "branch")?.trim().to_string();
+            ensure!(
+                !branch.is_empty()
+                    && !branch.contains("..")
+                    && !branch.starts_with('-')
+                    && branch
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '.')),
+                "invalid branch name"
+            );
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            ensure!(
+                foreman::run::source_status(&path)?.trim().is_empty(),
+                "commit or stash uncommitted changes before switching target branch"
+            );
+            let exists = crate::git::git(
+                &path,
+                &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+            )
+            .is_ok();
+            if exists {
+                crate::git::git(&path, &["switch", &branch])?;
+            } else {
+                crate::git::git(&path, &["switch", "-c", &branch])?;
+            }
+            let config_path = path.join(config::PATH);
+            if config_path.is_file() {
+                let raw = std::fs::read_to_string(&config_path)?;
+                let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
+                if let Some(map) = doc.as_mapping_mut() {
+                    let mut git_map = map
+                        .get(serde_yaml_ng::Value::String("git".into()))
+                        .and_then(|v| v.as_mapping())
+                        .cloned()
+                        .unwrap_or_default();
+                    git_map.insert(
+                        serde_yaml_ng::Value::String("target_branch".into()),
+                        serde_yaml_ng::Value::String(branch.clone()),
+                    );
+                    map.insert(
+                        serde_yaml_ng::Value::String("git".into()),
+                        serde_yaml_ng::Value::Mapping(git_map),
+                    );
+                    let updated = serde_yaml_ng::to_string(&doc)?;
+                    records::write_atomic(&config_path, &updated)?;
+                    let _ = foreman::run::commit(
+                        &path,
+                        &format!("Holt: set target branch to {branch}"),
+                        &[config::PATH],
+                    );
+                }
+            }
+            core.store()?
+                .event(Some(&name), "target_branch", &format!("switched to {branch}"))?;
+            core.notify();
+            Ok(json!({"branch": branch}))
+        }
         "git_push" => {
             let (name, path) = project(core, p)?;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            let out = crate::git::git(&path, &["push"])?;
+            let target = config::target_branch(&path);
+            let out = crate::git::git(&path, &["push", "-u", "origin", &target])
+                .or_else(|_| crate::git::git(&path, &["push"]))?;
             core.store()?.event(Some(&name), "git_push", out.trim())?;
-            Ok(json!({"output": out.trim()}))
+            Ok(json!({"output": out.trim(), "branch": target}))
         }
         "create_pr" => {
             let (name, path) = project(core, p)?;

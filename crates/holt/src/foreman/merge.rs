@@ -38,19 +38,20 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         core.store()?
             .db
             .query_row("SELECT merge_head FROM run WHERE id=?1", [id], |r| r.get(0))?;
+    let target = crate::config::target_branch(&repo);
     if merged_head
         .as_deref()
-        .is_some_and(|head| git::git(&repo, &["merge-base", "--is-ancestor", head, "main"]).is_ok())
+        .is_some_and(|head| git::git(&repo, &["merge-base", "--is-ancestor", head, &target]).is_ok())
     {
         return finish(core, &r, &repo, &branch, None);
     }
     // The owner's checkout is theirs: wait for it instead of failing verified work.
     if !super::run::source_status(&repo)?.trim().is_empty()
-        || git::git(&repo, &["branch", "--show-current"])?.trim() != "main"
+        || git::git(&repo, &["branch", "--show-current"])?.trim() != target
     {
         return core.waiting(
             id,
-            "Waiting for the project checkout to be clean and on main",
+            &format!("Waiting for the project checkout to be clean and on {target}"),
         );
     }
     let machine = crate::config::MachineConfig::load(&core.home)?;
@@ -69,7 +70,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         .join(&r.project)
         .join(branch.replace('/', "-"));
     let head_before_rebase = git::git(&worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
-    if git::git(&worktree, &["rebase", "main"]).is_err() {
+    if git::git(&worktree, &["rebase", &target]).is_err() {
         let _ = git::git(&worktree, &["rebase", "--abort"]);
         anyhow::bail!("rebase conflict; resolve conflict with main on {branch}");
     }
@@ -87,7 +88,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         .find(|s| s.n == r.step)
         .context("step missing")?
         .effort;
-    let stats = crate::check::size::measure(&worktree, "main", &branch)?;
+    let stats = crate::check::size::measure(&worktree, &target, &branch)?;
     // Step size limits are advisory so working, verified builds aren't thrown away for rewrite loops.
     if let Err(warning) = crate::check::size::check(&stats, effort) {
         let _ = core.store()?.event(
@@ -96,7 +97,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
             &format!("{}/{}: {warning}", r.item, r.step),
         );
     }
-    let findings = irreversible::detect(&repo, "main", &branch, &config)?;
+    let findings = irreversible::detect(&repo, &target, &branch, &config)?;
     let changed = git::git(&repo, &["diff", "--name-only", &format!("main...{branch}")])?;
     let changed: Vec<_> = changed.lines().map(String::from).collect();
     let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
@@ -165,7 +166,7 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
             .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))?;
     ensure!(status == "passed", "verification stopped");
     let head = git::git(&repo, &["rev-parse", &branch])?;
-    let base = git::git(&repo, &["rev-parse", "main"])?;
+    let base = git::git(&repo, &["rev-parse", &target])?;
     core.store()?.db.execute(
         "UPDATE run SET merge_head=?2,merge_base=?3 WHERE id=?1",
         params![id, head.trim(), base.trim()],

@@ -8,9 +8,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
 pub fn clean_main(repo: &Path) -> Result<()> {
+    let target = crate::config::target_branch(repo);
     ensure!(
-        git::git(repo, &["branch", "--show-current"])?.trim() == "main",
-        "project must be on main"
+        git::git(repo, &["branch", "--show-current"])?.trim() == target,
+        "project must be on {target}"
     );
     ensure!(
         super::run::source_status(repo)?.trim().is_empty(),

@@ -2489,6 +2489,14 @@ async function handleAction(el) {
     const res = await api('git_pull', { project: state.project });
     toast(res?.output || 'Pulled latest changes.');
     await refresh(true, true);
+  } else if (a === 'set-target-branch') {
+    const inp = document.getElementById('target-branch-input');
+    const branch = inp?.value?.trim();
+    if (!branch) return toast('Enter a branch name');
+    const res = await api('set_target_branch', { project: state.project, branch });
+    toast(`Target branch set to ${res.branch}`);
+    await refresh(true, true);
+    await openCheckpointsModal();
   } else if (a === 'git-push') {
     const res = await api('git_push', { project: state.project });
     toast(res?.output || 'Pushed to origin.');
@@ -3058,7 +3066,11 @@ async function openCheckpointsModal() {
       </div>
     `).join('');
     const gi = state.telemetry?.git_info;
-    const gitSync = gi?.remote ? `<details style="margin-top:14px"><summary class="mono muted" style="cursor:pointer;font-size:10px">Git remote sync &amp; PR (${esc(gi.branch || 'main')})</summary><div class="flex" style="gap:8px;margin-top:10px"><button type="button" class="small subtle" data-action="git-pull">Pull${gi.behind ? ` ↓${gi.behind}` : ''}</button><button type="button" class="small subtle" data-action="git-push">Push${gi.ahead ? ` ↑${gi.ahead}` : ''}</button><button type="button" class="small primary" data-action="create-pr">Create PR ↗</button></div></details>` : '';
+    const curBranch = gi?.branch || 'main';
+    const remoteBtns = gi?.remote
+      ? `<div class="flex" style="gap:8px;margin-top:10px"><button type="button" class="small subtle" data-action="git-pull">Pull${gi.behind ? ` ↓${gi.behind}` : ''}</button><button type="button" class="small subtle" data-action="git-push">Push${gi.ahead ? ` ↑${gi.ahead}` : ''}</button><button type="button" class="small primary" data-action="create-pr">Create PR ↗</button></div>`
+      : '';
+    const gitSync = `<details style="margin-top:14px"><summary class="mono muted" style="cursor:pointer;font-size:10px">Target branch &amp; GitHub sync (${esc(curBranch)})</summary><div style="margin-top:10px"><div class="flex" style="gap:8px;align-items:center"><input id="target-branch-input" class="input" type="text" value="${esc(curBranch)}" placeholder="e.g. feat/my-branch" style="flex:1;min-width:0;font-family:var(--mono);font-size:12px" /><button type="button" class="small subtle" data-action="set-target-branch">Switch / Create branch</button></div><p class="muted" style="font-size:11px;margin-top:6px">Holt merges all autonomous builds into this branch instead of touching other branches.</p>${remoteBtns}</div></details>`;
     showModal(`Checkpoints · ${state.project}`, `
       <p class="quiet" style="font-size:12px;margin-bottom:14px">Every shipped feature and iteration is saved automatically. Restore your app to any earlier milestone in one click — no Git commands needed.</p>
       <div style="max-height:360px;overflow-y:auto">${rows || '<p class="muted">No checkpoints recorded yet.</p>'}</div>

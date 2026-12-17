@@ -787,14 +787,26 @@ pub struct Device {
 pub struct GitConfig {
     pub merge: String,
     pub adapter: Option<String>,
+    /// Target branch Holt rebases onto and merges features into (defaults to "main").
+    pub target_branch: String,
 }
 impl Default for GitConfig {
     fn default() -> Self {
         Self {
             merge: "local".into(),
             adapter: None,
+            target_branch: "main".into(),
         }
     }
+}
+
+/// Returns the configured target branch for a project repo, defaulting to `"main"`.
+pub fn target_branch(repo: &Path) -> String {
+    ProjectConfig::load(repo)
+        .ok()
+        .map(|c| c.git.target_branch.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "main".into())
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]

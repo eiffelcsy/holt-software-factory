@@ -101,14 +101,15 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             .into_iter()
             .filter(|r| r.project == name && r.status == "queued" && r.stage == "build")
             .collect();
+        let target_branch = crate::config::target_branch(&path);
         if !queued.is_empty()
             && (!super::run::source_status(&path)?.trim().is_empty()
-                || crate::git::git(&path, &["branch", "--show-current"])?.trim() != "main")
+                || crate::git::git(&path, &["branch", "--show-current"])?.trim() != target_branch)
         {
             for run in &queued {
                 core.waiting(
                     run.id,
-                    "Waiting for the project checkout to be clean and on main",
+                    &format!("Waiting for the project checkout to be clean and on {target_branch}"),
                 )?;
             }
             wait = wait.min(Duration::from_secs(1));

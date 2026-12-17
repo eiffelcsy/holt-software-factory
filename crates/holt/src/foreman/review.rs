@@ -36,7 +36,8 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
     let repo = core.store()?.project_path(&r.project)?;
     let config = ProjectConfig::load(&repo)?;
     let branch = r.branch.as_deref().context("branch missing")?;
-    let changed = git::git(&repo, &["diff", "--name-only", &format!("main...{branch}")])?;
+    let target = crate::config::target_branch(&repo);
+    let changed = git::git(&repo, &["diff", "--name-only", &format!("{target}...{branch}")])?;
     let risk = Risk::new(&config.risk)?
         .classify(&changed.lines().map(String::from).collect::<Vec<_>>())
         .class;
@@ -127,7 +128,7 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
     }
     let mut diff = git::git(
         &repo,
-        &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
+        &["diff", &format!("{target}...{branch}"), "--", ".", ":!.factory"],
     )?;
     let worktree = core
         .home
