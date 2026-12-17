@@ -3,4 +3,8 @@
 
 | ID | Title | Impact | Effort | Value | Status |
 | --- | --- | --- | --- | --- | --- |
+| H-37 | Per-stage token caps in Limits and stage/build dispatch | H | S | 3.00 | idea |
+| H-38 | Route-measured Escalate offer on failed build cards | H | S | 3.00 | idea |
+| H-39 | Lean release & audit ROI controls and self-hosting defaults | H | S | 3.00 | idea |
+| H-40 | Structured Needs-you cards for irreversible, release, audit, status, and stopped runs | H | S–M | 2.00 | idea |
 | H-36 | Needs you row reflects current status | M | M | 1.00 | idea |
