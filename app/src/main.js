@@ -1385,16 +1385,15 @@ function renderUsage() {
     return b.total - a.total;
   });
 
-  return pageHead('Usage', 'Live model allowances, per-model token activity, and stage breakdown.', `<div class="periods" aria-label="Usage period">${[1, 7, 30].map(n => `<button type="button" class="${state.period === n ? 'selected' : ''}" data-period="${n}" aria-pressed="${state.period === n}">${n === 1 ? 'Today' : `${n} days`}</button>`).join('')}</div>`)
+  return pageHead('Usage', 'Live model clocks, allowances, per-model token activity, and stage breakdown.', `<div class="periods" aria-label="Usage period">${[1, 7, 30].map(n => `<button type="button" class="${state.period === n ? 'selected' : ''}" data-period="${n}" aria-pressed="${state.period === n}">${n === 1 ? 'Today' : `${n} days`}</button>`).join('')}</div>`)
     + `<div class="between" style="margin-bottom:12px">
         <span class="eyebrow">Your usage clock · all connected models</span>
-        <div class="periods">${[false, true].map(v => `<button type="button" data-allowance="${v}" class="${state.left === v ? 'selected' : ''}" aria-pressed="${state.left === v}">${v ? 'Remaining' : 'Used'}</button>`).join('')}</div>
+        <span class="mono muted" style="font-size:10px">API SPEND (${state.period}D): $${totalCost.toFixed(2)}</span>
       </div>
       <div class="usage-clocks-grid">${accounts.map(a => {
-        const wins = effectiveWindows(a);
-        const live = a.provider_usage?.available === true;
         const tot = acctTotals.get(a.name) || { input: 0, output: 0, cost: 0, runs: new Set() };
         const color = modelColor(a.name);
+        const reservePct = Math.round((a.reserve || 0.3) * 100);
         return `<article class="panel usage-model-card">
           <div class="usage-model-top">
             <div class="mini-wheel">${renderWheel(a)}</div>
@@ -1404,19 +1403,26 @@ function renderUsage() {
                 <strong style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</strong>
               </div>
               <small class="muted" style="display:block;font-size:11px;margin-top:2px">${esc((a.agents || []).join(', ') || a.billing || 'account')}${a.provider_usage?.plan ? ` · ${esc(a.provider_usage.plan)}` : ''}</small>
-              <div class="mono" style="font-size:12px;margin-top:8px;color:var(--ink)">${fmtNum(tot.input + tot.output)} tok <span class="muted">(${tot.runs.size} runs)</span></div>
-              ${tot.cost > 0 ? `<div class="mono muted" style="font-size:11px">$${tot.cost.toFixed(3)} API spend</div>` : ''}
+              <div class="mono" style="font-size:12.5px;margin-top:8px;color:var(--ink)">${fmtNum(tot.input + tot.output)} tok <span class="muted">(${tot.runs.size} runs)</span></div>
+              <div class="mono muted" style="font-size:10.5px;margin-top:2px">In ${fmtNum(tot.input)} · Out ${fmtNum(tot.output)}${tot.cost > 0 ? ` · $${tot.cost.toFixed(3)}` : ` · ${reservePct}% reserve`}</div>
             </div>
           </div>
-          <div style="margin-top:12px">
-            ${wins.map(w => {
-              const val = state.left ? 100 - w.pct : w.pct;
-              return `<div class="meter-label"><span>${esc(w.name)} window</span><strong>${val}% ${state.left ? 'left' : 'used'}</strong></div><div class="meter ${w.live ? 'blue' : ''}"><i style="width:${val}%;background:${color}"></i></div><span class="meter-note">${esc(w.source)}${w.reset ? ` · resets ${fmtTime(w.reset)}` : ''}</span>`;
-            }).join('') || '<span class="meter-note">Uncapped / pay-as-you-go API</span>'}
-          </div>
-          <footer style="margin-top:10px;font-size:10px;color:var(--muted)">${live ? esc(a.provider_usage.source || 'Live CLI provider reading') : esc(a.provider_usage?.reason || 'Holt-recorded accounting')}</footer>
         </article>`;
       }).join('') || '<div class="panel pad empty">Connect a model in Models to track usage.</div>'}</div>
+      <div class="between" style="margin:22px 0 12px"><h2 style="font-size:14px">Connected allowances</h2><div class="periods">${[false, true].map(v => `<button type="button" data-allowance="${v}" class="${state.left === v ? 'selected' : ''}" aria-pressed="${state.left === v}">${v ? 'Remaining' : 'Used'}</button>`).join('')}</div></div>
+      <div class="allowances">${accounts.map(a => {
+        const wins = effectiveWindows(a);
+        const live = a.provider_usage?.available === true;
+        const color = modelColor(a.name);
+        return `<article class="panel allowance">
+          <div class="provider"><span class="letter" style="border-color:${color}66;color:${color}">${esc(a.name.slice(0, 1).toUpperCase())}</span><div><strong>${esc(a.name)}</strong><small>${esc((a.agents || []).join(', ') || a.billing || 'account')}${a.provider_usage?.plan ? ` · ${esc(a.provider_usage.plan)}` : ''}</small></div></div>
+          ${wins.map(w => {
+            const val = state.left ? 100 - w.pct : w.pct;
+            return `<div class="meter-label"><span>${esc(w.name)} window</span><strong>${val}% ${state.left ? 'left' : 'used'}</strong></div><div class="meter ${w.live ? 'blue' : ''}"><i style="width:${val}%;background:${color}"></i></div><span class="meter-note">${esc(w.source)}${w.reset ? ` · resets ${fmtTime(w.reset)}` : ''}</span>`;
+          }).join('') || '<span class="meter-note">Uncapped / pay-as-you-go API</span>'}
+          <footer>${live ? esc(a.provider_usage.source || 'Live CLI provider reading') : esc(a.provider_usage?.reason || 'Holt-only accounting')}</footer>
+        </article>`;
+      }).join('') || '<div class="panel pad empty">Connect a model in Models to track allowances.</div>'}</div>
       <div class="summary-strip" style="margin-top:18px">
         <div><span class="eyebrow">Runs with usage</span><strong>${distinctRuns}</strong><small>In selected period</small></div>
         <div><span class="eyebrow">Input tokens</span><strong>${fmtNum(totalInput)}</strong><small>Context + prompts</small></div>
@@ -1434,10 +1440,10 @@ function renderUsage() {
             }).join('')}</div>
           </div>
           <div class="usage-chart stacked" role="img" aria-label="Token activity by model">${buckets.map(b => {
-            const pct = b.total ? Math.max(6, Math.round((b.total / maxB) * 100)) : 2;
+            const pct = b.total > 0 ? Math.max(4, Math.round((b.total / maxB) * 100)) : 0;
             const entries = Object.entries(b.byModel).filter(([, v]) => v > 0).sort((a, c) => c[1] - a[1]);
             const segs = entries.map(([m, v]) => {
-              const share = Math.max(4, Math.round((v / Math.max(1, b.total)) * 100));
+              const share = Math.max(3, Math.round((v / Math.max(1, b.total)) * 100));
               return `<span class="usage-seg" style="height:${share}%;background:${modelColor(m)}"></span>`;
             }).join('');
             const tipRows = entries.length
@@ -1448,7 +1454,7 @@ function renderUsage() {
                 <div class="tip-head"><span>${esc(b.label)}</span><strong class="mono">${fmtNum(b.total)}</strong></div>
                 ${tipRows}
               </div>
-              <div class="usage-bar-stack" style="height:${pct}%">${segs || '<span class="usage-seg empty"></span>'}</div>
+              <div class="usage-bar-stack ${b.total === 0 ? 'is-empty' : ''}" style="height:${pct}%">${segs}</div>
             </div>`;
           }).join('')}</div>
           <div class="chart-days"><span>${esc(buckets[0]?.label || 'START')}</span><span>${esc(buckets[Math.floor(buckets.length / 2)]?.label || 'MID')}</span><span>NOW</span></div>
