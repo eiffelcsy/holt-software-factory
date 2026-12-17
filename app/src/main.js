@@ -385,105 +385,8 @@ function directionSummary() {
 function renderTerminalDrawer() {
   const el = $('#terminal-drawer');
   if (!el) return;
-  if (!state.project) { el.innerHTML = ''; return; }
-  const procs = state.telemetry?.processes || [];
-  const runningCount = Number(state.telemetry?.running_processes_count || procs.filter(p => p.running).length || 0);
-  const activeServer = procs.find(p => p.running && p.url);
-  const selected = procs.find(p => p.id === state.termProcId) || procs[0] || null;
-  if (selected && state.termProcId !== selected.id) state.termProcId = selected.id;
-  // Don't clobber the terminal input while the user is typing in it during background polls.
-  const typingInTerm = document.activeElement?.id === 'term-cmd-input';
-  if (typingInTerm && state.termOpen) {
-    const outEl = $('#term-output-pre');
-    if (outEl && selected) outEl.textContent = selected.output || (selected.running ? 'Running…' : 'No output.');
-    return;
-  }
-  const allRuns = projectRuns();
-  const activeRuns = allRuns.filter(r => ['starting', 'running', 'checking', 'merging'].includes(r.status));
-  const doneRuns = allRuns.filter(r => !['starting', 'running', 'checking', 'merging'].includes(r.status)).slice(0, 12);
-  const activeProjectRun = activeRuns[0] || null;
-  const drawerRun = allRuns.find(r => r.id === state.drawerRunId) || activeProjectRun || null;
-  if (activeProjectRun && (!state.drawerRunId || !allRuns.some(r => r.id === state.drawerRunId))) {
-    state.drawerRunId = activeProjectRun.id;
-  }
-  const activeRunEv = activeProjectRun
-    ? (state.telemetry?.events || []).find(ev => ev.run === activeProjectRun.id && ev.detail)
-    : null;
-  const activeSnippet = activeRunEv
-    ? String(activeRunEv.detail).replace(/^\[(think|tool:[^\]]+)\]\s*/, '').slice(0, 72)
-    : (activeProjectRun?.summary ? String(activeProjectRun.summary).replace(/^\[(think|tool:[^\]]+)\]\s*/, '').slice(0, 72) : 'Thinking…');
-  const activeDur = activeProjectRun?.started ? fmtDur(activeProjectRun.started, null) : '0s';
-  const drawerRunEvents = drawerRun
-    ? (state.telemetry?.events || []).filter(ev => ev.run === drawerRun.id && ev.detail).slice(0, 40)
-    : [];
-  el.innerHTML = `
-    <div class="term-bar">
-      <button type="button" class="textbtn term-title" data-action="open-drawer-tab" data-drawer-tab="terminal">
-        ${icon('code')} Terminal & processes
-        ${runningCount > 0 ? `<span class="tag green live"><span class="dot"></span>${runningCount} running</span>` : `<span class="tag">Idle</span>`}
-      </button>
-      ${activeProjectRun ? `<button type="button" class="live-think-pill" data-action="open-drawer-tab" data-drawer-tab="live" data-id="${activeProjectRun.id}" title="Click to expand live thinking & command logs">
-        <span class="dot blue live"></span>
-        <span class="mono blue">${esc(activeProjectRun.stage)} · ${esc(activeProjectRun.agent || 'model')} · <span data-live-since="${esc(activeProjectRun.started || '')}">${activeDur}</span></span>
-        <span class="live-think-snippet">${esc(activeSnippet)}</span>
-      </button>` : `<button type="button" class="small ghost mono" data-action="open-drawer-tab" data-drawer-tab="live">Live feed · Idle</button>`}
-      ${!activeProjectRun && activeServer ? `<span class="mono muted">${esc(activeServer.url)}</span>` : ''}
-      <span class="spacer"></span>
-      ${activeServer
-        ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(activeServer.url)}">Open in browser ↗</button><button type="button" class="small danger" data-action="stop-term-proc" data-id="${activeServer.id}">Stop server</button>`
-        : `<button type="button" class="small subtle" data-action="start-dev-server">${icon('play')} Start dev server</button>`}
-      <button type="button" class="small ghost" data-action="toggle-term">${state.termOpen ? 'Hide ▾' : 'Open ▴'}</button>
-    </div>
-    ${state.termOpen ? `<div class="term-body">
-      <div class="between" style="margin-bottom:8px">
-        <div class="flex" style="gap:6px">
-          <button type="button" class="term-proc-tab ${state.drawerTab === 'live' ? 'active' : ''}" data-action="switch-drawer-tab" data-drawer-tab="live">${icon('spark')} Live thinking (${activeRuns.length} running)</button>
-          <button type="button" class="term-proc-tab ${state.drawerTab === 'terminal' ? 'active' : ''}" data-action="switch-drawer-tab" data-drawer-tab="terminal">${icon('code')} Terminal & servers (${runningCount})</button>
-        </div>
-        ${state.drawerTab === 'live' && drawerRun ? `<button type="button" class="textbtn mono" style="font-size:10px" data-action="open-run" data-id="${drawerRun.id}">Pop out #${drawerRun.id} ↗</button>` : ''}
-      </div>
-      ${state.drawerTab === 'live' ? `
-        ${activeRuns.length ? `<div class="term-procs">${activeRuns.map(r => `
-          <button type="button" class="term-proc-tab ${drawerRun?.id === r.id ? 'active' : ''}" data-action="select-drawer-run" data-id="${r.id}">
-            <span class="dot blue live"></span>
-            <span>#${r.id} ${esc(r.stage)} (${esc(r.item)})</span>
-            <span class="blue" ${r.started ? `data-live-since="${esc(r.started)}"` : ''}>${fmtDur(r.started, null)}</span>
-          </button>`).join('')}</div>` : `<p class="muted" style="font-size:11px;margin-bottom:8px">No runs currently active. Expand completed runs below to inspect past logs.</p>`}
-        ${drawerRun ? `<div class="tool-feed" style="margin-top:0;max-height:200px;overflow-y:auto">
-          ${drawerRunEvents.length ? drawerRunEvents.map(ev => {
-            const d = String(ev.detail || '');
-            const think = d.match(/^\[think\]\s*(.*)$/);
-            if (think) return `<div class="think-block"><span class="think-label">thinking · ${fmtTime(ev.at)}</span><span class="think-text">${esc(think[1])}</span></div>`;
-            const m = d.match(/^\[tool:([^\]]+)\]\s*(.*)$/);
-            if (m) return `<div class="tool-chip"><span class="tool-kind">${esc(m[1])}</span><span class="tool-target">${esc(m[2])}</span><span class="muted">${fmtTime(ev.at)}</span></div>`;
-            return `<div class="tool-chip"><span class="tool-kind">${esc(ev.kind || 'log')}</span><span class="tool-target">${esc(d)}</span><span class="muted">${fmtTime(ev.at)}</span></div>`;
-          }).join('') : `<div class="think-block"><span class="think-label">${esc(drawerRun.stage)} · ${esc(drawerRun.agent || 'model')}</span><span class="think-text">${esc(drawerRun.summary || 'Waiting for live thinking & tool output…')}</span></div>`}
-        </div>` : ''}
-        ${doneRuns.length ? `<details style="margin-top:8px"><summary class="mono muted" style="cursor:pointer;font-size:10px">Completed runs (${doneRuns.length}) — click to view</summary><div class="term-procs" style="margin-top:8px">${doneRuns.map(r => `
-          <button type="button" class="term-proc-tab ${drawerRun?.id === r.id ? 'active' : ''}" data-action="select-drawer-run" data-id="${r.id}">
-            <span class="dot ${r.status === 'merged' ? 'green' : r.status === 'failed' || r.status === 'needs_owner' ? 'red' : 'amber'}"></span>
-            <span>#${r.id} ${esc(r.stage)} (${esc(r.item)})</span>
-            <span class="muted">${fmtDur(r.started, r.ended)}</span>
-          </button>`).join('')}</div></details>` : ''}
-      ` : `
-        ${procs.length ? `<div class="term-procs">${procs.slice(0, 8).map(p => `
-          <button type="button" class="term-proc-tab ${selected?.id === p.id ? 'active' : ''}" data-action="select-term-proc" data-id="${p.id}">
-            <span class="dot ${p.running ? 'green' : p.exit_code === 0 ? 'blue' : 'red'}"></span>
-            <span>${esc(p.label || p.command.slice(0, 24))}</span>
-            ${p.running ? '<span class="green">live</span>' : `<span class="muted">exit ${p.exit_code ?? 0}</span>`}
-          </button>`).join('')}
-          ${selected?.running ? `<button type="button" class="small danger" style="margin-left:auto" data-action="stop-term-proc" data-id="${selected.id}">Stop #${selected.id}</button>` : ''}
-          ${procs.some(p => !p.running) ? `<button type="button" class="small ghost" ${selected?.running ? '' : 'style="margin-left:auto"'} data-action="clear-term-finished">Clear finished</button>` : ''}
-        </div>` : ''}
-        <pre id="term-output-pre" class="term-out">${esc(selected ? (selected.output || (selected.running ? `Running: $ ${selected.command}\n` : `$ ${selected.command}\n(exit ${selected.exit_code ?? 0})`)) : 'Run any command in this project (e.g. npm test, npm run dev, git status). Background servers show up as "1 running" above.')}</pre>
-        <form id="terminal-form" class="term-form">
-          <span class="mono muted">$</span>
-          <input id="term-cmd-input" type="text" name="command" value="${esc(state.termDraft)}" placeholder="Run a command in ${esc(state.project)} (e.g. npm test, npm run dev)…" autocomplete="off">
-          <label class="inline mono muted" style="font-size:10px;cursor:pointer"><input type="checkbox" name="background" style="width:auto"> bg</label>
-          <button type="submit" class="small primary">Run</button>
-        </form>
-      `}
-    </div>` : ''}`;
+  el.innerHTML = '';
+  el.hidden = true;
 }
 
 function renderFactory() {
@@ -497,9 +400,13 @@ function renderFactory() {
   const readyCount = state.items.filter(i => itemStage(i) === 'ready').length;
   const isCopilot = state.selected === '__copilot__';
   const copilotActive = projectRuns().some(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
+  const activeServer = (state.telemetry?.processes || []).find(p => p.running && p.url);
   const rightControls = `
     <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center">
       ${dirNeed ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}
+      ${activeServer
+        ? `<button type="button" class="small subtle dev-play-btn live" data-action="open-external-url" data-url="${esc(activeServer.url)}" title="Open dev server (${esc(activeServer.url)})">↗</button><button type="button" class="small danger dev-play-btn" data-action="stop-term-proc" data-id="${activeServer.id}" title="Stop dev server">■</button>`
+        : `<button type="button" class="small subtle dev-play-btn" data-action="start-dev-server" title="Start dev server">${icon('play')}</button>`}
       <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
       <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
       <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>

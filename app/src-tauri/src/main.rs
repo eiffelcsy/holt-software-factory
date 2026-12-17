@@ -74,12 +74,13 @@ fn subscribe(app: tauri::AppHandle) {
                                     {
                                         if let Some(tray) = app.tray_by_id("factory") {
                                             let count = needs.as_array().map_or(0, Vec::len);
-                                            let title = if count > 0 {
-                                                format!("Holt · {count}")
+                                            let tooltip = if count > 0 {
+                                                format!("Holt — {count} waiting")
                                             } else {
                                                 "Holt".into()
                                             };
-                                            let _ = tray.set_title(Some(&title));
+                                            let _ = tray.set_title(None::<&str>);
+                                            let _ = tray.set_tooltip(Some(&tooltip));
                                         }
                                     }
                                 }
@@ -112,16 +113,15 @@ fn open_main(app: tauri::AppHandle, project: Option<String>, item: Option<String
     );
 }
 fn tray_image() -> tauri::image::Image<'static> {
+    // Crisp 22x22 geometric Holt "H" template glyph for the macOS menu bar.
     let mut rgba = vec![0; 22 * 22 * 4];
     for y in 0..22 {
         for x in 0..22 {
-            let dx = x as f64 - 10.5;
-            let dy = y as f64 - 10.;
-            let r = (dx * dx + dy * dy).sqrt();
-            let ink = y >= 19
-                || (y >= 10 && (x == 1 || x == 2 || x == 7 || x == 14 || x == 19 || x == 20))
-                || (y < 10 && ((8.5..10.).contains(&r) || (3.5..5.).contains(&r)));
-            if ink {
+            let in_y = (3..=18).contains(&y);
+            let left_pillar = in_y && (4..=6).contains(&x);
+            let right_pillar = in_y && (15..=17).contains(&x);
+            let crossbar = (10..=11).contains(&y) && (6..=15).contains(&x);
+            if left_pillar || right_pillar || crossbar {
                 rgba[(y * 22 + x) * 4 + 3] = 255;
             }
         }
@@ -155,6 +155,7 @@ fn main() {
             .build()?;
             TrayIconBuilder::with_id("factory")
                 .icon_templated(tray_image())
+                .tooltip("Holt")
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let tauri::tray::TrayIconEvent::Click {
