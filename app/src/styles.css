@@ -1902,15 +1902,27 @@ body.has-wallpaper button.primary:hover {
   border-color: #f4eee4;
 }
 body.has-wallpaper dialog {
-  background: rgba(24, 19, 14, min(0.95, calc(var(--glass-alpha) + 0.24)));
-  backdrop-filter: blur(calc(var(--glass-blur) + 4px)) saturate(114%);
-  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 4px)) saturate(114%);
+  background: rgba(24, 19, 14, min(0.82, calc(var(--glass-alpha) + 0.08)));
+  backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(118%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(118%);
   border-color: var(--line);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+body.has-wallpaper dialog::backdrop {
+  background: rgba(12, 9, 6, 0.36);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
 }
 body.has-wallpaper .modal-head,
 body.has-wallpaper .modal-foot {
-  background: rgba(20, 15, 11, 0.65);
+  background: rgba(18, 14, 10, 0.34);
   border-color: var(--rule);
+}
+body.has-wallpaper .toast {
+  background: rgba(24, 19, 14, min(0.86, calc(var(--glass-alpha) + 0.14)));
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border-color: var(--line);
 }
 body.has-wallpaper input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 body.has-wallpaper textarea,
