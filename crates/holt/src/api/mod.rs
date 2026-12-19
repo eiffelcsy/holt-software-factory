@@ -633,26 +633,75 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(serde_json::to_value(config)?)
         }
+        "endpoint_info" => {
+            let name = required(p, "name")?.trim();
+            let config = MachineConfig::load(&core.home)?;
+            let agent = config.agents.get(name).context("unknown connection")?;
+            let reference = agent
+                .secret_ref
+                .as_deref()
+                .context("not a custom API connection")?;
+            let (endpoint_url, default_model) = decode_secret_ref_info(reference)?;
+            let base_url = normalize_endpoint_key(&endpoint_url);
+            let has_key = reference
+                .split_once('/')
+                .is_some_and(|(s, a)| crate::keychain::has(s, a));
+            Ok(json!({
+                "name": name,
+                "base_url": base_url,
+                "model": default_model,
+                "has_key": has_key,
+            }))
+        }
         "update_connection" => {
-            let name = required(p, "name")?;
+            let old_name = required(p, "name")?.trim().to_string();
             let parsed_stages = if p.get("stages").is_some() {
                 Some(stages(p)?)
             } else {
                 None
             };
-            let parsed_price = if p.get("price").is_some() {
+            let parsed_price = if p.get("price").is_some()
+                || p.get("price_input").is_some()
+                || p.get("price_output").is_some()
+            {
                 Some(price(p)?)
             } else {
                 None
+            };
+            let new_name_raw = p["new_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let target_name = if let Some(nn) = new_name_raw {
+                let id = id_preview(nn);
+                ensure!(
+                    !id.is_empty() && id.len() <= 64,
+                    "connection name must contain letters or numbers (max 64 chars)"
+                );
+                ensure!(
+                    !id.starts_with("custom-"),
+                    "name uses a reserved custom-connection prefix"
+                );
+                id
+            } else {
+                old_name.clone()
             };
             let lock = core.repo_lock("@machine")?;
             let _guard = lock
                 .lock()
                 .map_err(|_| anyhow::anyhow!("machine config lock"))?;
             let mut config = MachineConfig::load(&core.home)?;
-            let agent = config
+            let renaming = target_name != old_name;
+            if renaming {
+                ensure!(
+                    !config.agents.contains_key(&target_name),
+                    "a connection named '{target_name}' already exists"
+                );
+            }
+            let mut agent = config
                 .agents
-                .get_mut(name)
+                .get(&old_name)
+                .cloned()
                 .context("unknown agent connection")?;
             if let Some(s) = parsed_stages {
                 agent.stages = s;
@@ -690,8 +739,145 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 ms.dedup();
                 agent.models = ms;
             }
-            config.validate()?;
-            config.save(&core.home)?;
+
+            // Update custom endpoint URL, default model ID, API key, and/or Keychain entry if changed.
+            let mut old_keychain_to_delete: Option<(String, String)> = None;
+            let mut new_keychain_created: Option<(String, String)> = None;
+            if let Some(old_ref) = agent.secret_ref.clone() {
+                let (old_endpoint, old_model) = decode_secret_ref_info(&old_ref)?;
+                let new_endpoint = match p["base_url"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw_url) => custom_endpoint(raw_url)?,
+                    None => old_endpoint.clone(),
+                };
+                let new_model = match p["model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(m) => {
+                        ensure!(
+                            crate::keychain::safe_field(m),
+                            "provider model name cannot contain spaces or quotes"
+                        );
+                        m.to_string()
+                    }
+                    None => old_model.clone(),
+                };
+                let new_key_input = p["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let endpoint_url = url::Url::parse(&new_endpoint).context("invalid endpoint URL")?;
+                let host = endpoint_url.host_str().unwrap_or("").to_ascii_lowercase();
+                let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+                if let Some(k) = new_key_input {
+                    if !is_loopback {
+                        ensure!(k.len() >= 8, "API key is too short");
+                    }
+                }
+                let ref_changed = renaming || new_endpoint != old_endpoint || new_model != old_model;
+                let (old_svc, old_acct) = old_ref
+                    .split_once('/')
+                    .context("invalid Keychain reference")?;
+                if ref_changed {
+                    let new_svc = format!(
+                        "dev.holt.custom.v2.{}",
+                        new_endpoint
+                            .as_bytes()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>()
+                    );
+                    let new_acct = format!("v2/{target_name}/{new_model}");
+                    let new_ref = format!("{new_svc}/{new_acct}");
+                    let key_to_store = match new_key_input {
+                        Some(k) => k.to_string(),
+                        None => crate::keychain::get(old_svc, old_acct)
+                            .unwrap_or_else(|_| if is_loopback { "local-no-key".into() } else { String::new() }),
+                    };
+                    ensure!(
+                        !key_to_store.is_empty(),
+                        "existing API key could not be read from Keychain; enter a new API key to update this endpoint"
+                    );
+                    crate::keychain::set(&new_svc, &new_acct, &key_to_store)?;
+                    new_keychain_created = Some((new_svc, new_acct));
+                    agent.secret_ref = Some(new_ref);
+                    old_keychain_to_delete = Some((old_svc.to_string(), old_acct.to_string()));
+                    // Migrate hidden_models key if base URL changed.
+                    let old_ep_key = normalize_endpoint_key(&old_endpoint);
+                    let new_ep_key = normalize_endpoint_key(&new_endpoint);
+                    if old_ep_key != new_ep_key {
+                        if let Some(hidden) = config.hidden_models.remove(&old_ep_key) {
+                            config.hidden_models.entry(new_ep_key).or_insert(hidden);
+                        }
+                    }
+                } else if let Some(k) = new_key_input {
+                    crate::keychain::set(old_svc, old_acct, k)?;
+                }
+            }
+
+            // Rename dedicated account and agent entry when connection name changed.
+            let old_dedicated_acct = format!("{old_name}-account");
+            let new_dedicated_acct = format!("{target_name}-account");
+            if renaming {
+                if agent.secret_ref.is_some()
+                    && config.accounts.contains_key(&old_dedicated_acct)
+                    && !config.accounts.contains_key(&new_dedicated_acct)
+                {
+                    if let Some(acct_val) = config.accounts.remove(&old_dedicated_acct) {
+                        config.accounts.insert(new_dedicated_acct.clone(), acct_val);
+                    }
+                    for a in &mut agent.accounts {
+                        if a == &old_dedicated_acct {
+                            *a = new_dedicated_acct.clone();
+                        }
+                    }
+                }
+                config.agents.remove(&old_name);
+            }
+            config.agents.insert(target_name.clone(), agent);
+            if let Err(err) = config.validate().and_then(|_| config.save(&core.home)) {
+                if let Some((ns, na)) = new_keychain_created {
+                    let _ = crate::keychain::delete(&ns, &na);
+                }
+                return Err(err);
+            }
+            if let Some((os, oa)) = old_keychain_to_delete {
+                if new_keychain_created.as_ref().is_some_and(|(ns, na)| ns != &os || na != &oa) {
+                    let _ = crate::keychain::delete(&os, &oa);
+                }
+            }
+            // Rewrite every project's `.factory/config.yaml` route entries from old_name -> target_name.
+            if renaming {
+                for (proj_name, proj) in &config.projects {
+                    let cfg_path = proj.path.join(crate::config::PATH);
+                    let Ok(raw) = std::fs::read_to_string(&cfg_path) else { continue };
+                    let Ok(mut proj_cfg) = crate::config::ProjectConfig::parse(&raw) else { continue };
+                    let mut touched = false;
+                    for route_val in proj_cfg.route.values_mut() {
+                        if let crate::config::AgentRoute::Agents(list) = route_val {
+                            for entry in list.iter_mut() {
+                                if entry == &old_name {
+                                    *entry = target_name.clone();
+                                    touched = true;
+                                } else if let Some(rest) = entry.strip_prefix(&format!("{old_name}:")) {
+                                    *entry = format!("{target_name}:{rest}");
+                                    touched = true;
+                                }
+                            }
+                        }
+                    }
+                    if touched {
+                        if let Ok(mut doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&raw) {
+                            if let Ok(route_yaml) = serde_yaml_ng::to_value(&proj_cfg.route) {
+                                doc["route"] = route_yaml;
+                                if let Ok(updated) = serde_yaml_ng::to_string(&doc) {
+                                    let _ = crate::records::write_atomic(&cfg_path, &updated);
+                                    let _ = foreman::run::commit(
+                                        &proj.path,
+                                        &format!("Owner: rename model connection {old_name} -> {target_name}"),
+                                        &[crate::config::PATH],
+                                    );
+                                }
+                            }
+                        }
+                        let _ = proj_name;
+                    }
+                }
+            }
             core.notify();
             Ok(serde_json::to_value(config)?)
         }
@@ -4548,8 +4734,8 @@ pub fn managed_project(repo: &Path) -> Result<Option<String>> {
         .map(|(name, _)| name))
 }
 
-fn decode_secret_ref_endpoint(reference: &str) -> Result<String> {
-    let (service, _) = reference
+fn decode_secret_ref_info(reference: &str) -> Result<(String, String)> {
+    let (service, account) = reference
         .split_once('/')
         .context("secret reference must be service/account")?;
     let encoded = service
@@ -4562,7 +4748,19 @@ fn decode_secret_ref_endpoint(reference: &str) -> Result<String> {
         .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let url = String::from_utf8(bytes)?;
-    custom_endpoint(&url)
+    let endpoint = custom_endpoint(&url)?;
+    let model = account
+        .strip_prefix("v2/")
+        .and_then(|value| value.split_once('/'))
+        .or_else(|| account.split_once('-'))
+        .map(|(_, model)| model)
+        .unwrap_or("")
+        .to_string();
+    Ok((endpoint, model))
+}
+
+fn decode_secret_ref_endpoint(reference: &str) -> Result<String> {
+    decode_secret_ref_info(reference).map(|(url, _)| url)
 }
 
 fn normalize_endpoint_key(url: &str) -> String {

@@ -2822,16 +2822,36 @@ function openProviderModal() {
   });
 }
 
-function openModelSettingsModal(name) {
+async function openModelSettingsModal(name) {
   const a = state.config?.agents?.[name];
   if (!a) return;
   endpointDiscoveryState = null;
   const visionVal = a.vision === true ? 'true' : a.vision === false ? 'false' : 'auto';
   const effortVal = a.reasoning_effort || 'auto';
   const isCustom = Boolean(a.secret_ref);
+  let info = null;
+  if (isCustom) {
+    info = await api('endpoint_info', { name }).catch(() => null);
+  }
   showModal(`Configure ${name}`, `
-    <p class="quiet" style="font-size:12px;margin-bottom:14px">Customise capabilities &amp; limits for <strong>${esc(name)}</strong> (<code>${esc(a.adapter)}</code>). Leave blank/Auto for smart defaults with automatic provider fallbacks.</p>
-    <form id="model-settings-form" data-model-name="${esc(name)}">
+    <p class="quiet" style="font-size:12px;margin-bottom:14px">Customise ${isCustom ? 'endpoint credentials, name, ' : ''}capabilities &amp; limits for <strong>${esc(name)}</strong> (<code>${esc(a.adapter)}</code>). Leave blank/Auto for smart defaults.</p>
+    <form id="model-settings-form" data-model-name="${esc(name)}" data-is-custom="${isCustom ? '1' : '0'}">
+      ${isCustom ? `<div style="border-bottom:1px solid var(--rule);padding-bottom:12px;margin-bottom:14px">
+        <div class="split">
+          <label class="field"><span>Connection name</span><input name="new_name" required maxlength="64" value="${esc(name)}"></label>
+          <label class="field"><span>Default model ID</span><input name="model" value="${esc(info?.model || '')}" placeholder="e.g. muse-glimmer-1.5"></label>
+        </div>
+        <label class="field"><span>Base URL</span><input name="base_url" type="url" value="${esc(info?.base_url || '')}" placeholder="https://api.example.com/v1 or http://localhost:11434/v1"></label>
+        <label class="field"><span>API key <span class="muted">(${info?.has_key ? 'leave blank to keep saved Keychain key' : 'optional for localhost'})</span></span><input name="api_key" type="password" autocomplete="new-password" placeholder="${info?.has_key ? '•••••••• (saved in Keychain)' : 'Enter API key'}"></label>
+        <div class="split">
+          <label class="field"><span>Input price ($ / 1M tokens)</span><input name="price_input" type="number" step="any" min="0" value="${a.price?.input ?? ''}" placeholder="optional"></label>
+          <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" type="number" step="any" min="0" value="${a.price?.output ?? ''}" placeholder="optional"></label>
+        </div>
+        <div class="flex" style="gap:8px;align-items:center">
+          <button type="button" class="small subtle" id="test-settings-endpoint">Test connection</button>
+          <span id="test-settings-status" class="muted" style="font-size:11px"></span>
+        </div>
+      </div>` : ''}
       <div class="split">
         <label class="field"><span>Vision / Visual QA</span><select name="vision"><option value="auto" ${visionVal === 'auto' ? 'selected' : ''}>Auto-detect</option><option value="true" ${visionVal === 'true' ? 'selected' : ''}>Enabled (keeps Visual QA on this model)</option><option value="false" ${visionVal === 'false' ? 'selected' : ''}>Disabled (text only)</option></select></label>
         <label class="field"><span>Reasoning effort</span><select name="reasoning_effort">${[['auto', 'Auto'], ['none', 'None / off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'X-High']].map(([v, l]) => `<option value="${v}" ${effortVal === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -2841,11 +2861,11 @@ function openModelSettingsModal(name) {
         <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" value="${a.max_output_tokens || ''}" placeholder="auto (32768 build / 16384 review)"></label>
       </div>
       <label class="field"><span>Max tool turns per run</span><input name="max_turns" type="number" min="0" max="200" value="${a.max_turns || ''}" placeholder="auto (64 default, up to 200)"></label>
-      ${isCustom ? `<div class="field" style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
-        <div class="between" style="margin-bottom:4px"><span>Detected endpoint models (hide / unhide)</span><button type="button" class="small subtle" id="detect-settings-models">Detect models</button></div>
+      ${isCustom ? `<div style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
+        <div class="between" style="margin-bottom:4px"><span style="font-size:11px;color:var(--quiet)">Detected endpoint models (hide / unhide)</span><button type="button" class="small subtle" id="detect-settings-models">Detect models</button></div>
         <div id="settings-models-results"><p class="muted" style="font-size:11px">Click Detect models to query this endpoint's <code>/models</code> list and hide or unhide models.</p></div>
       </div>` : ''}
-      <div class="flex" style="margin-top:12px;justify-content:flex-end">
+      <div class="flex" style="margin-top:14px;justify-content:flex-end">
         <button type="button" class="small ghost" data-action="close-modal">Cancel</button>
         <button type="submit" class="primary small">Save settings</button>
       </div>
@@ -2855,7 +2875,31 @@ function openModelSettingsModal(name) {
     const detectBtn = $('#detect-settings-models');
     detectBtn?.addEventListener('click', () => {
       const box = $('#settings-models-results');
-      detectEndpointModels({ name }, box, false, detectBtn);
+      const form = $('#model-settings-form');
+      const base_url = form?.querySelector('input[name="base_url"]')?.value?.trim() || '';
+      const api_key = form?.querySelector('input[name="api_key"]')?.value?.trim() || '';
+      if (api_key && base_url) {
+        detectEndpointModels({ base_url, api_key }, box, false, detectBtn);
+      } else {
+        detectEndpointModels({ name }, box, false, detectBtn);
+      }
+    });
+    const testBtn = $('#test-settings-endpoint');
+    testBtn?.addEventListener('click', async () => {
+      const statusEl = $('#test-settings-status');
+      testBtn.disabled = true;
+      testBtn.textContent = 'Testing…';
+      if (statusEl) statusEl.textContent = '';
+      try {
+        await api('test_custom_model', { name });
+        if (statusEl) statusEl.textContent = '✓ Connection verified';
+        toast(`${name} responded OK.`);
+      } catch (e) {
+        if (statusEl) statusEl.textContent = `✗ ${e.message || e}`;
+      } finally {
+        testBtn.disabled = false;
+        testBtn.textContent = 'Test connection';
+      }
     });
   }
 }
@@ -3764,17 +3808,33 @@ document.addEventListener('submit', async e => {
       await refresh();
     } else if (form.id === 'model-settings-form') {
       const mname = form.dataset.modelName;
+      const isCustom = form.dataset.isCustom === '1';
       const visionVal = String(data.vision || 'auto');
-      await api('update_connection', {
+      const payload = {
         name: mname,
         vision: visionVal === 'auto' ? null : visionVal === 'true',
         reasoning_effort: String(data.reasoning_effort || 'auto'),
         context_window: data.context_window ? Number(data.context_window) : 0,
         max_output_tokens: data.max_output_tokens ? Number(data.max_output_tokens) : 0,
         max_turns: data.max_turns ? Number(data.max_turns) : 0,
-      });
+      };
+      if (isCustom) {
+        const newName = String(data.new_name || '').trim();
+        if (newName && newName !== mname) payload.new_name = newName;
+        const baseUrl = String(data.base_url || '').trim();
+        if (baseUrl) payload.base_url = baseUrl;
+        const modelId = String(data.model || '').trim();
+        if (modelId) payload.model = modelId;
+        const apiKey = String(data.api_key || '').trim();
+        if (apiKey) payload.api_key = apiKey;
+        if (data.price_input !== undefined || data.price_output !== undefined) {
+          payload.price_input = data.price_input !== '' ? Number(data.price_input) : null;
+          payload.price_output = data.price_output !== '' ? Number(data.price_output) : null;
+        }
+      }
+      await api('update_connection', payload);
       $('#modal')?.close();
-      toast(`Saved settings for ${mname}.`);
+      toast(`Saved settings for ${payload.new_name || mname}.`);
       await refresh();
     } else if (form.id === 'kickoff-approve-form') {
       const needId = Number(form.dataset.need);
