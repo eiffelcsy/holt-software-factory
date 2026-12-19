@@ -46,8 +46,7 @@ fn provider_usage(adapter: &str) -> Value {
 }
 
 pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
-    let path = core.store()?.project_path(project)?;
-    let config = ProjectConfig::load(&path)?;
+    let project_trimmed = project.trim();
     let machine = MachineConfig::load(&core.home)?;
     let now = jiff::Timestamp::now();
     let store = core.store()?;
@@ -102,6 +101,58 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let mut query = store.db.prepare("SELECT id,at,run,account,stage,coalesce(input,0),coalesce(output,0),units,cost_usd FROM usage WHERE julianday(at)>=julianday('now','-30 days') ORDER BY id DESC LIMIT 10000")?;
     let samples=query.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"account":r.get::<_,String>(3)?,"stage":r.get::<_,Option<String>>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"units":r.get::<_,f64>(7)?,"cost":r.get::<_,Option<f64>>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(query);
+    let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND julianday(coalesce(ended,?1))>=julianday('now','-1 day') ORDER BY id DESC LIMIT 1000")?;
+    let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    let mut q=store.db.prepare("SELECT r.project,coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE julianday(u.at)>=julianday('now','-7 days') GROUP BY r.project ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let projects_usage=q.query_map([],|r|Ok(json!({"project":r.get::<_,String>(0)?,"units_7d":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    // Allow Usage, Models, and global memory/skills to load cleanly even with zero projects.
+    if project_trimmed.is_empty() {
+        drop(store);
+        let global_memory = std::fs::read_to_string(core.home.join(config::GLOBAL_MEMORY_FILE)).ok();
+        config::ensure_default_skills(&core.home);
+        let mut skills = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(core.home.join(config::SKILLS_DIR)) {
+            let mut paths: Vec<_> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+                .collect();
+            paths.sort();
+            for sp in paths {
+                if let (Some(name), Ok(content)) = (
+                    sp.file_stem().and_then(|s| s.to_str()),
+                    std::fs::read_to_string(&sp),
+                ) {
+                    skills.push(json!({"name": name, "content": content}));
+                }
+            }
+        }
+        return Ok(json!({
+            "at": now.to_string(),
+            "accounts": accounts,
+            "samples": samples,
+            "stages": [],
+            "projects_usage": projects_usage,
+            "events": [],
+            "run_details": [],
+            "account_sessions": sessions,
+            "routing_log": [],
+            "reviews": [],
+            "route_stats": [],
+            "limits": machine.limits,
+            "sittings": machine.owner,
+            "global_memory": global_memory,
+            "skills": skills,
+            "processes": [],
+            "running_processes_count": 0,
+            "sample_limit": 10000,
+            "sample_truncated": samples.len() == 10000,
+        }));
+    }
+    let path = store.project_path(project_trimmed)?;
+    let config = ProjectConfig::load(&path)?;
     let mut q=store.db.prepare("SELECT id,at,run,kind,detail,to_status FROM event WHERE project=?1 ORDER BY id DESC LIMIT 200")?;
     let events=q.query_map([project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"kind":r.get::<_,String>(3)?,"detail":r.get::<_,Option<String>>(4)?,"to_status":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
@@ -115,14 +166,8 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let mut q=store.db.prepare("SELECT r.stage,r.agent,count(*),sum(r.status='merged'),sum(r.status='merged' AND r.tries=0),coalesce(sum(u.input),0),coalesce(sum(u.output),0),sum(u.cost) FROM run r LEFT JOIN (SELECT run,sum(input) input,sum(output) output,sum(cost_usd) cost FROM usage GROUP BY run) u ON u.run=r.id WHERE r.project=?1 AND r.agent IS NOT NULL AND r.agent NOT IN ('owner','verification') GROUP BY r.stage,r.agent ORDER BY r.stage,r.agent")?;
     let route_stats=q.query_map([project],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"agent":r.get::<_,String>(1)?,"runs":r.get::<_,i64>(2)?,"merged":r.get::<_,i64>(3)?,"first_pass":r.get::<_,i64>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"cost_usd":r.get::<_,Option<f64>>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND julianday(coalesce(ended,?1))>=julianday('now','-1 day') ORDER BY id DESC LIMIT 1000")?;
-    let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(q);
     let mut q=store.db.prepare("SELECT coalesce(u.stage,'build'),coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1 AND julianday(u.at)>=julianday('now','-30 days') GROUP BY coalesce(u.stage,'build') ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
-    let stages=q.query_map([project],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(q);
-    let mut q=store.db.prepare("SELECT r.project,coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE julianday(u.at)>=julianday('now','-7 days') GROUP BY r.project ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
-    let projects_usage=q.query_map([],|r|Ok(json!({"project":r.get::<_,String>(0)?,"units_7d":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let stages=q.query_map([project_trimmed],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
     let mut route_log: Vec<Value> = Vec::new();
     {

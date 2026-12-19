@@ -442,7 +442,7 @@ pub(crate) fn provision_database(
 
 pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
     match method {
-        "ui_snapshot" => ui::snapshot(core, required(p, "project")?),
+        "ui_snapshot" => ui::snapshot(core, p["project"].as_str().unwrap_or("")),
         "route_snapshot" => {
             let (_, path) = project(core, p)?;
             let text = std::fs::read_to_string(path.join(crate::config::PATH))?;

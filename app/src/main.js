@@ -333,8 +333,9 @@ async function refresh(doRender = true, forceRender = false) {
         }
       }
     } else {
+      const telemetry = await api('ui_snapshot', { project: '' }).catch(() => ({}));
       state.items = [];
-      state.telemetry = {};
+      state.telemetry = telemetry || {};
       state.routes = {};
       state.answers = [];
     }
@@ -1469,7 +1470,7 @@ function renderUsage() {
       <div class="usage-clocks-grid">${accounts.map(a => {
         const tot = acctTotals.get(a.name) || { input: 0, output: 0, cost: 0, runs: new Set() };
         const color = modelColor(a.name);
-        const reservePct = Math.round((a.reserve || 0.3) * 100);
+        const reservePct = Math.round((a.reserve ?? 0) * 100);
         return `<article class="panel usage-model-card">
           <div class="usage-model-wheel">${renderWheel(a)}</div>
           <div class="usage-model-meta">
