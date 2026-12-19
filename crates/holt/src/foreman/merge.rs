@@ -39,10 +39,9 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
             .db
             .query_row("SELECT merge_head FROM run WHERE id=?1", [id], |r| r.get(0))?;
     let target = crate::config::target_branch(&repo);
-    if merged_head
-        .as_deref()
-        .is_some_and(|head| git::git(&repo, &["merge-base", "--is-ancestor", head, &target]).is_ok())
-    {
+    if merged_head.as_deref().is_some_and(|head| {
+        git::git(&repo, &["merge-base", "--is-ancestor", head, &target]).is_ok()
+    }) {
         return finish(core, &r, &repo, &branch, None);
     }
     // The owner's checkout is theirs: wait for it instead of failing verified work.
@@ -325,7 +324,8 @@ pub(super) fn finish(
                     let any_remaining = items.iter().any(|(_, it)| {
                         matches!(
                             it.status,
-                            crate::records::item::Status::Planned | crate::records::item::Status::Building
+                            crate::records::item::Status::Planned
+                                | crate::records::item::Status::Building
                         )
                     });
                     if !any_remaining {

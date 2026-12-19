@@ -638,6 +638,37 @@ cheaper by routing each step to the cheapest model that can do it. The built par
 - **H-43 One review per item (M).** Built: normal-risk review runs once, on the item's last step, over the whole
   item's diff (§8). Earlier steps merge on their checks; guarded or irreversible steps keep their own review.
 
+### Three modes on native harness guardrails (proposed 2026-12-18, not yet approved)
+
+Holt routes and gates; the harness runs the agent. The loop (§5), gates (§6, §8), merge queue (§7.6), billing
+(§7.9) and reporting (§9) stay as they are. Only how a single agent run is restricted changes, modelled on T3 Code.
+
+- **Modes.** `chat`: an owner thread on a live harness session, in a worktree or the current checkout. It is owner
+  work (§7.8), so its branch reaches `main` through `holt merge`. `pipeline`: today's `autonomy: split`.
+  `factory`: today's `autonomy: full`.
+- **H-44 Session transport (M–L).** One session protocol in the core, ACP (JSON-RPC over stdio), used by every
+  mode. An adapter shrinks to the command that starts its ACP agent, plus `status` and `quota`. The per-vendor
+  `command`/`parse` code goes. Spike first: check that each harness's ACP agent reports token usage and limit
+  resets. Without them, §7.3 pacing can't work, so keep the JSON-lines path for that harness.
+- **H-45 Permission modes (M).** A run gets one of Supervised, Auto-accept edits, Auto or Full access, applied with
+  the harness's own setting and never emulated. A harness that lacks a mode never offers it, so a route that needs
+  it skips that harness. Read-only stages use the harness's plan mode. Defaults: chat uses the project default
+  (Full access); unattended builds use Full access, or Auto where the harness has it, and an approval request
+  holds the run as a Needs you card. Writes stay inside the worktree; reads follow the harness.
+- **H-46 Drop emulated limits (S).** Delete the per-stage shell allowlists, `--allowedTools` lists, agy permission
+  JSON, `max_turns` and the behaviour rules in build and stage prompts (tool names, "ultra-fast" rules). Prompts
+  keep the task, `done_when`, the work log and the answer schema; the harness reads AGENTS.md itself.
+- **H-47 Chat (M–L).** A thread view in the app: send, steer, Stop (allowed only once the turn has started),
+  approve or decline (declining with text sends it as feedback), resume through the harness's native session.
+  Every way a turn ends settles its open tool calls and approvals.
+- **Three rule layers, chosen by who is watching, not by mode.** (1) *Session rules* (T3's) apply to every
+  session, chat included. (2) *Unattended rules* add Holt's guards to pipeline and factory runs: scrubbed env,
+  per-run token cap and timeout, git-config restore, quoting of untrusted text, approval → Needs you, and the
+  billing gate (§7.9). (3) *Workflow gates* (§6, §8, merge queue) apply to every branch that reaches `main`,
+  chat branches included through `holt merge`. Code: `session` (ACP client, permission modes) underneath, the
+  unattended guard (today's `foreman::agent`) wrapping it, `foreman::chat` beside it. §11 splits into "every
+  session" and "unattended runs".
+
 ### Log of built slices
 
 H-1–H-3 are built. H-4–H-13 have implemented slices with remaining acceptance held explicitly in their records.

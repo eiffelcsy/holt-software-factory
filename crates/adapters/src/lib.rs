@@ -57,106 +57,117 @@ fn clip_line(s: &str, max: usize) -> String {
 pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     match vendor {
-        "codex" => match v["type"].as_str().unwrap_or("") {
-            "turn.started" => {
-                out.push(json!({"t":"text","s":"[think] Codex started thinking…"}));
-            }
-            "turn.completed" => {
-                out.push(usage(
-                    &v["usage"],
-                    "input_tokens",
-                    "output_tokens",
-                    "cached_input_tokens",
-                ));
-                out.push(json!({"t":"done","ok":true,"summary":""}));
-            }
-            "turn.failed" => {
-                out.push(json!({"t":"done","ok":false,"summary":v["error"]["message"].as_str().unwrap_or("Turn failed")}));
-            }
-            "item.started" => {
-                let item = &v["item"];
-                match item["type"].as_str().unwrap_or("") {
-                    "command_execution" => {
-                        if let Some(cmd) = item["command"].as_str() {
-                            out.push(json!({"t":"text","s":format!("[tool:shell] {}", clip_line(cmd, 110))}));
-                        }
-                    }
-                    "file_change" => {
-                        let paths: Vec<&str> = item["changes"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|c| c["path"].as_str())
-                            .take(3)
-                            .collect();
-                        if !paths.is_empty() {
-                            out.push(json!({"t":"text","s":format!("[tool:edit] {}", paths.join(", "))}));
-                        }
-                    }
-                    "mcp_tool_call" => {
-                        let tool = item["tool"].as_str().or_else(|| item["name"].as_str()).unwrap_or("mcp");
-                        out.push(json!({"t":"text","s":format!("[tool:mcp] {tool}")}));
-                    }
-                    "web_search" => {
-                        let q = item["query"].as_str().unwrap_or("searching…");
-                        out.push(json!({"t":"text","s":format!("[tool:search] {}", clip_line(q, 100))}));
-                    }
-                    "reasoning" => {
-                        if let Some(txt) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
-                            out.push(json!({"t":"text","s":format!("[think] {}", clip_line(txt, 160))}));
-                        }
-                    }
-                    _ => {}
+        "codex" => {
+            match v["type"].as_str().unwrap_or("") {
+                "turn.started" => {
+                    out.push(json!({"t":"text","s":"[think] Codex started thinking…"}));
                 }
-            }
-            "item.completed" => {
-                let item = &v["item"];
-                match item["type"].as_str().unwrap_or("") {
-                    "agent_message" => {
-                        out.push(json!({"t":"text","s":item["text"].as_str().unwrap_or("")}));
-                    }
-                    "reasoning" => {
-                        if let Some(txt) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
-                            out.push(json!({"t":"text","s":format!("[think] {}", clip_line(txt, 180))}));
-                        }
-                    }
-                    "command_execution" => {
-                        if let Some(cmd) = item["command"].as_str() {
-                            let code = item["exit_code"].as_i64().unwrap_or(0);
-                            let mark = if code == 0 { "✓" } else { "✗" };
-                            out.push(json!({"t":"text","s":format!("[tool:shell] {} {mark}", clip_line(cmd, 100))}));
-                        }
-                    }
-                    "file_change" => {
-                        let paths: Vec<&str> = item["changes"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|c| c["path"].as_str())
-                            .take(3)
-                            .collect();
-                        if !paths.is_empty() {
-                            out.push(json!({"t":"text","s":format!("[tool:edit] {} ✓", paths.join(", "))}));
-                        }
-                    }
-                    "todo_list" => {
-                        if let Some(items) = item["items"].as_array() {
-                            let done = items.iter().filter(|i| i["completed"] == true).count();
-                            out.push(json!({"t":"text","s":format!("[think] Plan progress: {done}/{} steps", items.len())}));
-                        }
-                    }
-                    _ => {}
+                "turn.completed" => {
+                    out.push(usage(
+                        &v["usage"],
+                        "input_tokens",
+                        "output_tokens",
+                        "cached_input_tokens",
+                    ));
+                    out.push(json!({"t":"done","ok":true,"summary":""}));
                 }
+                "turn.failed" => {
+                    out.push(json!({"t":"done","ok":false,"summary":v["error"]["message"].as_str().unwrap_or("Turn failed")}));
+                }
+                "item.started" => {
+                    let item = &v["item"];
+                    match item["type"].as_str().unwrap_or("") {
+                        "command_execution" => {
+                            if let Some(cmd) = item["command"].as_str() {
+                                out.push(json!({"t":"text","s":format!("[tool:shell] {}", clip_line(cmd, 110))}));
+                            }
+                        }
+                        "file_change" => {
+                            let paths: Vec<&str> = item["changes"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|c| c["path"].as_str())
+                                .take(3)
+                                .collect();
+                            if !paths.is_empty() {
+                                out.push(json!({"t":"text","s":format!("[tool:edit] {}", paths.join(", "))}));
+                            }
+                        }
+                        "mcp_tool_call" => {
+                            let tool = item["tool"]
+                                .as_str()
+                                .or_else(|| item["name"].as_str())
+                                .unwrap_or("mcp");
+                            out.push(json!({"t":"text","s":format!("[tool:mcp] {tool}")}));
+                        }
+                        "web_search" => {
+                            let q = item["query"].as_str().unwrap_or("searching…");
+                            out.push(json!({"t":"text","s":format!("[tool:search] {}", clip_line(q, 100))}));
+                        }
+                        "reasoning" => {
+                            if let Some(txt) =
+                                item["text"].as_str().filter(|t| !t.trim().is_empty())
+                            {
+                                out.push(json!({"t":"text","s":format!("[think] {}", clip_line(txt, 160))}));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "item.completed" => {
+                    let item = &v["item"];
+                    match item["type"].as_str().unwrap_or("") {
+                        "agent_message" => {
+                            out.push(json!({"t":"text","s":item["text"].as_str().unwrap_or("")}));
+                        }
+                        "reasoning" => {
+                            if let Some(txt) =
+                                item["text"].as_str().filter(|t| !t.trim().is_empty())
+                            {
+                                out.push(json!({"t":"text","s":format!("[think] {}", clip_line(txt, 180))}));
+                            }
+                        }
+                        "command_execution" => {
+                            if let Some(cmd) = item["command"].as_str() {
+                                let code = item["exit_code"].as_i64().unwrap_or(0);
+                                let mark = if code == 0 { "✓" } else { "✗" };
+                                out.push(json!({"t":"text","s":format!("[tool:shell] {} {mark}", clip_line(cmd, 100))}));
+                            }
+                        }
+                        "file_change" => {
+                            let paths: Vec<&str> = item["changes"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|c| c["path"].as_str())
+                                .take(3)
+                                .collect();
+                            if !paths.is_empty() {
+                                out.push(json!({"t":"text","s":format!("[tool:edit] {} ✓", paths.join(", "))}));
+                            }
+                        }
+                        "todo_list" => {
+                            if let Some(items) = item["items"].as_array() {
+                                let done = items.iter().filter(|i| i["completed"] == true).count();
+                                out.push(json!({"t":"text","s":format!("[think] Plan progress: {done}/{} steps", items.len())}));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         "claude" => match v["type"].as_str().unwrap_or("") {
             "assistant" => {
                 if let Some(parts) = v["message"]["content"].as_array() {
                     for part in parts {
                         match part["type"].as_str().unwrap_or("") {
                             "thinking" => {
-                                if let Some(th) = part["thinking"].as_str().filter(|t| !t.trim().is_empty()) {
+                                if let Some(th) =
+                                    part["thinking"].as_str().filter(|t| !t.trim().is_empty())
+                                {
                                     out.push(json!({"t":"text","s":format!("[think] {}", clip_line(th, 180))}));
                                 }
                             }
@@ -232,7 +243,9 @@ pub fn parse(vendor: &str, v: &Value) -> Vec<Value> {
                     .or_else(|| v["input"]["path"].as_str())
                     .or_else(|| v["input"]["command"].as_str())
                     .unwrap_or("");
-                out.push(json!({"t":"text","s":format!("[tool:{tname}] {}", clip_line(target, 100))}));
+                out.push(
+                    json!({"t":"text","s":format!("[tool:{tname}] {}", clip_line(target, 100))}),
+                );
             } else if matches!(ev_type, "status" | "progress" | "step") {
                 if let Some(msg) = v["message"]
                     .as_str()

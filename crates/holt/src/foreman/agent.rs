@@ -315,10 +315,9 @@ fn run_agent(
                                 summary = s.clone();
                             }
                             let store = core.store()?;
-                            store.db.execute(
-                                "UPDATE run SET summary=?2 WHERE id=?1",
-                                params![id, s],
-                            )?;
+                            store
+                                .db
+                                .execute("UPDATE run SET summary=?2 WHERE id=?1", params![id, s])?;
                             store.db.execute(
                                 "INSERT INTO event(at,run,project,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
                                 params![crate::state::now(), id, project, s],

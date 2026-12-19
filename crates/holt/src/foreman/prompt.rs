@@ -57,7 +57,9 @@ pub fn build(repo: &Path, id: &str, step: u32, retry: &str) -> Result<String> {
     }
     let holt_home = std::env::var_os("HOLT_HOME").map(std::path::PathBuf::from);
     if let Some(skills) = crate::config::read_skills(holt_home.as_deref(), repo, 2600) {
-        prompt.push_str(&format!("\nActive Craft Skills (follow closely):\n{skills}\n"));
+        prompt.push_str(&format!(
+            "\nActive Craft Skills (follow closely):\n{skills}\n"
+        ));
     }
     if let Ok(ui_spec) = std::fs::read_to_string(repo.join(crate::config::UI_SPEC_PATH)) {
         if !ui_spec.trim().is_empty() {
@@ -68,7 +70,9 @@ pub fn build(repo: &Path, id: &str, step: u32, retry: &str) -> Result<String> {
     if let Ok(bp) = std::fs::read_to_string(repo.join(crate::config::BLUEPRINT_PATH)) {
         if !bp.trim().is_empty() {
             let trimmed: String = bp.chars().take(3000).collect();
-            prompt.push_str(&format!("\nArchitecture Blueprint (.factory/blueprint.md):\n{trimmed}\n"));
+            prompt.push_str(&format!(
+                "\nArchitecture Blueprint (.factory/blueprint.md):\n{trimmed}\n"
+            ));
         }
     }
     // Pre-pack repo file list + target files directly into Turn 1 so the worker skips discovery round-trips.
@@ -78,7 +82,9 @@ pub fn build(repo: &Path, id: &str, step: u32, retry: &str) -> Result<String> {
     )
     .unwrap_or_default()
     .lines()
-    .filter(|f| !f.starts_with(".factory/") && !f.starts_with(".agents/") && !f.starts_with(".claude/"))
+    .filter(|f| {
+        !f.starts_with(".factory/") && !f.starts_with(".agents/") && !f.starts_with(".claude/")
+    })
     .take(80)
     .map(String::from)
     .collect();
@@ -106,7 +112,9 @@ pub fn build(repo: &Path, id: &str, step: u32, retry: &str) -> Result<String> {
         }
     }
     if !packed.is_empty() {
-        prompt.push_str(&format!("\nPre-loaded target files (already read for you — start editing immediately):{packed}"));
+        prompt.push_str(&format!(
+            "\nPre-loaded target files (already read for you — start editing immediately):{packed}"
+        ));
     }
     let _ = frontmatter::split(&text)?;
     let css_contract = if !item.id.ends_with("-1") && item.source.starts_with("blueprint") {

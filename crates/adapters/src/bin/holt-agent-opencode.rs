@@ -407,7 +407,10 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
             break;
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if matches!(name, ".git" | "node_modules" | "target" | ".DS_Store" | "dist") {
+        if matches!(
+            name,
+            ".git" | "node_modules" | "target" | ".DS_Store" | "dist"
+        ) {
             continue;
         }
         if path.is_dir() {
@@ -438,7 +441,15 @@ fn exec_tool(
             };
             let mut files = Vec::new();
             walk_files(worktree, &base, &mut files);
-            (true, if sub.is_empty() { ".".into() } else { sub.into() }, files.join("\n"))
+            (
+                true,
+                if sub.is_empty() {
+                    ".".into()
+                } else {
+                    sub.into()
+                },
+                files.join("\n"),
+            )
         }
         "read_file" => {
             let rel = args["path"].as_str().unwrap_or("");
@@ -507,10 +518,18 @@ fn exec_tool(
         }
         "batch_write" => {
             if !writes {
-                return (false, "batch_write".into(), "Error: batch_write is disabled in read-only mode".into());
+                return (
+                    false,
+                    "batch_write".into(),
+                    "Error: batch_write is disabled in read-only mode".into(),
+                );
             }
             let Some(files) = args["files"].as_array() else {
-                return (false, "batch_write".into(), "Error: files array required".into());
+                return (
+                    false,
+                    "batch_write".into(),
+                    "Error: files array required".into(),
+                );
             };
             let mut results = Vec::new();
             let mut written_paths = Vec::new();
@@ -549,7 +568,11 @@ fn exec_tool(
         }
         "write_file" => {
             if !writes {
-                return (false, "write".into(), "Error: write_file is disabled in read-only mode".into());
+                return (
+                    false,
+                    "write".into(),
+                    "Error: write_file is disabled in read-only mode".into(),
+                );
             }
             let rel = args["path"].as_str().unwrap_or("");
             let content = args["content"].as_str().unwrap_or("");
@@ -563,13 +586,21 @@ fn exec_tool(
                 }
             }
             match fs::write(&path, content) {
-                Ok(()) => (true, rel.into(), format!("Wrote {} bytes to {rel}", content.len())),
+                Ok(()) => (
+                    true,
+                    rel.into(),
+                    format!("Wrote {} bytes to {rel}", content.len()),
+                ),
                 Err(e) => (false, rel.into(), format!("Error writing {rel}: {e}")),
             }
         }
         "edit_file" => {
             if !writes {
-                return (false, "edit".into(), "Error: edit_file is disabled in read-only mode".into());
+                return (
+                    false,
+                    "edit".into(),
+                    "Error: edit_file is disabled in read-only mode".into(),
+                );
             }
             let rel = args["path"].as_str().unwrap_or("");
             let old_text = args["old_text"].as_str().unwrap_or("");
@@ -586,7 +617,9 @@ fn exec_tool(
                 return (
                     false,
                     rel.into(),
-                    format!("Error: old_text not found in {rel}; read the file first for exact text."),
+                    format!(
+                        "Error: old_text not found in {rel}; read the file first for exact text."
+                    ),
                 );
             }
             let updated = text.replacen(old_text, new_text, 1);
@@ -603,7 +636,9 @@ fn exec_tool(
             let encoded: String = query
                 .bytes()
                 .map(|b| match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                        (b as char).to_string()
+                    }
                     b' ' => "+".to_string(),
                     _ => format!("%{b:02X}"),
                 })
@@ -634,19 +669,30 @@ fn exec_tool(
                 Ok(o) => (
                     false,
                     query.into(),
-                    format!("Web search HTTP error (exit {})", o.status.code().unwrap_or(-1)),
+                    format!(
+                        "Web search HTTP error (exit {})",
+                        o.status.code().unwrap_or(-1)
+                    ),
                 ),
                 Err(e) => (false, query.into(), format!("Web search failed: {e}")),
             }
         }
         "generate_image" => {
             if !writes {
-                return (false, "image".into(), "Error: generate_image is disabled in read-only mode".into());
+                return (
+                    false,
+                    "image".into(),
+                    "Error: generate_image is disabled in read-only mode".into(),
+                );
             }
             let img_prompt = args["prompt"].as_str().unwrap_or("").trim();
             let rel = args["path"].as_str().unwrap_or("").trim();
             if img_prompt.is_empty() || rel.is_empty() {
-                return (false, rel.into(), "Error: prompt and path are required".into());
+                return (
+                    false,
+                    rel.into(),
+                    "Error: prompt and path are required".into(),
+                );
             }
             let out_path = match safe_path(worktree, rel, true) {
                 Ok(p) => p,
@@ -661,7 +707,8 @@ fn exec_tool(
                 out_path.display(),
                 img_prompt
             );
-            let input_line = json!({"type":"user","message":{"role":"user","content":agy_prompt}}).to_string();
+            let input_line =
+                json!({"type":"user","message":{"role":"user","content":agy_prompt}}).to_string();
             let mut child = match Command::new("agy")
                 .args([
                     "--input-format",
@@ -678,7 +725,13 @@ fn exec_tool(
                 .spawn()
             {
                 Ok(c) => c,
-                Err(e) => return (false, rel.into(), format!("Error launching agy for image generation: {e}")),
+                Err(e) => {
+                    return (
+                        false,
+                        rel.into(),
+                        format!("Error launching agy for image generation: {e}"),
+                    )
+                }
             };
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = writeln!(stdin, "{input_line}");
@@ -693,7 +746,11 @@ fn exec_tool(
                     _ => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return (false, rel.into(), "Image generation via agy timed out after 90s".into());
+                        return (
+                            false,
+                            rel.into(),
+                            "Image generation via agy timed out after 90s".into(),
+                        );
                     }
                 }
             }
@@ -702,7 +759,10 @@ fn exec_tool(
                     return (
                         true,
                         rel.into(),
-                        format!("Generated image via agy and saved to {rel} ({} bytes)", meta.len()),
+                        format!(
+                            "Generated image via agy and saved to {rel} ({} bytes)",
+                            meta.len()
+                        ),
                     );
                 }
             }
@@ -723,7 +783,11 @@ fn exec_tool(
                 || lower.contains("10.0.")
                 || lower.contains("192.168.")
             {
-                return (false, raw_url.into(), "Error: only public http(s) URLs are allowed".into());
+                return (
+                    false,
+                    raw_url.into(),
+                    "Error: only public http(s) URLs are allowed".into(),
+                );
             }
             let out = Command::new("curl")
                 .args(["-sSL", "--max-time", "8", "-A", "Mozilla/5.0", raw_url])
@@ -747,23 +811,40 @@ fn exec_tool(
                     let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     (true, raw_url.into(), truncate(&clean, 3600))
                 }
-                Ok(o) => (false, raw_url.into(), format!("Fetch HTTP error (exit {})", o.status.code().unwrap_or(-1))),
+                Ok(o) => (
+                    false,
+                    raw_url.into(),
+                    format!("Fetch HTTP error (exit {})", o.status.code().unwrap_or(-1)),
+                ),
                 Err(e) => (false, raw_url.into(), format!("Fetch failed: {e}")),
             }
         }
         "ask_frontier" => {
             let question = args["question"].as_str().unwrap_or("").trim();
             if question.is_empty() {
-                return (false, "frontier".into(), "Error: question cannot be empty".into());
+                return (
+                    false,
+                    "frontier".into(),
+                    "Error: question cannot be empty".into(),
+                );
             }
             let prompt_txt = format!(
                 "You are a senior principal engineer advising a fast coding worker mid-build. \
                  Answer concisely (under 250 words) with the exact root cause, math, or code snippet needed. \
                  Do not edit any files.\n\nQuestion:\n{question}"
             );
-            let input_line = json!({"type":"user","message":{"role":"user","content":prompt_txt}}).to_string();
+            let input_line =
+                json!({"type":"user","message":{"role":"user","content":prompt_txt}}).to_string();
             let try_agy = Command::new("agy")
-                .args(["--input-format", "stream-json", "--output-format", "stream-json", "--sandbox", "--mode", "plan"])
+                .args([
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--sandbox",
+                    "--mode",
+                    "plan",
+                ])
                 .current_dir(worktree)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -795,7 +876,10 @@ fn exec_tool(
                         let mut answer = String::new();
                         for line in raw.lines() {
                             if let Ok(v) = serde_json::from_str::<Value>(line) {
-                                if let Some(resp) = v["response"].as_str().or_else(|| v["result"]["response"].as_str()) {
+                                if let Some(resp) = v["response"]
+                                    .as_str()
+                                    .or_else(|| v["result"]["response"].as_str())
+                                {
                                     if !resp.trim().is_empty() {
                                         answer = resp.to_string();
                                     }
@@ -808,11 +892,20 @@ fn exec_tool(
                     }
                 }
             }
-            (false, "frontier".into(), "Frontier consultation unavailable or timed out; proceed with best judgment.".into())
+            (
+                false,
+                "frontier".into(),
+                "Frontier consultation unavailable or timed out; proceed with best judgment."
+                    .into(),
+            )
         }
         "browser_interact" | "browser_check" => {
             if !shell {
-                return (false, "browser".into(), "Error: browser_interact requires shell access".into());
+                return (
+                    false,
+                    "browser".into(),
+                    "Error: browser_interact requires shell access".into(),
+                );
             }
             let mut spec = args.clone();
             spec["cwd"] = json!(worktree.display().to_string());
@@ -825,20 +918,40 @@ fn exec_tool(
         }
         "api_smoke_test" => {
             if !shell {
-                return (false, "api_smoke".into(), "Error: api_smoke_test requires shell access".into());
+                return (
+                    false,
+                    "api_smoke".into(),
+                    "Error: api_smoke_test requires shell access".into(),
+                );
             }
             let start_cmd = args["start_command"].as_str().unwrap_or("").trim();
             let req_path = args["path"].as_str().unwrap_or("/").trim();
-            let method = args["method"].as_str().unwrap_or("GET").trim().to_ascii_uppercase();
+            let method = args["method"]
+                .as_str()
+                .unwrap_or("GET")
+                .trim()
+                .to_ascii_uppercase();
             let req_body = args["body"].as_str().unwrap_or("");
             if start_cmd.is_empty() {
-                return (false, req_path.into(), "Error: start_command required".into());
+                return (
+                    false,
+                    req_path.into(),
+                    "Error: start_command required".into(),
+                );
             }
             let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
-                return (false, req_path.into(), "Error: could not allocate free port".into());
+                return (
+                    false,
+                    req_path.into(),
+                    "Error: could not allocate free port".into(),
+                );
             };
             let Ok(addr) = listener.local_addr() else {
-                return (false, req_path.into(), "Error: could not read allocated port".into());
+                return (
+                    false,
+                    req_path.into(),
+                    "Error: could not read allocated port".into(),
+                );
             };
             let port = addr.port();
             drop(listener);
@@ -851,7 +964,13 @@ fn exec_tool(
                 .spawn()
             {
                 Ok(c) => c,
-                Err(e) => return (false, req_path.into(), format!("Error starting server: {e}")),
+                Err(e) => {
+                    return (
+                        false,
+                        req_path.into(),
+                        format!("Error starting server: {e}"),
+                    )
+                }
             };
             struct KillSrv(std::process::Child);
             impl Drop for KillSrv {
@@ -870,9 +989,17 @@ fn exec_tool(
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             if !bound {
-                return (false, req_path.into(), format!("Server did not listen on 127.0.0.1:{port} within 3s"));
+                return (
+                    false,
+                    req_path.into(),
+                    format!("Server did not listen on 127.0.0.1:{port} within 3s"),
+                );
             }
-            let norm_path = if req_path.starts_with('/') { req_path.to_string() } else { format!("/{req_path}") };
+            let norm_path = if req_path.starts_with('/') {
+                req_path.to_string()
+            } else {
+                format!("/{req_path}")
+            };
             let url = format!("http://127.0.0.1:{port}{norm_path}");
             let mut curl = Command::new("curl");
             curl.args(["-sS", "-i", "--max-time", "5", "-X", &method]);
@@ -882,15 +1009,31 @@ fn exec_tool(
             curl.arg(&url);
             match curl.output() {
                 Ok(o) => {
-                    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-                    (o.status.success(), format!("{method} {norm_path}"), truncate(&out, 2400))
+                    let out = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    (
+                        o.status.success(),
+                        format!("{method} {norm_path}"),
+                        truncate(&out, 2400),
+                    )
                 }
-                Err(e) => (false, format!("{method} {norm_path}"), format!("curl error: {e}")),
+                Err(e) => (
+                    false,
+                    format!("{method} {norm_path}"),
+                    format!("curl error: {e}"),
+                ),
             }
         }
         "run_shell" => {
             if !shell {
-                return (false, "shell".into(), "Error: run_shell is disabled in read-only mode".into());
+                return (
+                    false,
+                    "shell".into(),
+                    "Error: run_shell is disabled in read-only mode".into(),
+                );
             }
             let cmd = args["command"].as_str().unwrap_or("").trim();
             if cmd.is_empty() {
@@ -1207,8 +1350,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         }
     }
 
-    let api_key =
-        std::env::var("HOLT_CUSTOM_API_KEY").context("HOLT_CUSTOM_API_KEY missing")?;
+    let api_key = std::env::var("HOLT_CUSTOM_API_KEY").context("HOLT_CUSTOM_API_KEY missing")?;
     let (base, stored_model) = if !base_url.is_empty() {
         (base_url, String::new())
     } else {
@@ -1286,8 +1428,12 @@ fn run_native_inner(args: &[String]) -> Result<()> {
             p
         };
 
-        let mut res =
-            stream_chat_completions(&endpoint, &api_key, &build_payload(disable_thinking), &mut out)?;
+        let mut res = stream_chat_completions(
+            &endpoint,
+            &api_key,
+            &build_payload(disable_thinking),
+            &mut out,
+        )?;
         // If a provider rejects `thinking` / `enable_thinking`, seamlessly retry without them.
         if disable_thinking && res.error.is_some() && !res.rate_limited {
             disable_thinking = false;
@@ -1298,7 +1444,10 @@ fn run_native_inner(args: &[String]) -> Result<()> {
             return Ok(());
         }
         if let Some(err_msg) = res.error {
-            emit(&mut out, json!({"t": "done", "ok": false, "summary": truncate(&err_msg, 400)}))?;
+            emit(
+                &mut out,
+                json!({"t": "done", "ok": false, "summary": truncate(&err_msg, 400)}),
+            )?;
             return Ok(());
         }
 
@@ -1341,7 +1490,8 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 let call_id = tc["id"].as_str().unwrap_or("call");
                 let fname = tc["function"]["name"].as_str().unwrap_or("");
                 let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let parsed_args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                let parsed_args: Value =
+                    serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
                 let (ok, label, result_text) =
                     exec_tool(&worktree, fname, &parsed_args, writes, shell);
                 if ok && matches!(fname, "write_file" | "edit_file" | "batch_write") {
@@ -1415,7 +1565,10 @@ fn run_native_inner(args: &[String]) -> Result<()> {
             continue;
         }
 
-        emit(&mut out, json!({"t": "done", "ok": true, "summary": last_text}))?;
+        emit(
+            &mut out,
+            json!({"t": "done", "ok": true, "summary": last_text}),
+        )?;
         return Ok(());
     }
 
@@ -1599,7 +1752,10 @@ mod tests {
         assert_eq!(argv[w_idx + 1], "1");
         let s_idx = argv.iter().position(|x| x == "--shell").unwrap();
         assert_eq!(argv[s_idx + 1], "1");
-        assert!(!build.to_string().contains("sk-"), "no secret in the command");
+        assert!(
+            !build.to_string().contains("sk-"),
+            "no secret in the command"
+        );
 
         let plan = command(&json!({"prompt_file":prompt,"allow":{"write":[],"shell":[]}})).unwrap();
         let plan_argv = plan["argv"].as_array().unwrap();

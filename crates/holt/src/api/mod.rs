@@ -323,7 +323,9 @@ pub(crate) fn provision_database(
                     .args(["init"])
                     .current_dir(path)
                     .output()
-                    .context("run supabase init (install via `brew install supabase/tap/supabase`)")?;
+                    .context(
+                        "run supabase init (install via `brew install supabase/tap/supabase`)",
+                    )?;
                 ensure!(
                     init.status.success(),
                     "supabase init failed: {}",
@@ -341,8 +343,11 @@ pub(crate) fn provision_database(
                 String::from_utf8_lossy(&push.stderr)
             );
             if push.status.success() {
-                core.store()?.event(Some(name), "provision_db", "supabase db push succeeded")?;
-                Ok(json!({"ok": true, "provider": "supabase", "message": "Supabase schema pushed successfully.", "output": combined.trim().chars().take(600).collect::<String>()}))
+                core.store()?
+                    .event(Some(name), "provision_db", "supabase db push succeeded")?;
+                Ok(
+                    json!({"ok": true, "provider": "supabase", "message": "Supabase schema pushed successfully.", "output": combined.trim().chars().take(600).collect::<String>()}),
+                )
             } else {
                 Ok(json!({
                     "ok": false,
@@ -377,9 +382,16 @@ pub(crate) fn provision_database(
                     .unwrap_or("")
                     .to_string()
             };
-            ensure!(!db_url.is_empty(), "Neon did not return a connection string; run `neonctl auth` first.");
+            ensure!(
+                !db_url.is_empty(),
+                "Neon did not return a connection string; run `neonctl auth` first."
+            );
             write_database_url(path, &db_url)?;
-            core.store()?.event(Some(name), "provision_db", "Neon Postgres DATABASE_URL written to .env")?;
+            core.store()?.event(
+                Some(name),
+                "provision_db",
+                "Neon Postgres DATABASE_URL written to .env",
+            )?;
             Ok(json!({
                 "ok": true,
                 "provider": "neon",
@@ -390,7 +402,11 @@ pub(crate) fn provision_database(
             let db_name: String = format!(
                 "holt_{}",
                 name.chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                    .map(|c| if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    })
                     .collect::<String>()
             );
             let existing_url = std::fs::read_to_string(path.join(".env"))
@@ -402,14 +418,20 @@ pub(crate) fn provision_database(
             let db_url = if let Some(u) = existing_url {
                 u
             } else {
-                let _ = std::process::Command::new("createdb").arg(&db_name).output();
+                let _ = std::process::Command::new("createdb")
+                    .arg(&db_name)
+                    .output();
                 let u = format!("postgres://localhost/{db_name}");
                 write_database_url(path, &u)?;
                 u
             };
-            let schema = [path.join("schema.sql"), path.join("db/schema.sql"), path.join("sql/schema.sql")]
-                .into_iter()
-                .find(|f| f.is_file());
+            let schema = [
+                path.join("schema.sql"),
+                path.join("db/schema.sql"),
+                path.join("sql/schema.sql"),
+            ]
+            .into_iter()
+            .find(|f| f.is_file());
             let mut applied = false;
             if let Some(sf) = schema {
                 let out = std::process::Command::new("psql")
@@ -425,7 +447,11 @@ pub(crate) fn provision_database(
                 );
                 applied = true;
             }
-            core.store()?.event(Some(name), "provision_db", &format!("Postgres ready ({db_name})"))?;
+            core.store()?.event(
+                Some(name),
+                "provision_db",
+                &format!("Postgres ready ({db_name})"),
+            )?;
             Ok(json!({
                 "ok": true,
                 "provider": "postgres",
@@ -436,7 +462,9 @@ pub(crate) fn provision_database(
                 }
             }))
         }
-        _ => anyhow::bail!("unsupported database provider `{provider}` (use supabase, neon, or postgres)"),
+        _ => anyhow::bail!(
+            "unsupported database provider `{provider}` (use supabase, neon, or postgres)"
+        ),
     }
 }
 
@@ -493,7 +521,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 })
                 .collect();
             if had_input && workers.is_empty() {
-                anyhow::bail!("route contains unknown model (none of the selected models exist in Models)");
+                anyhow::bail!(
+                    "route contains unknown model (none of the selected models exist in Models)"
+                );
             }
             let mut machine_changed = false;
             for worker in &workers {
@@ -523,9 +553,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     });
                 }
             }
-            project.route.retain(|_, v| {
-                !matches!(v, crate::config::AgentRoute::Agents(list) if list.is_empty())
-            });
+            project.route.retain(
+                |_, v| !matches!(v, crate::config::AgentRoute::Agents(list) if list.is_empty()),
+            );
             workers.dedup();
             if workers.is_empty() {
                 project.route.remove(stage);
@@ -1121,11 +1151,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         );
                     }
                     if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
-                        if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                        if let Ok(mut yval) =
+                            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg)
+                        {
                             if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
                                 yval["route"] = rval;
                                 if let Ok(text) = serde_yaml_ng::to_string(&yval) {
-                                    let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                    let _ = crate::records::write_atomic(
+                                        &path.join(crate::config::PATH),
+                                        &text,
+                                    );
                                 }
                             }
                         }
@@ -1209,10 +1244,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let constraints = p["constraints"].as_str().unwrap_or("").trim();
             let has_head = git::git(&path, &["rev-parse", "--verify", "HEAD"]).is_ok();
             if !has_head {
-                records::write_atomic(
-                    &path.join("README.md"),
-                    &format!("# {name}\n\n{pitch}\n"),
-                )?;
+                records::write_atomic(&path.join("README.md"), &format!("# {name}\n\n{pitch}\n"))?;
                 git::git(&path, &["add", "README.md"])?;
                 git::git(
                     &path,
@@ -1259,7 +1291,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             records::direction::Direction::parse(&direction_md)?;
             records::write_atomic(&path.join(".factory/direction.md"), &direction_md)?;
             // Instant zero-bug starter scaffold for Chrome Extension MV3 so models skip boilerplate.
-            if stack.to_ascii_lowercase().contains("chrome extension") && !path.join("manifest.json").exists() {
+            if stack.to_ascii_lowercase().contains("chrome extension")
+                && !path.join("manifest.json").exists()
+            {
                 let manifest = json!({
                     "manifest_version": 3,
                     "name": name,
@@ -1273,7 +1307,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     path.join("manifest.json"),
                     serde_json::to_string_pretty(&manifest).unwrap_or_default(),
                 );
-                let _ = std::fs::write(path.join("background.js"), "// Manifest V3 service worker\n");
+                let _ = std::fs::write(
+                    path.join("background.js"),
+                    "// Manifest V3 service worker\n",
+                );
                 let _ = std::fs::write(
                     path.join("popup.html"),
                     "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Extension</title></head><body><main id=\"app\"></main><script type=\"module\" src=\"popup.js\"></script></body></html>\n",
@@ -1338,11 +1375,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         );
                     }
                     if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
-                        if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                        if let Ok(mut yval) =
+                            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg)
+                        {
                             if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
                                 yval["route"] = rval;
                                 if let Ok(text) = serde_yaml_ng::to_string(&yval) {
-                                    let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                    let _ = crate::records::write_atomic(
+                                        &path.join(crate::config::PATH),
+                                        &text,
+                                    );
                                 }
                             }
                         }
@@ -1388,13 +1430,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             } else {
                 ("@blueprint", "blueprint")
             };
-            let run_id = foreman::stage::enqueue_owner(
-                core,
-                &name,
-                stage_item,
-                stage_name,
-                &payload,
-            )?;
+            let run_id =
+                foreman::stage::enqueue_owner(core, &name, stage_item, stage_name, &payload)?;
             core.store()?.event(
                 Some(&name),
                 "project_bootstrapped",
@@ -1444,12 +1481,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                                 "kickoff".into(),
                                 config::AgentRoute::Agents(vec![m.to_string()]),
                             );
-                            if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                            if let Ok(mut yval) =
+                                serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg)
+                            {
                                 if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
                                     yval["route"] = rval;
                                     if let Ok(text) = serde_yaml_ng::to_string(&yval) {
-                                        let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
-                                        let _ = foreman::run::commit(&path, "Owner: update kickoff model", &[crate::config::PATH]);
+                                        let _ = crate::records::write_atomic(
+                                            &path.join(crate::config::PATH),
+                                            &text,
+                                        );
+                                        let _ = foreman::run::commit(
+                                            &path,
+                                            "Owner: update kickoff model",
+                                            &[crate::config::PATH],
+                                        );
                                     }
                                 }
                             }
@@ -1461,13 +1507,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "UPDATE needs_you SET answered_at=?2, answer='redone' WHERE id=?1",
                 params![need_id, crate::state::now()],
             )?;
-            let run_id = foreman::stage::enqueue_owner(
-                core,
-                &name,
-                "@kickoff",
-                "kickoff",
-                &orig_req,
-            )?;
+            let run_id =
+                foreman::stage::enqueue_owner(core, &name, "@kickoff", "kickoff", &orig_req)?;
             core.store()?.event(Some(&name), "redo_kickoff", feedback)?;
             Ok(json!({ "run": run_id }))
         }
@@ -1529,8 +1570,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "constraints": orig["constraints"],
                 }),
             )?;
-            core.store()?
-                .event(Some(&name), "kickoff_approved", &format!("{} features selected -> blueprint", selected.len()))?;
+            core.store()?.event(
+                Some(&name),
+                "kickoff_approved",
+                &format!("{} features selected -> blueprint", selected.len()),
+            )?;
             core.notify();
             Ok(json!({"run": run_id}))
         }
@@ -1543,7 +1587,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "blueprint",
                 &json!({"mode": "existing"}),
             )?;
-            core.store()?.event(Some(&name), "stage_requested", "blueprint")?;
+            core.store()?
+                .event(Some(&name), "stage_requested", "blueprint")?;
             Ok(json!({"run": id}))
         }
         "revamp_project" => {
@@ -1562,7 +1607,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     &current_dir[idx..]
                 )
             } else {
-                format!("{}\n\n## Now\nRevamp direction (owner-directed): {note}\n", current_dir.trim_end())
+                format!(
+                    "{}\n\n## Now\nRevamp direction (owner-directed): {note}\n",
+                    current_dir.trim_end()
+                )
             };
             records::direction::Direction::parse(&updated_dir)?;
             records::write_atomic(&dir_path, &updated_dir)?;
@@ -2225,21 +2273,19 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .context("step not found")?;
             target.status = records::item::Status::Built;
             target.owner = false;
-            if item
-                .steps
-                .iter()
-                .all(|s| matches!(s.status, records::item::Status::Built | records::item::Status::Shipped))
-            {
+            if item.steps.iter().all(|s| {
+                matches!(
+                    s.status,
+                    records::item::Status::Built | records::item::Status::Shipped
+                )
+            }) {
                 item.status = records::item::Status::Built;
             }
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(&path, false)?;
             foreman::run::commit(&path, &format!("Complete {id}/{step_n}"), &[".factory"])?;
-            core.store()?.event(
-                Some(&name),
-                "owner_step_done",
-                &format!("{id}/{step_n}"),
-            )?;
+            core.store()?
+                .event(Some(&name), "owner_step_done", &format!("{id}/{step_n}"))?;
             Ok(json!(true))
         }
         "remove_project" => {
@@ -2271,18 +2317,39 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .collect();
             {
                 let store = core.store()?;
-                store.db.execute("DELETE FROM lock WHERE run IN (SELECT id FROM run WHERE project=?1)", [&name])?;
-                store.db.execute("DELETE FROM review WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM usage WHERE run IN (SELECT id FROM run WHERE project=?1)", [&name])?;
-                store.db.execute("DELETE FROM event WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM metric WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM needs_you WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM publication WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM run WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM project WHERE name=?1", [&name])?;
+                store.db.execute(
+                    "DELETE FROM lock WHERE run IN (SELECT id FROM run WHERE project=?1)",
+                    [&name],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM review WHERE project=?1", [&name])?;
+                store.db.execute(
+                    "DELETE FROM usage WHERE run IN (SELECT id FROM run WHERE project=?1)",
+                    [&name],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM event WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM metric WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM needs_you WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM publication WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM run WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM project WHERE name=?1", [&name])?;
             }
             for rid in run_ids {
-                let _ = std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
+                let _ =
+                    std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
             }
             // Remove project entry from machine config.yaml if present.
             if let Ok(mut mc) = config::MachineConfig::load(&core.home) {
@@ -2326,7 +2393,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "delete_item" => {
             let (name, path) = project(core, p)?;
             let id = required(p, "id")?.trim();
-            ensure!(!id.is_empty() && !id.contains('/') && !id.contains(".."), "invalid item id");
+            ensure!(
+                !id.is_empty() && !id.contains('/') && !id.contains(".."),
+                "invalid item id"
+            );
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             // Stop and cancel any active runs for this item.
@@ -2341,7 +2411,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 if let Some(pid) = pid {
                     foreman::recovery::stop(pid, None);
                 }
-                let _ = core.store()?.change(rid, "cancelled", "item deleted by owner");
+                let _ = core
+                    .store()?
+                    .change(rid, "cancelled", "item deleted by owner");
             }
             core.store()?.db.execute(
                 "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
@@ -2369,9 +2441,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             {
                 let store = core.store()?;
-                store.db.execute("DELETE FROM lock WHERE run=?1", [run_id])?;
-                store.db.execute("DELETE FROM review WHERE build_run=?1 OR review_run=?1", [run_id])?;
-                store.db.execute("DELETE FROM event WHERE run=?1", [run_id])?;
+                store
+                    .db
+                    .execute("DELETE FROM lock WHERE run=?1", [run_id])?;
+                store.db.execute(
+                    "DELETE FROM review WHERE build_run=?1 OR review_run=?1",
+                    [run_id],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM event WHERE run=?1", [run_id])?;
                 store.db.execute("DELETE FROM run WHERE id=?1", [run_id])?;
             }
             let _ = std::fs::remove_file(core.home.join("requests").join(format!("{run_id}.json")));
@@ -2391,7 +2470,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 if let Some(pid) = pid {
                     foreman::recovery::stop(*pid, None);
                 }
-                let _ = std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
+                let _ =
+                    std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
             }
             let store = core.store()?;
             store.db.execute(
@@ -2438,14 +2518,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .collect::<String>();
             let b64 = required(p, "data_base64")?;
             let bytes = decode_base64_simple(b64)?;
-            ensure!(bytes.len() <= 12 * 1024 * 1024, "attachment exceeds 12MB limit");
+            ensure!(
+                bytes.len() <= 12 * 1024 * 1024,
+                "attachment exceeds 12MB limit"
+            );
             let dir = core.home.join("attachments");
             std::fs::create_dir_all(&dir)?;
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis();
-            let safe_name = if filename.is_empty() { "image.png".to_string() } else { filename };
+            let safe_name = if filename.is_empty() {
+                "image.png".to_string()
+            } else {
+                filename
+            };
             let out_path = dir.join(format!("{stamp}-{safe_name}"));
             std::fs::write(&out_path, &bytes)?;
             Ok(json!({
@@ -2456,11 +2543,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "checkpoints" => {
             let (_name, path) = project(core, p)?;
-            let raw = git::git(
-                &path,
-                &["log", "-n", "30", "--format=%H%x1f%aI%x1f%s"],
-            )
-            .unwrap_or_default();
+            let raw = git::git(&path, &["log", "-n", "30", "--format=%H%x1f%aI%x1f%s"])
+                .unwrap_or_default();
             let mut out = Vec::new();
             for (idx, line) in raw.lines().enumerate() {
                 let mut parts = line.split('\x1f');
@@ -2470,8 +2554,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 if sha.is_empty() {
                     continue;
                 }
-                let stat = git::git(&path, &["show", "--stat", "--format=", sha])
-                    .unwrap_or_default();
+                let stat =
+                    git::git(&path, &["show", "--stat", "--format=", sha]).unwrap_or_default();
                 out.push(json!({
                     "id": sha,
                     "short": &sha[..sha.len().min(7)],
@@ -2695,7 +2779,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "analyze_workflow" => {
             let (name, _path) = project(core, p)?;
             let id = foreman::stage::enqueue_owner(core, &name, "@workflow", "workflow", p)?;
-            core.store()?.event(Some(&name), "stage_requested", "workflow")?;
+            core.store()?
+                .event(Some(&name), "stage_requested", "workflow")?;
             Ok(json!({"run": id}))
         }
         "write_workflow_prompt" => {
@@ -2743,7 +2828,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let label = p["label"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(if background { "Background process" } else { "Command" });
+                .unwrap_or(if background {
+                    "Background process"
+                } else {
+                    "Command"
+                });
             let proc_val = core
                 .processes
                 .lock()
@@ -2837,7 +2926,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             foreman::run::commit(&path, &format!("Owner: quick task {id}"), &[".factory"])?;
             let run_id = core.store()?.enqueue(&name, &id, 1)?;
             core.store()?.owner_start(run_id)?;
-            core.store()?.event(Some(&name), "quick_task", &format!("{id}: {title}"))?;
+            core.store()?
+                .event(Some(&name), "quick_task", &format!("{id}: {title}"))?;
             core.notify();
             Ok(json!({"id": id, "run": run_id}))
         }
@@ -2854,7 +2944,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 r.project == name
                     && r.item == id
                     && r.stage == "build"
-                    && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
+                    && matches!(
+                        r.status.as_str(),
+                        "starting" | "running" | "checking" | "queued"
+                    )
             });
             if let Some(live) = active {
                 foreman::owner::requeue(
@@ -2889,14 +2982,24 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let raw = std::fs::read_to_string(&item_path)?;
             let (_fm, body) = records::frontmatter::split(&raw)?;
-            let new_body = format!("{}\n\n### Line comment ({file}:{line})\n{note}\n", body.trim_end());
+            let new_body = format!(
+                "{}\n\n### Line comment ({file}:{line})\n{note}\n",
+                body.trim_end()
+            );
             item.validate()?;
             records::write_atomic(&item_path, &item.render(&new_body)?)?;
-            let rel = item_path.strip_prefix(&path)?.to_str().context("item path")?;
+            let rel = item_path
+                .strip_prefix(&path)?
+                .to_str()
+                .context("item path")?;
             let commit_paths = vec![".factory"];
             let _ = config::append_project_memory(&path, &format!("comment:{file}"), note);
             let _ = rel;
-            foreman::run::commit(&path, &format!("Owner: comment {id} ({file}:{line})"), &commit_paths)?;
+            foreman::run::commit(
+                &path,
+                &format!("Owner: comment {id} ({file}:{line})"),
+                &commit_paths,
+            )?;
             let run_id = core.store()?.enqueue(&name, id, next_n)?;
             core.store()?.owner_start(run_id)?;
             core.notify();
@@ -2965,8 +3068,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     );
                 }
             }
-            core.store()?
-                .event(Some(&name), "target_branch", &format!("switched to {branch}"))?;
+            core.store()?.event(
+                Some(&name),
+                "target_branch",
+                &format!("switched to {branch}"),
+            )?;
             core.notify();
             Ok(json!({"branch": branch}))
         }
@@ -2983,7 +3089,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "create_pr" => {
             let (name, path) = project(core, p)?;
             let title = p["title"].as_str().unwrap_or("Holt updates");
-            let body = p["body"].as_str().unwrap_or("Automated changes built and verified by Holt.");
+            let body = p["body"]
+                .as_str()
+                .unwrap_or("Automated changes built and verified by Holt.");
             let out = std::process::Command::new("gh")
                 .args(["pr", "create", "--title", title, "--body", body])
                 .current_dir(&path)
@@ -3027,7 +3135,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "vercel" => ("npm i -g vercel", "vercel login"),
                 "supabase" => ("brew install supabase/tap/supabase", "supabase login"),
                 "neon" | "neonctl" => ("npm i -g neonctl", "neonctl auth"),
-                "postgres" | "psql" => ("brew install postgresql@16", "brew services start postgresql@16"),
+                "postgres" | "psql" => (
+                    "brew install postgresql@16",
+                    "brew services start postgresql@16",
+                ),
                 _ => anyhow::bail!("unknown cloud provider `{provider}`"),
             };
             let out = std::process::Command::new("sh")
@@ -3053,11 +3164,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "deploy_project" => {
             let (name, path) = project(core, p)?;
-            let provider = p["provider"].as_str().unwrap_or("vercel").to_ascii_lowercase();
+            let provider = p["provider"]
+                .as_str()
+                .unwrap_or("vercel")
+                .to_ascii_lowercase();
             let prod = p["prod"].as_bool().unwrap_or(false);
             let out = match provider.as_str() {
                 "cloudflare" | "wrangler" => {
-                    if path.join("wrangler.toml").is_file() || path.join("wrangler.jsonc").is_file() {
+                    if path.join("wrangler.toml").is_file() || path.join("wrangler.jsonc").is_file()
+                    {
                         std::process::Command::new("wrangler")
                             .args(["deploy"])
                             .current_dir(&path)
@@ -3089,7 +3204,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .output()
                         .context("run vercel (install with `npm i -g vercel && vercel login`)")?
                 }
-                _ => anyhow::bail!("unsupported deploy host `{provider}` (use cloudflare or vercel)"),
+                _ => {
+                    anyhow::bail!("unsupported deploy host `{provider}` (use cloudflare or vercel)")
+                }
             };
             let combined = format!(
                 "{}\n{}",
@@ -3109,7 +3226,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let detail = live_url
                 .clone()
                 .unwrap_or_else(|| combined.trim().chars().take(240).collect());
-            core.store()?.event(Some(&name), "deploy", &format!("{provider}: {detail}"))?;
+            core.store()?
+                .event(Some(&name), "deploy", &format!("{provider}: {detail}"))?;
             Ok(json!({
                 "ok": true,
                 "provider": provider,
@@ -3119,7 +3237,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "provision_db" => {
             let (name, path) = project(core, p)?;
-            let provider = p["provider"].as_str().unwrap_or("postgres").to_ascii_lowercase();
+            let provider = p["provider"]
+                .as_str()
+                .unwrap_or("postgres")
+                .to_ascii_lowercase();
             provision_database(core, &name, &path, &provider)
         }
         "project_workflow" => {
@@ -3387,7 +3508,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     r.project == name
                         && r.item == item_id
                         && r.stage == "build"
-                        && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
+                        && matches!(
+                            r.status.as_str(),
+                            "starting" | "running" | "checking" | "queued"
+                        )
                 })
                 .context("no active build run to steer for this feature")?;
             foreman::owner::requeue(
@@ -3413,7 +3537,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     }
                 }
             }
-            core.store()?.event(Some(&name), "steered", &format!("{item_id}: {note}"))?;
+            core.store()?
+                .event(Some(&name), "steered", &format!("{item_id}: {note}"))?;
             core.notify();
             Ok(json!({"run": active.id}))
         }
@@ -3467,7 +3592,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .context("item path")?;
             let _ = config::append_project_memory(&path, &format!("tweak:{id}"), note);
             let _ = rel;
-            foreman::run::commit(&path, &format!("Owner: tweak {id} (step {next_n})"), &[".factory"])?;
+            foreman::run::commit(
+                &path,
+                &format!("Owner: tweak {id} (step {next_n})"),
+                &[".factory"],
+            )?;
             let run_id = core.store()?.enqueue(&name, id, next_n)?;
             core.store()?
                 .db
@@ -3563,11 +3692,11 @@ fn copilot_context(core: &Foreman, name: &str, path: &Path) -> Result<Value> {
     let store = core.store()?;
     let paused: bool = store
         .db
-        .query_row("SELECT paused FROM project WHERE name=?1", [name], |r| r.get(0))
+        .query_row("SELECT paused FROM project WHERE name=?1", [name], |r| {
+            r.get(0)
+        })
         .unwrap_or(false);
-    let clip = |text: String, max: usize| -> String {
-        text.chars().take(max).collect()
-    };
+    let clip = |text: String, max: usize| -> String { text.chars().take(max).collect() };
     let direction = std::fs::read_to_string(path.join(".factory/direction.md"))
         .map(|s| clip(s, 3000))
         .unwrap_or_default();
@@ -4296,10 +4425,7 @@ fn custom_endpoint(input: &str) -> Result<String> {
 }
 
 fn decode_base64_simple(input: &str) -> Result<Vec<u8>> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     let val = |b: u8| -> Result<u8> {
         match b {
             b'A'..=b'Z' => Ok(b - b'A'),
