@@ -4694,10 +4694,12 @@ function enhanceSelect(sel) {
     const menuH = Math.min(menu.scrollHeight || 220, Math.min(310, window.innerHeight * 0.55));
     const spaceBelow = window.innerHeight - rect.bottom - 12;
     const placeAbove = spaceBelow < Math.min(menuH, 160) && rect.top > spaceBelow;
-    const top = placeAbove ? Math.max(8, rect.top - menuH - 6) : Math.min(window.innerHeight - menuH - 8, rect.bottom + 6);
-    const left = Math.max(8, Math.min(window.innerWidth - minW - 8, isCompact ? rect.right - minW : rect.left));
-    menu.style.top = `${top}px`;
-    menu.style.left = `${left}px`;
+    const vpTop = placeAbove ? Math.max(8, rect.top - menuH - 6) : Math.min(window.innerHeight - menuH - 8, rect.bottom + 6);
+    const vpLeft = Math.max(8, Math.min(window.innerWidth - minW - 8, rect.left));
+    // Account for `backdrop-filter` containing block offset when mounted inside an open <dialog>.
+    const offsetRect = hostDialog ? hostDialog.getBoundingClientRect() : { top: 0, left: 0 };
+    menu.style.top = `${vpTop - offsetRect.top}px`;
+    menu.style.left = `${vpLeft - offsetRect.left}px`;
     if (placeAbove) menu.classList.add('is-above');
 
     wrap.classList.add('is-open');
