@@ -1049,10 +1049,6 @@ fn apply(
                 }
             }
             item.validate()?;
-            crate::check::stale::no_time_estimate(&serde_json::to_string(&item)?)?;
-            if let Some(body) = &plan.body {
-                crate::check::stale::no_time_estimate(body)?;
-            }
             records::write_atomic(
                 path,
                 &item.render(&if request["split_step"].is_number() {
@@ -1080,7 +1076,6 @@ fn apply(
             )?;
         }
         "blueprint" => {
-            crate::check::stale::no_time_estimate(&serde_json::to_string(&value)?)?;
             let bp: BlueprintOutput = serde_json::from_value(value)?;
             ensure!(!bp.blueprint_md.trim().is_empty(), "blueprint_md cannot be empty");
             ensure!(!bp.features.is_empty() && bp.features.len() <= 10, "blueprint requires 1 to 10 features");
@@ -1202,12 +1197,9 @@ fn apply(
             core.store()?.ask(&r.project,"direction",None,None,&json!({"draft":draft,"base":direction,"generated":true,"questions":value["questions"],"request":request}))?;
         }
         "research" => {
-            crate::check::stale::no_time_estimate(&serde_json::to_string(&value)?)?;
             let research: Research = serde_json::from_value(value)?;
-            crate::check::stale::no_time_estimate(&research.notes)?;
             ensure!(research.ideas.len() <= 10, "research batch is too large");
             for idea in &research.ideas {
-                crate::check::stale::no_time_estimate(&idea.body)?;
                 ensure!(!idea.title.trim().is_empty(), "empty idea");
             }
             for idea in research.ideas {

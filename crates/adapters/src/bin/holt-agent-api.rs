@@ -574,21 +574,29 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "ask_frontier",
-                "description": "Consult another installed frontier CLI model (tries agy, codex, claude) mid-build for a tricky bug, math/canvas calculation, architecture choice, or security question without losing your worktree.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "question": {"type": "string", "description": "Specific technical question + brief relevant context."}
-                    },
-                    "required": ["question"]
-                }
-            }
-        }),
     ];
+    if writes {
+        let max_frontier: usize = std::env::var("HOLT_MAX_ASK_FRONTIER")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        if max_frontier > 0 {
+            tools.push(json!({
+                "type": "function",
+                "function": {
+                    "name": "ask_frontier",
+                    "description": "Consult another installed frontier CLI model (tries agy, codex, claude) mid-build for a tricky bug, math/canvas calculation, architecture choice, or security question without losing your worktree. Limited calls per run.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "Specific technical question + brief relevant context."}
+                        },
+                        "required": ["question"]
+                    }
+                }
+            }));
+        }
+    }
     if writes {
         tools.push(json!({
             "type": "function",
@@ -1901,7 +1909,12 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(if writes { 32_768 } else { 16_384 });
+        .unwrap_or(32_768);
+    let max_ask_frontier: u32 = std::env::var("HOLT_MAX_ASK_FRONTIER")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(if writes { 1 } else { 0 });
+    let mut ask_frontier_calls: u32 = 0;
     let history_budget = history_byte_budget();
 
     let stdout = io::stdout();
@@ -2093,14 +2106,34 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 let fname = tc["function"]["name"].as_str().unwrap_or("");
                 let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
                 let parsed_args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
-                let (ok, label, result_text) = exec_tool_with_media(
-                    &worktree,
-                    fname,
-                    &parsed_args,
-                    writes,
-                    shell,
-                    &mut pending_media,
-                );
+                let (ok, label, result_text) = if fname == "ask_frontier" {
+                    if ask_frontier_calls >= max_ask_frontier {
+                        (
+                            false,
+                            "frontier".into(),
+                            format!("ask_frontier call limit reached ({max_ask_frontier} per run); finish the task directly with your own judgment."),
+                        )
+                    } else {
+                        ask_frontier_calls += 1;
+                        exec_tool_with_media(
+                            &worktree,
+                            fname,
+                            &parsed_args,
+                            writes,
+                            shell,
+                            &mut pending_media,
+                        )
+                    }
+                } else {
+                    exec_tool_with_media(
+                        &worktree,
+                        fname,
+                        &parsed_args,
+                        writes,
+                        shell,
+                        &mut pending_media,
+                    )
+                };
                 if ok && matches!(fname, "write_file" | "edit_file" | "batch_write" | "delete_file" | "move_file") {
                     wrote_any_file = true;
                 }
@@ -2144,9 +2177,14 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                     // Second truncation in a row in auto mode: disable thinking so the model immediately emits tool calls / output.
                     disable_thinking = true;
                 }
+                let reason_lbl = if content.is_empty() {
+                    "mid-thought"
+                } else {
+                    "at max output tokens"
+                };
                 let _ = emit(
                     &mut out,
-                    json!({"t": "text", "s": format!("[think] Response hit token limit mid-thought (retry {truncation_nudges}/2) — nudging direct tool calls…")}),
+                    json!({"t": "text", "s": format!("[think] Response hit token limit {reason_lbl} (retry {truncation_nudges}/2) — nudging completion…")}),
                 );
                 messages.push(json!({
                     "role": "user",
