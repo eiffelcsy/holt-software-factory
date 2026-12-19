@@ -222,7 +222,8 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
     } else {
         "general"
     };
-    stage(&mut payload, &config, first);
+    let machine = MachineConfig::load(&core.home).ok();
+    stage_with_machine(&mut payload, &config, machine.as_ref(), first);
     core.change(id, "waiting_review", "waiting for model review")?;
     follow(core, &r, &payload)?;
     Ok(true)
@@ -259,15 +260,46 @@ fn merged_steps_diff(core: &Foreman, r: &Run, repo: &std::path::Path) -> Result<
         })
         .collect())
 }
-/// Set a review's mode and the route that runs it: a cheap pre-pass, then the frontier reviewer chosen by risk.
-/// When `visual_qa` is true (live desktop/mobile screenshots attached), prefer a vision-capable frontier route
-/// (`ui_build` -> `plan` -> `review`) so the reviewer actually inspects the rendered pixels.
+/// Set a review's mode and the route that runs it: a cheap pre-pass, then the reviewer chosen by risk.
+/// When `visual_qa` is true (live desktop/mobile screenshots attached), stay on `review` if its
+/// configured model supports vision; otherwise fall back to `ui_build` -> `plan` -> `review`.
+fn route_supports_vision(
+    config: &ProjectConfig,
+    machine: &MachineConfig,
+    route_name: &str,
+) -> bool {
+    let Some(crate::config::AgentRoute::Agents(list)) = config.route.get(route_name) else {
+        return false;
+    };
+    list.iter().any(|entry| {
+        let name = entry.split(':').next().unwrap_or(entry);
+        machine.agents.get(name).is_some_and(|a| {
+            a.enabled
+                && match a.vision {
+                    Some(v) => v,
+                    None => a.secret_ref.is_none(), // CLI agents default to vision-capable unless marked false
+                }
+        })
+    })
+}
+#[cfg(test)]
 fn stage(payload: &mut Value, config: &ProjectConfig, mode: &str) {
+    stage_with_machine(payload, config, None, mode);
+}
+fn stage_with_machine(
+    payload: &mut Value,
+    config: &ProjectConfig,
+    machine: Option<&MachineConfig>,
+    mode: &str,
+) {
+    let review_has_vision =
+        machine.is_some_and(|m| route_supports_vision(config, m, "review"));
     let route = match mode {
         "pre" => "prereview",
         _ if payload["different"] == true && config.route.contains_key("review_guarded") => {
             "review_guarded"
         }
+        _ if payload["visual_qa"] == true && review_has_vision => "review",
         _ if payload["visual_qa"] == true && config.route.contains_key("ui_build") => "ui_build",
         _ if payload["visual_qa"] == true && config.route.contains_key("plan") => "plan",
         _ => "review",
@@ -406,7 +438,8 @@ pub fn after(core: &Foreman, r: &Run, request: &Value) -> Result<()> {
     } else if request["mode"] == "pre" {
         let mut payload = request.clone();
         let repo = core.store()?.project_path(&r.project)?;
-        stage(&mut payload, &ProjectConfig::load(&repo)?, "general");
+        let machine = MachineConfig::load(&core.home).ok();
+        stage_with_machine(&mut payload, &ProjectConfig::load(&repo)?, machine.as_ref(), "general");
         follow(core, r, &payload)?;
     } else if request["different"] == true && request["mode"] == "general" {
         let mut payload = request.clone();
@@ -832,5 +865,23 @@ mod cost_tests {
         let mut plain = json!({"different": false});
         stage(&mut plain, &cfg, "general");
         assert_eq!(plain["route"], "review");
+
+        // When the review model explicitly supports vision (e.g. Muse Glimmer 1.5),
+        // visual QA MUST stay on `review` instead of redirecting to `ui_build`.
+        let machine: MachineConfig = serde_json::from_value(json!({
+            "agents": {
+                "antigravity": {"adapter": "holt-agent-antigravity", "accounts": ["sub"]},
+                "muse": {"adapter": "holt-agent-api", "accounts": ["api"], "secret_ref": "r", "vision": true}
+            },
+            "accounts": {"sub": {"windows": ["5h"]}, "api": {"windows": ["1d"]}}
+        }))
+        .unwrap();
+        let muse_cfg = ProjectConfig::parse(
+            "route:\n  ui_build: [antigravity]\n  review: [muse]\n",
+        )
+        .unwrap();
+        let mut p2 = json!({"different": false, "visual_qa": true});
+        stage_with_machine(&mut p2, &muse_cfg, Some(&machine), "general");
+        assert_eq!(p2["route"], "review");
     }
 }

@@ -136,21 +136,46 @@ fn run_agent(
     let worktree = request.worktree.clone();
     let project = run.project.as_str();
     let gitdir = logdir.to_string_lossy();
-    let reference = run
+    let agent_cfg = run
         .agent
         .as_deref()
         .and_then(|name| machine.agents.get(name))
-        .filter(|agent| agent.adapter == adapter_name)
-        .and_then(|agent| agent.secret_ref.as_deref());
-    let command: AgentCommand = if let Some(reference) = reference {
-        adapter::call_with_env(
-            adapter_name,
-            "command",
-            &request,
-            &[("HOLT_SECRET_REF", reference)],
-        )?
-    } else {
-        adapter::call(adapter_name, "command", &request)?
+        .filter(|agent| agent.adapter == adapter_name);
+    let reference = agent_cfg.and_then(|agent| agent.secret_ref.as_deref());
+    let mut model_env: Vec<(String, String)> = Vec::new();
+    if let Some(a) = agent_cfg {
+        if let Some(v) = a.vision {
+            model_env.push(("HOLT_MODEL_VISION".into(), if v { "1" } else { "0" }.into()));
+        }
+        if let Some(ref effort) = a.reasoning_effort {
+            let trimmed = effort.trim();
+            if !trimmed.is_empty() {
+                model_env.push(("HOLT_REASONING_EFFORT".into(), trimmed.to_string()));
+            }
+        }
+        if let Some(ctx) = a.context_window.filter(|&v| v > 0) {
+            model_env.push(("HOLT_CONTEXT_WINDOW".into(), ctx.to_string()));
+        }
+        if let Some(mot) = a.max_output_tokens.filter(|&v| v > 0) {
+            model_env.push(("HOLT_MAX_OUTPUT_TOKENS".into(), mot.to_string()));
+        }
+        if let Some(mt) = a.max_turns.filter(|&v| v > 0) {
+            model_env.push(("HOLT_MAX_TURNS".into(), mt.to_string()));
+        }
+    }
+    let command: AgentCommand = {
+        let mut pairs: Vec<(&str, &str)> = model_env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        if let Some(reference) = reference {
+            pairs.push(("HOLT_SECRET_REF", reference));
+        }
+        if pairs.is_empty() {
+            adapter::call(adapter_name, "command", &request)?
+        } else {
+            adapter::call_with_env(adapter_name, "command", &request, &pairs)?
+        }
     };
     ensure!(!command.argv.is_empty(), "adapter returned empty command");
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -172,6 +197,9 @@ fn run_agent(
             "HOLT_CUSTOM_API_KEY",
             crate::keychain::get(service, account)?,
         );
+    }
+    for (k, v) in &model_env {
+        cmd.env(k, v);
     }
     cmd.envs(&command.env)
         .env("HOLT_HOME", &core.home)

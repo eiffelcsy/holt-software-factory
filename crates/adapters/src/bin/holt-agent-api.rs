@@ -7,11 +7,341 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const MAX_TOOL_OUTPUT: usize = 12_000;
-const MAX_READ_BYTES: usize = 28_000;
+const DEFAULT_MAX_TOOL_OUTPUT: usize = 32_000;
+const DEFAULT_MAX_READ_BYTES: usize = 120_000;
+const MAX_MEDIA_BYTES: usize = 12 * 1024 * 1024;
+const MAX_VIDEO_FRAMES: usize = 4;
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    )
+}
+
+fn read_bytes_limit() -> usize {
+    let ctx = std::env::var("HOLT_CONTEXT_WINDOW")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    if ctx >= 200_000 {
+        256_000
+    } else if ctx > 0 && ctx < 32_000 {
+        48_000
+    } else {
+        DEFAULT_MAX_READ_BYTES
+    }
+}
+
+fn tool_output_limit() -> usize {
+    let ctx = std::env::var("HOLT_CONTEXT_WINDOW")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    if ctx >= 200_000 {
+        64_000
+    } else if ctx > 0 && ctx < 32_000 {
+        16_000
+    } else {
+        DEFAULT_MAX_TOOL_OUTPUT
+    }
+}
+
+fn history_byte_budget() -> usize {
+    let ctx = std::env::var("HOLT_CONTEXT_WINDOW")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    if ctx > 0 {
+        // Rough ~4 bytes/token, keep history under ~60% of the declared context window.
+        (ctx.saturating_mul(4) * 60 / 100).max(80_000)
+    } else {
+        480_000
+    }
+}
+
+fn shell_timeout_secs(requested: Option<u64>) -> u64 {
+    requested
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            std::env::var("HOLT_SHELL_TIMEOUT")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|&n| n > 0)
+        })
+        .unwrap_or(180)
+        .clamp(5, 1800)
+}
+
+fn kill_process_group(pid: u32) {
+    if pid > 0 {
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[b2 & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn is_video_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "mov" | "webm" | "mkv" | "m4v" | "avi"
+    )
+}
+
+fn load_image_data_uri(path: &Path) -> Option<String> {
+    let mime = image_mime_for_path(path)?;
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_MEDIA_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
+fn extract_video_keyframes(path: &Path) -> Vec<(String, String)> {
+    if !path.is_file() || !is_video_path(path) {
+        return Vec::new();
+    }
+    let out_dir = std::env::temp_dir().join(format!(
+        "holt-vframes-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if fs::create_dir_all(&out_dir).is_err() {
+        return Vec::new();
+    }
+    // Extract up to MAX_VIDEO_FRAMES evenly spaced-ish frames using fps filter; skip gracefully if ffmpeg isn't installed.
+    let pattern = out_dir.join("frame_%02d.png");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            path.to_str().unwrap_or(""),
+            "-vf",
+            "fps=1/2,scale='min(1280,iw)':-2",
+            "-frames:v",
+            &MAX_VIDEO_FRAMES.to_string(),
+            pattern.to_str().unwrap_or(""),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let mut frames = Vec::new();
+    if status.is_ok_and(|s| s.success()) {
+        if let Ok(entries) = fs::read_dir(&out_dir) {
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for (idx, fp) in paths.into_iter().take(MAX_VIDEO_FRAMES).enumerate() {
+                if let Some(uri) = load_image_data_uri(&fp) {
+                    frames.push((
+                        format!(
+                            "{} (frame {})",
+                            path.file_name().unwrap_or_default().to_string_lossy(),
+                            idx + 1
+                        ),
+                        uri,
+                    ));
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&out_dir);
+    frames
+}
+
+/// Discover staged screenshots (`.holt-qa/*.png`) and explicit attachment paths from the prompt.
+fn discover_prompt_media(worktree: &Path, prompt: &str) -> Vec<(String, String)> {
+    let mut seen = std::collections::BTreeSet::<PathBuf>::new();
+    let mut media = Vec::new();
+
+    // 1. Staged Visual QA screenshots inside `.holt-qa/`
+    for rel in [".holt-qa/desktop.png", ".holt-qa/mobile.png"] {
+        let p = worktree.join(rel);
+        if p.is_file() && seen.insert(p.clone()) {
+            if let Some(uri) = load_image_data_uri(&p) {
+                media.push((rel.to_string(), uri));
+            }
+        }
+    }
+    // Also attach any other PNG/JPG/WebP in `.holt-qa/` (e.g. interactive test captures)
+    if let Ok(entries) = fs::read_dir(worktree.join(".holt-qa")) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if media.len() >= 8 {
+                break;
+            }
+            if p.is_file() && image_mime_for_path(&p).is_some() && seen.insert(p.clone()) {
+                if let Some(uri) = load_image_data_uri(&p) {
+                    let label = format!(
+                        ".holt-qa/{}",
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    );
+                    media.push((label, uri));
+                }
+            }
+        }
+    }
+
+    // 2. Explicit `"attachments":[...]` JSON embedded by Holt stages (e.g. Copilot / review)
+    for key in ["\"attachments\":", "\"screenshot\":", "\"screenshot_mobile\":"] {
+        if let Some(pos) = prompt.find(key) {
+            let tail = prompt[pos + key.len()..].trim_start();
+            if tail.starts_with('[') {
+                if let Some(end) = tail.find(']') {
+                    if let Ok(arr) = serde_json::from_str::<Vec<String>>(&tail[..=end]) {
+                        for item in arr {
+                            if media.len() >= 8 {
+                                break;
+                            }
+                            let p = if Path::new(&item).is_absolute() {
+                                PathBuf::from(&item)
+                            } else {
+                                worktree.join(&item)
+                            };
+                            if !seen.insert(p.clone()) {
+                                continue;
+                            }
+                            if let Some(uri) = load_image_data_uri(&p) {
+                                media.push((item, uri));
+                            } else if is_video_path(&p) {
+                                media.extend(extract_video_keyframes(&p));
+                            }
+                        }
+                    }
+                }
+            } else if let Some(rest) = tail.strip_prefix('"') {
+                if let Some(end) = rest.find('"') {
+                    let item = &rest[..end];
+                    let p = if Path::new(item).is_absolute() {
+                        PathBuf::from(item)
+                    } else {
+                        worktree.join(item)
+                    };
+                    if media.len() < 8 && seen.insert(p.clone()) {
+                        if let Some(uri) = load_image_data_uri(&p) {
+                            media.push((item.to_string(), uri));
+                        } else if is_video_path(&p) {
+                            media.extend(extract_video_keyframes(&p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    media
+}
+
+fn strip_images_from_messages(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let mut copy = m.clone();
+            if let Some(parts) = m["content"].as_array() {
+                let text = parts
+                    .iter()
+                    .filter_map(|part| {
+                        if part["type"] == "text" {
+                            part["text"].as_str()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                copy["content"] = json!(text);
+            }
+            copy
+        })
+        .collect()
+}
+
+fn prune_history_if_needed(messages: &mut [Value], budget: usize) {
+    let total_bytes: usize = messages
+        .iter()
+        .map(|m| serde_json::to_vec(m).map(|v| v.len()).unwrap_or(0))
+        .sum();
+    if total_bytes <= budget {
+        return;
+    }
+    // Preserve system prompt (0), initial user message (1), and last 6 messages verbatim.
+    let protect_tail = 6usize;
+    let end = messages.len().saturating_sub(protect_tail);
+    let mut current = total_bytes;
+    for msg in messages.iter_mut().take(end).skip(2) {
+        if current <= budget {
+            break;
+        }
+        if msg["role"] == "tool" {
+            if let Some(s) = msg["content"].as_str() {
+                if s.len() > 600 {
+                    let saved = s.len() - 400;
+                    let compacted = format!(
+                        "{}\n…[compacted {saved} older bytes to stay within context window]",
+                        truncate(s, 400)
+                    );
+                    msg["content"] = json!(compacted);
+                    current = current.saturating_sub(saved);
+                }
+            }
+        }
+    }
+}
 
 /// Decodes `dev.holt.custom.v2.<hex endpoint>/v2/<id>/<model>` into (base URL, model).
 fn connection(reference: &str) -> Result<(String, String)> {
@@ -29,13 +359,14 @@ fn connection(reference: &str) -> Result<(String, String)> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let url = String::from_utf8(bytes)?;
     let parsed = url::Url::parse(&url).context("invalid endpoint")?;
+    let loopback = parsed.host_str().is_some_and(is_loopback_host);
     ensure!(
-        parsed.scheme() == "https"
+        (parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback))
             && parsed.host().is_some()
             && parsed.username().is_empty()
             && parsed.password().is_none()
             && parsed.fragment().is_none(),
-        "custom endpoint must be a credential-free HTTPS URL"
+        "custom endpoint must be a credential-free HTTPS URL (or http://localhost / 127.0.0.1 for local servers)"
     );
     let model = account
         .strip_prefix("v2/")
@@ -67,7 +398,13 @@ fn command(v: &Value) -> Result<Value> {
     let has_shell = v["allow"]["shell"]
         .as_array()
         .is_some_and(|cmds| !cmds.is_empty());
-    let max_turns = v["caps"]["max_turns"].as_u64().unwrap_or(28).clamp(4, 40);
+    let max_turns = std::env::var("HOLT_MAX_TURNS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .or_else(|| v["caps"]["max_turns"].as_u64())
+        .unwrap_or(64)
+        .clamp(1, 200);
 
     let exe = std::env::current_exe()
         .ok()
@@ -206,8 +543,42 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "inspect_image",
+                "description": "Inspect a PNG/JPG/WebP/GIF image (or extract keyframes from a video file) visually using multimodal vision — great for screenshots, generated assets, and UI QA.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative path from repo root (or absolute path inside worktree), e.g. '.holt-qa/desktop.png'."}
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "browser_interact",
+                "description": "Interactive computer-use browser testing: boots the app (server.js, start_command, or static files) in real headless Chrome, executes UI actions (click, type, press, drag, wait, eval, screenshot), checks for horizontal overflow, and reports all live JS console errors and failed HTTP requests.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "start_command": {"type": "string", "description": "Optional server command respecting PORT env var (e.g. 'node server.js'). Auto-detects server.js or static index.html if omitted."},
+                        "url": {"type": "string", "description": "Optional path ('/') or full URL ('http://127.0.0.1:4215/'). Defaults to '/'."},
+                        "viewport": {"type": "string", "description": "Viewport 'W,H', e.g. '1280,800' or '390,844'."},
+                        "actions": {
+                            "type": "array",
+                            "description": "Ordered UI actions to perform: {type:'click',selector}, {type:'type',selector,text}, {type:'press',key,meta?}, {type:'drag',fromX,fromY,toX,toY}, {type:'wait',ms}, {type:'eval',js}, {type:'screenshot',path?}.",
+                            "items": {"type": "object"}
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "ask_frontier",
-                "description": "Consult the frontier brain (Antigravity / Codex) mid-build for a tricky bug, math/canvas calculation, architecture choice, or security question without losing your worktree.",
+                "description": "Consult another installed frontier CLI model (tries agy, codex, claude) mid-build for a tricky bug, math/canvas calculation, architecture choice, or security question without losing your worktree.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -289,6 +660,35 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
                 }
             }
         }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "delete_file",
+                "description": "Delete a file in the worktree.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"}
+                    },
+                    "required": ["path"]
+                }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "move_file",
+                "description": "Rename or move a file within the worktree (creates parent directories if needed).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "from": {"type": "string"},
+                        "to": {"type": "string"}
+                    },
+                    "required": ["from", "to"]
+                }
+            }
+        }));
     }
     if shell {
         tools.push(json!({
@@ -311,32 +711,13 @@ fn tool_schemas(writes: bool, shell: bool) -> Vec<Value> {
         tools.push(json!({
             "type": "function",
             "function": {
-                "name": "browser_interact",
-                "description": "Interactive computer-use browser testing: boots the app (server.js, start_command, or static files) in real headless Chrome, executes UI actions (click, type, press, drag, wait, eval, screenshot), checks for horizontal overflow, and reports all live JS console errors and failed HTTP requests.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "start_command": {"type": "string", "description": "Optional server command respecting PORT env var (e.g. 'node server.js'). Auto-detects server.js or static index.html if omitted."},
-                        "url": {"type": "string", "description": "Optional path ('/') or full URL ('http://127.0.0.1:4215/'). Defaults to '/'."},
-                        "viewport": {"type": "string", "description": "Viewport 'W,H', e.g. '1280,800' or '390,844'."},
-                        "actions": {
-                            "type": "array",
-                            "description": "Ordered UI actions to perform: {type:'click',selector}, {type:'type',selector,text}, {type:'press',key,meta?}, {type:'drag',fromX,fromY,toX,toY}, {type:'wait',ms}, {type:'eval',js}, {type:'screenshot',path?}.",
-                            "items": {"type": "object"}
-                        }
-                    }
-                }
-            }
-        }));
-        tools.push(json!({
-            "type": "function",
-            "function": {
                 "name": "run_shell",
-                "description": "Run a shell command inside the worktree (e.g. npm test, node --test, cargo test, git commit).",
+                "description": "Run a shell command inside the worktree (e.g. npm test, node --test, cargo test). Defaults to a 180s per-command timeout.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string"}
+                        "command": {"type": "string"},
+                        "timeout_seconds": {"type": "integer", "description": "Optional per-command timeout in seconds (5..1800)."}
                     },
                     "required": ["command"]
                 }
@@ -375,7 +756,7 @@ fn run_browser_cdp(spec: &Value) -> (bool, String) {
                     .and_then(|v| v["ok"].as_bool())
                     .unwrap_or(false);
             let body = if !stdout.is_empty() { stdout } else { stderr };
-            (ok, truncate(&body, 6000))
+            (ok, truncate(&body, 16_000))
         }
         Err(e) => (false, format!("Error running browser_interact: {e}")),
     }
@@ -418,6 +799,7 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+#[cfg(test)]
 fn exec_tool(
     worktree: &Path,
     name: &str,
@@ -425,6 +807,20 @@ fn exec_tool(
     writes: bool,
     shell: bool,
 ) -> (bool, String, String) {
+    let mut ignored = Vec::new();
+    exec_tool_with_media(worktree, name, args, writes, shell, &mut ignored)
+}
+
+fn exec_tool_with_media(
+    worktree: &Path,
+    name: &str,
+    args: &Value,
+    writes: bool,
+    shell: bool,
+    pending_media: &mut Vec<(String, String)>,
+) -> (bool, String, String) {
+    let max_read = read_bytes_limit();
+    let max_out = tool_output_limit();
     match name {
         "list_files" => {
             let sub = args["path"].as_str().unwrap_or("").trim();
@@ -463,9 +859,83 @@ fn exec_tool(
                     } else {
                         String::new()
                     };
-                    (true, rel.into(), truncate(&slice, MAX_READ_BYTES))
+                    (true, rel.into(), truncate(&slice, max_read))
                 }
                 Err(e) => (false, rel.into(), format!("Error reading {rel}: {e}")),
+            }
+        }
+        "inspect_image" => {
+            let rel = args["path"].as_str().unwrap_or("").trim();
+            if rel.is_empty() {
+                return (false, "image".into(), "Error: path is required".into());
+            }
+            let path = if Path::new(rel).is_absolute() {
+                let abs = PathBuf::from(rel);
+                if let (Ok(cw), Ok(ca)) = (worktree.canonicalize(), abs.canonicalize()) {
+                    if !ca.starts_with(&cw) {
+                        return (false, rel.into(), format!("Error: path escapes worktree: {rel}"));
+                    }
+                }
+                abs
+            } else {
+                match safe_path(worktree, rel, false) {
+                    Ok(p) => p,
+                    Err(e) => return (false, rel.into(), format!("Error: {e}")),
+                }
+            };
+            if let Some(uri) = load_image_data_uri(&path) {
+                pending_media.push((rel.to_string(), uri));
+                (true, rel.into(), format!("Loaded image `{rel}` and attached it in the next turn for visual inspection."))
+            } else if is_video_path(&path) {
+                let frames = extract_video_keyframes(&path);
+                if frames.is_empty() {
+                    (false, rel.into(), format!("Could not extract frames from video `{rel}` (ensure ffmpeg is installed and file is valid)."))
+                } else {
+                    let count = frames.len();
+                    pending_media.extend(frames);
+                    (true, rel.into(), format!("Extracted {count} keyframe(s) from video `{rel}` and attached them in the next turn for visual inspection."))
+                }
+            } else {
+                (false, rel.into(), format!("Unsupported or unreadable image/video file (or >12MB): {rel}"))
+            }
+        }
+        "delete_file" => {
+            if !writes {
+                return (false, "delete".into(), "Error: delete_file is disabled in read-only mode".into());
+            }
+            let rel = args["path"].as_str().unwrap_or("").trim();
+            let path = match safe_path(worktree, rel, false) {
+                Ok(p) => p,
+                Err(e) => return (false, rel.into(), format!("Error: {e}")),
+            };
+            if !path.exists() {
+                return (false, rel.into(), format!("Error: file not found: {rel}"));
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => (true, rel.into(), format!("Deleted {rel}")),
+                Err(e) => (false, rel.into(), format!("Error deleting {rel}: {e}")),
+            }
+        }
+        "move_file" => {
+            if !writes {
+                return (false, "move".into(), "Error: move_file is disabled in read-only mode".into());
+            }
+            let from_rel = args["from"].as_str().unwrap_or("").trim();
+            let to_rel = args["to"].as_str().unwrap_or("").trim();
+            let from = match safe_path(worktree, from_rel, false) {
+                Ok(p) => p,
+                Err(e) => return (false, from_rel.into(), format!("Error: {e}")),
+            };
+            let to = match safe_path(worktree, to_rel, false) {
+                Ok(p) => p,
+                Err(e) => return (false, to_rel.into(), format!("Error: {e}")),
+            };
+            if let Some(parent) = to.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            match fs::rename(&from, &to) {
+                Ok(()) => (true, format!("{from_rel} -> {to_rel}"), format!("Moved {from_rel} to {to_rel}")),
+                Err(e) => (false, from_rel.into(), format!("Error moving {from_rel} to {to_rel}: {e}")),
             }
         }
         "search_files" => {
@@ -498,7 +968,7 @@ fn exec_tool(
                     let res = if s.trim().is_empty() {
                         "(no matches)".to_string()
                     } else {
-                        truncate(&s, MAX_TOOL_OUTPUT)
+                        truncate(&s, max_out)
                     };
                     (true, pat.chars().take(48).collect(), res)
                 }
@@ -629,7 +1099,7 @@ fn exec_tool(
                         }
                     }
                     let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    (true, query.into(), truncate(&clean, 2400))
+                    (true, query.into(), truncate(&clean, 8_000))
                 }
                 Ok(o) => (
                     false,
@@ -745,7 +1215,7 @@ fn exec_tool(
                         }
                     }
                     let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    (true, raw_url.into(), truncate(&clean, 3600))
+                    (true, raw_url.into(), truncate(&clean, 16_000))
                 }
                 Ok(o) => (false, raw_url.into(), format!("Fetch HTTP error (exit {})", o.status.code().unwrap_or(-1))),
                 Err(e) => (false, raw_url.into(), format!("Fetch failed: {e}")),
@@ -761,17 +1231,27 @@ fn exec_tool(
                  Answer concisely (under 250 words) with the exact root cause, math, or code snippet needed. \
                  Do not edit any files.\n\nQuestion:\n{question}"
             );
-            let input_line = json!({"type":"user","message":{"role":"user","content":prompt_txt}}).to_string();
-            let try_agy = Command::new("agy")
-                .args(["--input-format", "stream-json", "--output-format", "stream-json", "--sandbox", "--mode", "plan"])
-                .current_dir(worktree)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Ok(mut child) = try_agy {
+            // Try available frontier CLIs in order so ask_frontier doesn't depend solely on `agy`.
+            let agy_input = json!({"type":"user","message":{"role":"user","content":prompt_txt}}).to_string();
+            let candidates: Vec<(&str, Vec<&str>, String)> = vec![
+                ("agy", vec!["--input-format", "stream-json", "--output-format", "stream-json", "--sandbox", "--mode", "plan"], format!("{agy_input}\n")),
+                ("codex", vec!["exec", "--sandbox", "read-only", "-"], prompt_txt.clone()),
+                ("claude", vec!["-p", "--output-format", "text"], prompt_txt.clone()),
+            ];
+            for (bin, cli_args, stdin_data) in candidates {
+                let Ok(mut child) = Command::new(bin)
+                    .args(&cli_args)
+                    .current_dir(worktree)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                else {
+                    continue;
+                };
                 if let Some(mut stdin) = child.stdin.take() {
-                    let _ = writeln!(stdin, "{input_line}");
+                    let _ = stdin.write_all(stdin_data.as_bytes());
                 }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
                 let mut timed_out = false;
@@ -782,17 +1262,20 @@ fn exec_tool(
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         }
                         _ => {
-                            let _ = child.kill();
+                            kill_process_group(child.id());
                             let _ = child.wait();
                             timed_out = true;
                             break;
                         }
                     }
                 }
-                if !timed_out {
-                    if let Ok(out) = child.wait_with_output() {
-                        let raw = String::from_utf8_lossy(&out.stdout);
-                        let mut answer = String::new();
+                if timed_out {
+                    continue;
+                }
+                if let Ok(out) = child.wait_with_output() {
+                    let raw = String::from_utf8_lossy(&out.stdout);
+                    let mut answer = String::new();
+                    if bin == "agy" {
                         for line in raw.lines() {
                             if let Ok(v) = serde_json::from_str::<Value>(line) {
                                 if let Some(resp) = v["response"].as_str().or_else(|| v["result"]["response"].as_str()) {
@@ -802,18 +1285,17 @@ fn exec_tool(
                                 }
                             }
                         }
-                        if !answer.trim().is_empty() {
-                            return (true, "frontier (agy)".into(), truncate(&answer, 3000));
-                        }
+                    } else if out.status.success() {
+                        answer = raw.trim().to_string();
+                    }
+                    if !answer.trim().is_empty() {
+                        return (true, format!("frontier ({bin})"), truncate(&answer, 4000));
                     }
                 }
             }
-            (false, "frontier".into(), "Frontier consultation unavailable or timed out; proceed with best judgment.".into())
+            (false, "frontier".into(), "Frontier consultation unavailable or timed out (tried agy, codex, claude); proceed with best judgment.".into())
         }
         "browser_interact" | "browser_check" => {
-            if !shell {
-                return (false, "browser".into(), "Error: browser_interact requires shell access".into());
-            }
             let mut spec = args.clone();
             spec["cwd"] = json!(worktree.display().to_string());
             if spec["url"].is_null() && spec["path"].is_string() {
@@ -848,6 +1330,7 @@ fn exec_tool(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
+                .process_group(0)
                 .spawn()
             {
                 Ok(c) => c,
@@ -856,7 +1339,7 @@ fn exec_tool(
             struct KillSrv(std::process::Child);
             impl Drop for KillSrv {
                 fn drop(&mut self) {
-                    let _ = self.0.kill();
+                    kill_process_group(self.0.id());
                     let _ = self.0.wait();
                 }
             }
@@ -896,20 +1379,56 @@ fn exec_tool(
             if cmd.is_empty() {
                 return (false, "".into(), "Error: command cannot be empty".into());
             }
-            let out = Command::new("sh")
+            let timeout_secs = shell_timeout_secs(args["timeout_seconds"].as_u64());
+            let mut child = match Command::new("sh")
                 .args(["-c", &format!("({cmd}) 2>&1")])
                 .current_dir(worktree)
                 .stdin(Stdio::null())
-                .output();
-            match out {
-                Ok(o) => {
-                    let code = o.status.code().unwrap_or(-1);
-                    let text = String::from_utf8_lossy(&o.stdout);
-                    let body = format!("exit {code}\n{}", truncate(&text, MAX_TOOL_OUTPUT));
-                    (o.status.success(), cmd.chars().take(64).collect(), body)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => return (false, cmd.into(), format!("Error running command: {e}")),
+            };
+            let mut stdout_pipe = child.stdout.take();
+            let reader_handle = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut pipe) = stdout_pipe.take() {
+                    let _ = pipe.read_to_end(&mut buf);
                 }
-                Err(e) => (false, cmd.into(), format!("Error running command: {e}")),
+                buf
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            let mut timed_out = false;
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Some(st),
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    _ => {
+                        kill_process_group(child.id());
+                        let _ = child.wait();
+                        timed_out = true;
+                        break None;
+                    }
+                }
+            };
+            let raw = reader_handle.join().unwrap_or_default();
+            let text = String::from_utf8_lossy(&raw);
+            if timed_out {
+                return (
+                    false,
+                    cmd.chars().take(64).collect(),
+                    format!("Command timed out after {timeout_secs}s and was terminated.\n{}", truncate(&text, max_out)),
+                );
             }
+            let code = status.and_then(|s| s.code()).unwrap_or(-1);
+            let ok = status.is_some_and(|s| s.success());
+            let body = format!("exit {code}\n{}", truncate(&text, max_out));
+            (ok, cmd.chars().take(64).collect(), body)
         }
         other => (false, other.into(), format!("Unknown tool: {other}")),
     }
@@ -922,6 +1441,7 @@ struct StreamResult {
     finish_reason: Option<String>,
     usage: Option<Value>,
     error: Option<String>,
+    http_status: u16,
     rate_limited: bool,
 }
 
@@ -953,6 +1473,8 @@ fn stream_chat_completions(
             "--no-buffer",
             "--max-time",
             "300",
+            "-w",
+            "\n__HOLT_HTTP_STATUS__:%{http_code}",
             "--config",
             cfg_path.to_str().context("curl config path")?,
             "--data-binary",
@@ -969,6 +1491,14 @@ fn stream_chat_completions(
     }
 
     let stdout_pipe = child.stdout.take().context("curl stdout")?;
+    let mut stderr_pipe = child.stderr.take();
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut s) = stderr_pipe.take() {
+            let _ = s.read_to_string(&mut buf);
+        }
+        buf
+    });
     let reader = io::BufReader::new(stdout_pipe);
 
     let mut content = String::new();
@@ -979,11 +1509,16 @@ fn stream_chat_completions(
     let mut finish_reason: Option<String> = None;
     let mut raw_non_sse = String::new();
     let mut saw_sse = false;
+    let mut http_status: u16 = 0;
     let mut tc_map: std::collections::BTreeMap<usize, (String, String, String)> =
         std::collections::BTreeMap::new();
 
     for line in reader.lines().map_while(Result::ok) {
         let trimmed = line.trim();
+        if let Some(code_str) = trimmed.strip_prefix("__HOLT_HTTP_STATUS__:") {
+            http_status = code_str.trim().parse::<u16>().unwrap_or(0);
+            continue;
+        }
         if trimmed.is_empty() || trimmed.starts_with(':') {
             continue;
         }
@@ -1074,20 +1609,78 @@ fn stream_chat_completions(
     }
 
     let status = child.wait()?;
+    let stderr_text = stderr_handle.join().unwrap_or_default();
     let _ = fs::remove_file(&cfg_path);
+
+    if http_status == 429 {
+        let detail = if !raw_non_sse.trim().is_empty() {
+            truncate(raw_non_sse.trim(), 300)
+        } else {
+            "HTTP 429 Too Many Requests".into()
+        };
+        return Ok(StreamResult {
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: vec![],
+            finish_reason: None,
+            usage: None,
+            error: Some(detail),
+            http_status,
+            rate_limited: true,
+        });
+    }
+
     if !status.success() && !saw_sse {
-        bail!("HTTP request failed (curl exit {:?})", status.code());
+        let detail = if !raw_non_sse.trim().is_empty() {
+            truncate(raw_non_sse.trim(), 400)
+        } else if !stderr_text.trim().is_empty() {
+            truncate(stderr_text.trim(), 400)
+        } else {
+            format!("curl exit {:?}", status.code())
+        };
+        return Ok(StreamResult {
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: vec![],
+            finish_reason: None,
+            usage: None,
+            error: Some(format!("HTTP {http_status} error: {detail}")),
+            http_status,
+            rate_limited: http_status == 429,
+        });
     }
 
     if !saw_sse && !raw_non_sse.trim().is_empty() {
         if let Ok(parsed) = serde_json::from_str::<Value>(raw_non_sse.trim()) {
-            if parsed["error"].is_object() {
+            if parsed["error"].is_object() || parsed["error"].is_string() {
                 let msg = parsed["error"]["message"]
                     .as_str()
+                    .or_else(|| parsed["error"].as_str())
                     .unwrap_or(&raw_non_sse)
                     .to_string();
                 let lower = msg.to_lowercase();
-                let rate_limited = ["rate limit", "quota", "usage limit", "429"]
+                let rate_limited = http_status == 429
+                    || ["rate limit", "quota", "usage limit", "too many requests", "429"]
+                        .iter()
+                        .any(|w| lower.contains(w));
+                return Ok(StreamResult {
+                    content: String::new(),
+                    reasoning: String::new(),
+                    tool_calls: vec![],
+                    finish_reason: None,
+                    usage: None,
+                    error: Some(if http_status >= 400 {
+                        format!("HTTP {http_status}: {msg}")
+                    } else {
+                        msg
+                    }),
+                    http_status,
+                    rate_limited,
+                });
+            }
+            if http_status >= 400 {
+                let lower = raw_non_sse.to_lowercase();
+                let rate_limited = ["rate limit", "quota", "too many requests"]
                     .iter()
                     .any(|w| lower.contains(w));
                 return Ok(StreamResult {
@@ -1096,7 +1689,8 @@ fn stream_chat_completions(
                     tool_calls: vec![],
                     finish_reason: None,
                     usage: None,
-                    error: Some(msg),
+                    error: Some(format!("HTTP {http_status}: {}", truncate(raw_non_sse.trim(), 400))),
+                    http_status,
                     rate_limited,
                 });
             }
@@ -1124,7 +1718,23 @@ fn stream_chat_completions(
                 finish_reason: fr,
                 usage: parsed.get("usage").cloned(),
                 error: None,
+                http_status,
                 rate_limited: false,
+            });
+        } else if http_status >= 400 {
+            let lower = raw_non_sse.to_lowercase();
+            let rate_limited = ["rate limit", "quota", "too many requests"]
+                .iter()
+                .any(|w| lower.contains(w));
+            return Ok(StreamResult {
+                content: String::new(),
+                reasoning: String::new(),
+                tool_calls: vec![],
+                finish_reason: None,
+                usage: None,
+                error: Some(format!("HTTP {http_status}: {}", truncate(raw_non_sse.trim(), 400))),
+                http_status,
+                rate_limited,
             });
         }
     }
@@ -1147,6 +1757,7 @@ fn stream_chat_completions(
         finish_reason,
         usage,
         error: None,
+        http_status,
         rate_limited: false,
     })
 }
@@ -1200,11 +1811,18 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 i += 2;
             }
             "--max-turns" if i + 1 < args.len() => {
-                max_turns = args[i + 1].parse().unwrap_or(28).clamp(4, 40);
+                max_turns = args[i + 1].parse().unwrap_or(64).clamp(1, 200);
                 i += 2;
             }
             _ => i += 1,
         }
+    }
+    if let Some(env_turns) = std::env::var("HOLT_MAX_TURNS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        max_turns = env_turns.clamp(1, 200);
     }
 
     let api_key =
@@ -1231,31 +1849,66 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         "You are a thorough, precise senior engineer working inside an isolated workspace.\n\
          THINKING BUDGET RULE: Keep internal thinking concise (under 250 words per turn). NEVER draft or rehearse full file contents inside your thinking trace — write code directly via tool calls.\n\
          Target files are pre-loaded in the prompt — start editing on Turn 1 without unnecessary read calls.\n\
-         Use `batch_write` (at most 2 files per call), `write_file`, or surgical `edit_file` calls one or two files per turn, and use `run_shell`, `api_smoke_test`, or `browser_interact` to verify zero console errors.\n\
+         Use `batch_write` (at most 2 files per call), `write_file`, `edit_file`, `delete_file`, or `move_file`, and use `run_shell`, `api_smoke_test`, `browser_interact`, or `inspect_image` to verify zero console errors and visual quality.\n\
          Do NOT run `git commit` or `holt check` — the foreman commits and verifies automatically. Reply concisely once done."
     } else {
         "You are a concise, decisive analyst inspecting a read-only repository.\n\
-         SPEED & ANTI-OVERTHINKING RULE: Keep internal thinking brief (under 150 words). Do NOT over-analyze or rehearse code in your thought trace. Use `list_files`, `read_file`, or `search_files` only if essential, then return ONLY the requested JSON object immediately."
+         SPEED & ANTI-OVERTHINKING RULE: Keep internal thinking brief (under 150 words). Do NOT over-analyze or rehearse code in your thought trace. If screenshots or images are attached, inspect them carefully for real layout/visual defects. Use `list_files`, `read_file`, `search_files`, `inspect_image`, or `browser_interact` only if essential, then return ONLY the requested JSON object immediately."
+    };
+
+    let vision_env = std::env::var("HOLT_MODEL_VISION").unwrap_or_default();
+    let mut vision_enabled = vision_env != "0";
+    let initial_media = if vision_enabled {
+        discover_prompt_media(&worktree, &prompt)
+    } else {
+        Vec::new()
+    };
+    let initial_user_content = if !initial_media.is_empty() {
+        let mut parts = vec![json!({"type": "text", "text": prompt})];
+        for (label, data_uri) in &initial_media {
+            parts.push(json!({"type": "text", "text": format!("[Attached visual: {label}]")}));
+            parts.push(json!({"type": "image_url", "image_url": {"url": data_uri}}));
+        }
+        Value::Array(parts)
+    } else {
+        json!(prompt)
     };
 
     let mut messages = vec![
         json!({"role": "system", "content": system_prompt}),
-        json!({"role": "user", "content": prompt}),
+        json!({"role": "user", "content": initial_user_content}),
     ];
     let tools = tool_schemas(writes, shell);
     let model_lower = model.to_ascii_lowercase();
     let use_low_reasoning = model_lower.contains("deepseek") || model_lower.contains("flash");
+    let effort_cfg = std::env::var("HOLT_REASONING_EFFORT")
+        .unwrap_or_else(|_| "auto".to_string())
+        .to_ascii_lowercase();
     let thinking_mode = std::env::var("HOLT_DEEPSEEK_THINKING")
         .unwrap_or_else(|_| "auto".to_string())
         .to_ascii_lowercase();
-    // Auto mode: allow full thinking on heavy build/coding turns (`writes == true`),
-    // while keeping fast read-only stages (`review`, `ask`, `take`, `repair`) non-thinking.
-    let mut disable_thinking = match thinking_mode.as_str() {
-        "on" | "true" | "1" => false,
-        "off" | "false" | "0" => use_low_reasoning,
-        _ => use_low_reasoning && !writes,
+    // Explicit per-model reasoning_effort wins; otherwise keep legacy auto behavior.
+    let mut reasoning_effort_param: Option<String> = match effort_cfg.as_str() {
+        "low" | "medium" | "high" | "xhigh" => Some(effort_cfg.clone()),
+        _ => None,
     };
-    let turn_max_tokens: u64 = if writes { 16384 } else { 6144 };
+    let mut disable_thinking = match effort_cfg.as_str() {
+        "none" | "off" => true,
+        "low" | "medium" | "high" | "xhigh" => false,
+        _ => match thinking_mode.as_str() {
+            "on" | "true" | "1" => false,
+            "off" | "false" | "0" => use_low_reasoning,
+            _ => use_low_reasoning && !writes,
+        },
+    };
+    let mut include_stream_options = true;
+    let mut use_streaming = true;
+    let mut turn_max_tokens: u64 = std::env::var("HOLT_MAX_OUTPUT_TOKENS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(if writes { 32_768 } else { 16_384 });
+    let history_budget = history_byte_budget();
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -1263,36 +1916,139 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     let mut wrote_any_file = false;
     let mut truncation_nudges: u32 = 0;
     let mut empty_build_nudges: u32 = 0;
-    let _ = emit(
-        &mut out,
-        json!({"t": "text", "s": "[think] Reading pre-loaded context and planning edits…"}),
-    );
+    if !initial_media.is_empty() {
+        let _ = emit(
+            &mut out,
+            json!({"t": "text", "s": format!("[think] Attached {} visual asset(s) for multimodal inspection…", initial_media.len())}),
+        );
+    } else {
+        let _ = emit(
+            &mut out,
+            json!({"t": "text", "s": "[think] Reading pre-loaded context and planning edits…"}),
+        );
+    }
 
     for _turn in 0..max_turns {
-        let build_payload = |no_think: bool| {
+        prune_history_if_needed(&mut messages, history_budget);
+        let build_payload = |msgs: &[Value],
+                             no_think: bool,
+                             effort: &Option<String>,
+                             stream: bool,
+                             stream_opts: bool,
+                             max_tok: u64| {
             let mut p = json!({
                 "model": model,
-                "messages": messages,
+                "messages": msgs,
                 "tools": tools,
                 "tool_choice": "auto",
-                "max_tokens": turn_max_tokens,
-                "stream": true,
-                "stream_options": {"include_usage": true}
+                "max_tokens": max_tok,
+                "stream": stream,
             });
+            if stream && stream_opts {
+                p["stream_options"] = json!({"include_usage": true});
+            }
             if no_think {
                 p["thinking"] = json!({"type": "disabled"});
                 p["enable_thinking"] = json!(false);
+            } else if let Some(ref eff) = effort {
+                p["reasoning_effort"] = json!(eff);
             }
             p
         };
 
-        let mut res =
-            stream_chat_completions(&endpoint, &api_key, &build_payload(disable_thinking), &mut out)?;
-        // If a provider rejects `thinking` / `enable_thinking`, seamlessly retry without them.
-        if disable_thinking && res.error.is_some() && !res.rate_limited {
-            disable_thinking = false;
-            res = stream_chat_completions(&endpoint, &api_key, &build_payload(false), &mut out)?;
-        }
+        let mut transient_retries: u32 = 0;
+        let res = loop {
+            let payload = build_payload(
+                &messages,
+                disable_thinking,
+                &reasoning_effort_param,
+                use_streaming,
+                include_stream_options,
+                turn_max_tokens,
+            );
+            let attempt = stream_chat_completions(&endpoint, &api_key, &payload, &mut out)?;
+            if attempt.rate_limited {
+                break attempt;
+            }
+            let Some(ref err_msg) = attempt.error else {
+                break attempt;
+            };
+            let lower = err_msg.to_ascii_lowercase();
+            // Auto-fallback 1: provider rejects multimodal `image_url` blocks — strip images and retry as text.
+            if vision_enabled
+                && (lower.contains("image")
+                    || lower.contains("vision")
+                    || lower.contains("multimodal")
+                    || lower.contains("content must be a string")
+                    || lower.contains("expected string"))
+            {
+                vision_enabled = false;
+                messages = strip_images_from_messages(&messages);
+                let _ = emit(
+                    &mut out,
+                    json!({"t": "text", "s": "[think] Provider rejected image inputs — falling back to text-only mode…"}),
+                );
+                continue;
+            }
+            // Auto-fallback 2: provider rejects `thinking` / `enable_thinking`.
+            if disable_thinking && (lower.contains("thinking") || lower.contains("unknown") || lower.contains("unrecognized") || lower.contains("invalid") || lower.contains("extra_forbidden")) {
+                disable_thinking = false;
+                continue;
+            }
+            // Auto-fallback 3: provider rejects `reasoning_effort`.
+            if reasoning_effort_param.is_some() && (lower.contains("reasoning") || lower.contains("effort") || lower.contains("unknown") || lower.contains("invalid") || lower.contains("extra_forbidden")) {
+                reasoning_effort_param = None;
+                continue;
+            }
+            // Auto-fallback 4: provider rejects `stream_options`.
+            if include_stream_options && use_streaming && (lower.contains("stream_options") || lower.contains("include_usage")) {
+                include_stream_options = false;
+                continue;
+            }
+            // Auto-fallback 5: provider rejects `max_tokens` as too high — step down cleanly.
+            if turn_max_tokens > 4096
+                && (lower.contains("max_tokens")
+                    || lower.contains("max_completion_tokens")
+                    || lower.contains("output token")
+                    || lower.contains("too large")
+                    || lower.contains("exceeds"))
+            {
+                turn_max_tokens = if turn_max_tokens > 16_384 {
+                    16_384
+                } else if turn_max_tokens > 8_192 {
+                    8_192
+                } else {
+                    4_096
+                };
+                let _ = emit(
+                    &mut out,
+                    json!({"t": "text", "s": format!("[think] Provider capped output length — retrying with max_tokens={turn_max_tokens}…")}),
+                );
+                continue;
+            }
+            // Auto-fallback 6: streaming rejected — retry once non-streaming.
+            if use_streaming && (lower.contains("stream") && (lower.contains("not support") || lower.contains("invalid") || lower.contains("error"))) {
+                use_streaming = false;
+                include_stream_options = false;
+                continue;
+            }
+            // Auto-fallback 7: transient HTTP 5xx or connection hiccup — retry up to 2 times with backoff.
+            let is_transient = matches!(attempt.http_status, 0 | 500 | 502 | 503 | 504 | 520..=529)
+                || lower.contains("timeout")
+                || lower.contains("reset by peer")
+                || lower.contains("connection");
+            if is_transient && transient_retries < 2 {
+                transient_retries += 1;
+                let wait_ms = 800 * u64::from(transient_retries);
+                let _ = emit(
+                    &mut out,
+                    json!({"t": "text", "s": format!("[think] Transient API error ({}) — retrying ({transient_retries}/2)…", truncate(err_msg, 80))}),
+                );
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                continue;
+            }
+            break attempt;
+        };
         if res.rate_limited {
             emit(&mut out, json!({"t": "limit", "reset_at": null}))?;
             return Ok(());
@@ -1337,14 +2093,21 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 assistant_msg["reasoning_content"] = json!(res.reasoning);
             }
             messages.push(assistant_msg);
+            let mut pending_media: Vec<(String, String)> = Vec::new();
             for tc in &res.tool_calls {
                 let call_id = tc["id"].as_str().unwrap_or("call");
                 let fname = tc["function"]["name"].as_str().unwrap_or("");
                 let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
                 let parsed_args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
-                let (ok, label, result_text) =
-                    exec_tool(&worktree, fname, &parsed_args, writes, shell);
-                if ok && matches!(fname, "write_file" | "edit_file" | "batch_write") {
+                let (ok, label, result_text) = exec_tool_with_media(
+                    &worktree,
+                    fname,
+                    &parsed_args,
+                    writes,
+                    shell,
+                    &mut pending_media,
+                );
+                if ok && matches!(fname, "write_file" | "edit_file" | "batch_write" | "delete_file" | "move_file") {
                     wrote_any_file = true;
                 }
                 let mark = if ok { " ✓" } else { " ✗" };
@@ -1364,6 +2127,16 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                     "tool_call_id": call_id,
                     "content": result_text
                 }));
+            }
+            // Attach any images requested via `inspect_image` as a follow-up user message
+            // (widely supported across OpenAI-compatible providers).
+            if vision_enabled && !pending_media.is_empty() {
+                let mut parts = vec![json!({"type": "text", "text": "Here are the requested visual asset(s) for inspection:"})];
+                for (label, data_uri) in &pending_media {
+                    parts.push(json!({"type": "text", "text": format!("[{label}]")}));
+                    parts.push(json!({"type": "image_url", "image_url": {"url": data_uri}}));
+                }
+                messages.push(json!({"role": "user", "content": parts}));
             }
             continue;
         }
@@ -1670,5 +2443,89 @@ mod tests {
         assert_eq!(limit[0]["t"], "limit");
         assert_eq!(ended, Some(false));
         assert!(parse(&json!({"type":"tool_use"}), &mut ended).is_empty());
+    }
+
+    #[test]
+    fn loopback_http_allowed_remote_http_rejected() {
+        let local_hex = "http://localhost:11434/v1"
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let (base, model) = connection(&format!("dev.holt.custom.v2.{local_hex}/v2/ollama/muse-glimmer")).unwrap();
+        assert_eq!(base, "http://localhost:11434/v1");
+        assert_eq!(model, "muse-glimmer");
+
+        let remote_hex = "http://example.com/v1"
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert!(connection(&format!("dev.holt.custom.v2.{remote_hex}/v2/bad/m")).is_err());
+    }
+
+    #[test]
+    fn multimodal_media_discovery_inspect_strip_and_prune() {
+        assert_eq!(base64_encode(b"holt"), "aG9sdA==");
+        let dir = tempfile::tempdir().unwrap();
+        let qa = dir.path().join(".holt-qa");
+        fs::create_dir_all(&qa).unwrap();
+        // Tiny valid 1x1 PNG header bytes
+        let png = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        fs::write(qa.join("desktop.png"), png).unwrap();
+
+        let media = discover_prompt_media(dir.path(), "Review desktop screenshot");
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].0, ".holt-qa/desktop.png");
+        assert!(media[0].1.starts_with("data:image/png;base64,"));
+
+        // inspect_image works in read-only mode and queues media
+        let mut pending = Vec::new();
+        let (ok, _, msg) = exec_tool_with_media(
+            dir.path(),
+            "inspect_image",
+            &json!({"path": ".holt-qa/desktop.png"}),
+            false,
+            false,
+            &mut pending,
+        );
+        assert!(ok, "{msg}");
+        assert_eq!(pending.len(), 1);
+
+        // strip_images_from_messages converts multimodal array back to text for text-only fallback
+        let msgs = vec![json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "hello"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+            ]
+        })];
+        let stripped = strip_images_from_messages(&msgs);
+        assert_eq!(stripped[0]["content"], "hello");
+
+        // prune_history_if_needed compacts old tool outputs while protecting tail
+        let big = "x".repeat(5000);
+        let mut hist = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": "usr"}),
+            json!({"role": "tool", "tool_call_id": "1", "content": big}),
+            json!({"role": "assistant", "content": "a1"}),
+            json!({"role": "user", "content": "u2"}),
+            json!({"role": "assistant", "content": "a2"}),
+            json!({"role": "user", "content": "u3"}),
+            json!({"role": "assistant", "content": "a3"}),
+            json!({"role": "user", "content": "u4"}),
+        ];
+        prune_history_if_needed(&mut hist, 1000);
+        assert!(hist[2]["content"].as_str().unwrap().contains("compacted"));
+
+        // delete_file and move_file work when writes enabled
+        fs::write(dir.path().join("a.txt"), "hi").unwrap();
+        let (ok_mv, _, _) = exec_tool(dir.path(), "move_file", &json!({"from":"a.txt","to":"sub/b.txt"}), true, false);
+        assert!(ok_mv);
+        assert!(dir.path().join("sub/b.txt").is_file());
+        let (ok_del, _, _) = exec_tool(dir.path(), "delete_file", &json!({"path":"sub/b.txt"}), true, false);
+        assert!(ok_del);
+        assert!(!dir.path().join("sub/b.txt").exists());
     }
 }

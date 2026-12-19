@@ -544,6 +544,21 @@ pub struct Agent {
     /// Owner-entered USD per million tokens; when set it decides the run's dollar cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
+    /// Whether this model accepts image/screenshot inputs for Visual QA. `None` = auto-detect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    /// Reasoning effort override (`auto`, `none`, `low`, `medium`, `high`, `xhigh`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Optional model context window hint (tokens) used to scale file reads and history pruning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Optional per-turn max output tokens override (`0` or `None` uses runner defaults with auto fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// Optional per-model max tool turns override (`0` or `None` uses stage default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u64>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -600,6 +615,7 @@ pub struct Limits {
     pub verify_tries: u32,
     pub run_max_tokens: u64,
     pub run_timeout_seconds: u64,
+    pub auto_escalate: bool,
 }
 impl Limits {
     /// `0` records the owner's no-cap choice while retaining a large safety bound.
@@ -619,6 +635,7 @@ impl Default for Limits {
             verify_tries: 4,
             run_max_tokens: 0,
             run_timeout_seconds: 3600,
+            auto_escalate: true,
         }
     }
 }

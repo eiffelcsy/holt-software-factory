@@ -546,6 +546,27 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 crate::records::write_atomic(&path.join(crate::config::PATH), &original)?;
                 return Err(error.context("save route group"));
             }
+            // Clear auto-escalation redirects on queued runs for this project so changing routes takes effect immediately.
+            if stage == "build" || stage == "ui_build" {
+                if let Ok(runs) = core.store().and_then(|s| s.runs(true)) {
+                    for r in runs {
+                        if r.project == name && r.status == "queued" {
+                            let rp = core.home.join("requests").join(format!("{}.json", r.id));
+                            if let Ok(txt) = std::fs::read_to_string(&rp) {
+                                if let Ok(mut req) = serde_json::from_str::<Value>(&txt) {
+                                    if req["auto_escalated"] == true {
+                                        if let Some(obj) = req.as_object_mut() {
+                                            obj.remove("route");
+                                            obj.remove("auto_escalated");
+                                        }
+                                        let _ = crate::records::write_atomic(&rp, &req.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             core.notify();
             Ok(json!(project.route))
         }
@@ -608,7 +629,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "update_connection" => {
             let name = required(p, "name")?;
-            let (stages, price) = (stages(p)?, price(p)?);
+            let parsed_stages = if p.get("stages").is_some() {
+                Some(stages(p)?)
+            } else {
+                None
+            };
+            let parsed_price = if p.get("price").is_some() {
+                Some(price(p)?)
+            } else {
+                None
+            };
             let lock = core.repo_lock("@machine")?;
             let _guard = lock
                 .lock()
@@ -618,10 +648,32 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .agents
                 .get_mut(name)
                 .context("unknown agent connection")?;
-            agent.stages = stages;
+            if let Some(s) = parsed_stages {
+                agent.stages = s;
+            }
             // Subscriptions are not billed per token.
             if agent.secret_ref.is_some() {
-                agent.price = price;
+                if let Some(pr) = parsed_price {
+                    agent.price = pr;
+                }
+            }
+            if let Some(v) = p.get("vision") {
+                agent.vision = v.as_bool();
+            }
+            if let Some(v) = p.get("reasoning_effort") {
+                agent.reasoning_effort = v
+                    .as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "auto");
+            }
+            if let Some(v) = p.get("context_window") {
+                agent.context_window = v.as_u64().filter(|&n| n > 0);
+            }
+            if let Some(v) = p.get("max_output_tokens") {
+                agent.max_output_tokens = v.as_u64().filter(|&n| n > 0);
+            }
+            if let Some(v) = p.get("max_turns") {
+                agent.max_turns = v.as_u64().filter(|&n| n > 0);
             }
             config.validate()?;
             config.save(&core.home)?;
@@ -845,7 +897,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     .context("base URL is required")?,
             )?;
             let model = required(p, "model")?.trim();
-            let api_key = required(p, "api_key")?.trim();
+            let raw_key = p["api_key"].as_str().unwrap_or("").trim();
             ensure!(
                 !name.is_empty() && name.len() <= 64,
                 "connection name is required"
@@ -859,17 +911,26 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 !id_preview(name).starts_with("custom-"),
                 "name uses a reserved custom-connection prefix"
             );
-            ensure!(api_key.len() >= 8, "API key is too short");
             let endpoint_url = url::Url::parse(&endpoint).context("invalid endpoint URL")?;
+            let host = endpoint_url.host_str().unwrap_or("").to_ascii_lowercase();
+            let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+            let scheme_ok =
+                endpoint_url.scheme() == "https" || (endpoint_url.scheme() == "http" && is_loopback);
             ensure!(
-                endpoint_url.scheme() == "https"
+                scheme_ok
                     && endpoint_url.host().is_some()
                     && endpoint_url.username().is_empty()
                     && endpoint_url.password().is_none()
                     && endpoint_url.fragment().is_none()
                     && endpoint_url.query().is_none(),
-                "endpoint must be a credential-free HTTPS URL"
+                "endpoint must be a credential-free HTTPS URL (or http://localhost / 127.0.0.1 for local servers)"
             );
+            let api_key = if raw_key.is_empty() && is_loopback {
+                "local-no-key"
+            } else {
+                ensure!(raw_key.len() >= 8, "API key is too short");
+                raw_key
+            };
             let id = id_preview(name);
             ensure!(!id.is_empty(), "connection name needs letters or numbers");
             let service = format!(
@@ -912,6 +973,24 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     // models) so routing them to build/ui_build/plan/review always works immediately.
                     stages: None,
                     price: price(p)?,
+                    vision: p.get("vision").and_then(Value::as_bool),
+                    reasoning_effort: p
+                        .get("reasoning_effort")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty() && s != "auto"),
+                    context_window: p
+                        .get("context_window")
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0),
+                    max_output_tokens: p
+                        .get("max_output_tokens")
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0),
+                    max_turns: p
+                        .get("max_turns")
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0),
                 },
             );
             config.accounts.insert(
@@ -4274,14 +4353,17 @@ pub fn managed_project(repo: &Path) -> Result<Option<String>> {
 
 fn custom_endpoint(input: &str) -> Result<String> {
     let mut url = url::Url::parse(input.trim()).context("invalid base URL")?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && is_loopback);
     ensure!(
-        url.scheme() == "https"
+        scheme_ok
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none(),
-        "base URL must be a credential-free HTTPS URL"
+        "base URL must be a credential-free HTTPS URL (or http://localhost / 127.0.0.1 for local servers)"
     );
     let path = url.path().trim_end_matches('/');
     if !path.ends_with("/chat/completions") {

@@ -825,6 +825,9 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
 }
 /// True when the project's `plan` route has an enabled model distinct from the failed builder.
 fn can_auto_escalate(core: &Foreman, machine: &MachineConfig, run: &crate::state::Run) -> bool {
+    if !machine.limits.auto_escalate {
+        return false;
+    }
     let Ok(repo) = core.store().and_then(|s| s.project_path(&run.project)) else {
         return false;
     };
