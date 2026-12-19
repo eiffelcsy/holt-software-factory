@@ -562,6 +562,9 @@ pub struct Agent {
     /// Optional per-model max tool turns override (`0` or `None` uses stage default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u64>,
+    /// Enabled/visible model IDs discovered on this custom endpoint (expanded as `agent:model` in routes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

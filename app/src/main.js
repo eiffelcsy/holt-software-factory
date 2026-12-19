@@ -207,8 +207,25 @@ function routeModel(stage) {
   const enabled = Object.entries(state.config?.agents || {}).filter(([, a]) => a.enabled !== false).map(([n]) => n);
   return enabled[0] || 'Not configured';
 }
+function modelDisplayName(worker) {
+  const s = String(worker || '');
+  const idx = s.indexOf(':');
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
 function enabledAgents() {
-  return Object.entries(state.config?.agents || {}).filter(([, a]) => a.enabled !== false).map(([n]) => n);
+  const out = [];
+  for (const [name, a] of Object.entries(state.config?.agents || {})) {
+    if (a.enabled === false) continue;
+    if (Array.isArray(a.models) && a.models.length > 0) {
+      for (const m of a.models) {
+        const trimmed = String(m || '').trim();
+        if (trimmed) out.push(`${name}:${trimmed}`);
+      }
+    } else {
+      out.push(name);
+    }
+  }
+  return out;
 }
 
 async function ensureItemDetail(id) {
@@ -667,11 +684,9 @@ function renderMarkdown(raw) {
 function renderCopilotThread() {
   const turns = state.answers.filter(a => a.stage === 'copilot');
   const activeRun = projectRuns().find(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
-  const enabledAgents = Object.entries(state.config?.agents || {})
-    .filter(([, cfg]) => cfg.enabled !== false)
-    .map(([name]) => name);
+  const copilotChoices = enabledAgents();
   const autoModel = routeModel('plan');
-  const activeModel = state.copilotModel && state.copilotModel !== 'auto' ? state.copilotModel : `Auto (${autoModel})`;
+  const activeModel = state.copilotModel && state.copilotModel !== 'auto' ? modelDisplayName(state.copilotModel) : `Auto (${modelDisplayName(autoModel)})`;
   const quickPrompts = [
     'Why is anything stuck right now? Fix it and keep building.',
     'Give me a status table of all features & what ships next.',
@@ -685,8 +700,8 @@ function renderCopilotThread() {
       <span class="spacer"></span>
       ${turns.length ? `<button type="button" class="small ghost" data-action="clear-copilot">Clear</button>` : ''}
       <select id="copilot-model-select" class="copilot-model-select" aria-label="Copilot model" title="Choose which model powers Project Copilot">
-        <option value="auto" ${state.copilotModel === 'auto' ? 'selected' : ''}>Auto (${esc(autoModel)})</option>
-        ${enabledAgents.map(name => `<option value="${esc(name)}" ${state.copilotModel === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+        <option value="auto" ${state.copilotModel === 'auto' ? 'selected' : ''}>Auto (${esc(modelDisplayName(autoModel))})</option>
+        ${copilotChoices.map(w => `<option value="${esc(w)}" ${state.copilotModel === w ? 'selected' : ''}>${esc(modelDisplayName(w))}</option>`).join('')}
       </select>
       <button type="button" class="small ghost" data-action="toggle-rail">${state.railOpen ? 'Hide panel' : 'Show panel'}</button>
     </div>
@@ -1360,8 +1375,11 @@ function modelColor(name) {
   const n = String(name || '').toLowerCase();
   if (n.includes('antigravity') || n.includes('gemini')) return '#60a5fa';
   if (n.includes('deepseek')) return '#34d399';
+  if (n.includes('muse') || n.includes('glimmer')) return '#f472b6';
   if (n.includes('codex') || n.includes('openai') || n.includes('gpt')) return '#f59e0b';
   if (n.includes('claude')) return '#c084fc';
+  if (n.includes('qwen')) return '#2dd4bf';
+  if (n.includes('llama') || n.includes('mistral')) return '#fb7185';
   return '#a3a3a3';
 }
 
@@ -1817,15 +1835,16 @@ function renderModels() {
       ].map(([stage, role, desc, fallbackStage]) => {
         const explicit = Array.isArray(state.routes?.[stage]) && state.routes[stage].length ? state.routes[stage] : null;
         const effective = explicit || (fallbackStage && Array.isArray(state.routes?.[fallbackStage]) && state.routes[fallbackStage].length ? state.routes[fallbackStage] : [routeModel(fallbackStage || stage)]);
-        const chain = effective.map(x => String(x).split(':')[0]);
+        const chain = effective.map(x => String(x || '').trim()).filter(Boolean);
         return `<section class="panel role">
-          <div class="between"><h2>${role}</h2><span class="mono muted">${esc(chain.join(' → '))}${!explicit && fallbackStage ? ' (inherited)' : ''}</span></div>
+          <div class="between"><h2>${role}</h2><span class="mono muted">${esc(chain.map(modelDisplayName).join(' → '))}${!explicit && fallbackStage ? ' (inherited)' : ''}</span></div>
           <p>${desc}</p>
           <div class="role-pills" role="group" aria-label="${role} model">${enabled.length ? enabled.map(n => {
             const idx = chain.indexOf(n);
             const sel = idx >= 0;
             const mc = modelColor(n);
-            return `<button type="button" class="role-pill ${sel ? 'selected' : ''}" style="--mc:${mc}" aria-pressed="${sel}" data-pick-stage="${stage}" data-pick-model="${esc(n)}">${sel ? `<span class="role-rank" style="background:${mc};color:#111">#${idx + 1}</span>` : `<span class="model-swatch" style="background:${mc}"></span>`}${esc(n)}</button>`;
+            const label = modelDisplayName(n);
+            return `<button type="button" class="role-pill ${sel ? 'selected' : ''}" style="--mc:${mc}" aria-pressed="${sel}" title="${esc(n)}" data-pick-stage="${stage}" data-pick-model="${esc(n)}">${sel ? `<span class="role-rank" style="background:${mc};color:#111">#${idx + 1}</span>` : `<span class="model-swatch" style="background:${mc}"></span>`}${esc(label)}</button>`;
           }).join('') : '<span class="muted mono">Enable a model below</span>'}</div>
         </section>`;
       }).join('')}</div>
@@ -1836,6 +1855,7 @@ function renderModels() {
         const isCustom = Boolean(a.secret_ref);
         const statusTxt = st ? (st.signed_in ? `Signed in${st.version ? ` · ${st.version}` : ''}` : st.installed ? 'Sign in needed' : 'Not installed') : (a.enabled === false ? 'Switched off' : 'Available');
         const badges = [];
+        if (Array.isArray(a.models) && a.models.length > 0) badges.unshift(`${a.models.length} model${a.models.length === 1 ? '' : 's'} active`);
         if (a.vision === true) badges.push('vision');
         else if (a.vision === false) badges.push('text-only');
         if (a.reasoning_effort) badges.push(`effort: ${a.reasoning_effort}`);
@@ -1872,14 +1892,17 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
   const primaryModelFor = (st, fb) => {
     const explicit = Array.isArray(state.routes?.[st]) && state.routes[st].length ? state.routes[st] : null;
     const raw = explicit?.[0] || (fb && Array.isArray(state.routes?.[fb]) && state.routes[fb].length ? state.routes[fb][0] : routeModel(fb || st));
-    const clean = String(raw || '').split(':')[0];
-    return models.includes(clean) ? clean : models[0];
+    const clean = String(raw || '').trim();
+    if (models.includes(clean)) return clean;
+    const base = clean.split(':')[0];
+    const prefixMatch = models.find(m => m === base || m.startsWith(`${base}:`));
+    return prefixMatch || models[0];
   };
 
   const chainFor = (st, fb) => {
     const explicit = Array.isArray(state.routes?.[st]) && state.routes[st].length ? state.routes[st] : null;
     const list = explicit || (fb && Array.isArray(state.routes?.[fb]) && state.routes[fb].length ? state.routes[fb] : [routeModel(fb || st)]);
-    return list.map(x => String(x).split(':')[0]);
+    return list.map(x => String(x || '').trim()).filter(Boolean);
   };
 
   const stDef = stageDefs.find(s => s.key === selectedStage) || stageDefs[3];
@@ -2157,8 +2180,8 @@ function renderRouting() {
           <div class="between" style="margin-bottom:8px"><h3>Sticky chains</h3><button type="button" class="textbtn small" data-view="models">Edit ↗</button></div>
           ${roles.map(([st, label, fb]) => {
             const explicit = Array.isArray(state.routes?.[st]) && state.routes[st].length ? state.routes[st] : null;
-            const chain = (explicit || (fb && Array.isArray(state.routes?.[fb]) && state.routes[fb].length ? state.routes[fb] : [routeModel(fb || st)])).map(x => String(x).split(':')[0]);
-            return `<div class="setting-row" style="padding:10px 0"><strong>${label}</strong><span class="flex" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${chain.map((m, idx) => `${idx > 0 ? '<span class="muted mono">→</span>' : ''}<span class="model-color-pill" style="--mc:${modelColor(m)}">${esc(m)}</span>`).join('')}${!explicit && fb ? '<span class="muted mono" style="font-size:10px">(inherited)</span>' : ''}</span></div>`;
+            const chain = (explicit || (fb && Array.isArray(state.routes?.[fb]) && state.routes[fb].length ? state.routes[fb] : [routeModel(fb || st)])).map(x => String(x || '').trim()).filter(Boolean);
+            return `<div class="setting-row" style="padding:10px 0"><strong>${label}</strong><span class="flex" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${chain.map((m, idx) => `${idx > 0 ? '<span class="muted mono">→</span>' : ''}<span class="model-color-pill" style="--mc:${modelColor(m)}" title="${esc(m)}">${esc(modelDisplayName(m))}</span>`).join('')}${!explicit && fb ? '<span class="muted mono" style="font-size:10px">(inherited)</span>' : ''}</span></div>`;
           }).join('')}
         </section>
       </div>`;
@@ -2639,10 +2662,23 @@ function renderEndpointModelsUI(container, allowPick = false) {
   const persistHidden = async () => {
     const nextHidden = Array.from(hiddenSet).sort();
     endpointDiscoveryState.hidden = nextHidden;
-    await api('set_endpoint_hidden_models', {
+    const res = await api('set_endpoint_hidden_models', {
       endpoint_key,
       hidden: nextHidden,
-    }).catch(e => toast(`Could not save hidden models: ${e.message || e}`));
+      all_models: models,
+    }).catch(e => {
+      toast(`Could not save hidden models: ${e.message || e}`);
+      return null;
+    });
+    if (res && !allowPick && state.config?.agents) {
+      // Refresh background state silently without disturbing modal scroll position.
+      api('machine_config').then(cfg => {
+        if (cfg) {
+          state.config = cfg;
+          render(true);
+        }
+      }).catch(() => {});
+    }
   };
 
   const saveHiddenAndRerender = async () => {
@@ -2725,7 +2761,12 @@ async function detectEndpointModels(opts, container, allowPick, triggerBtn) {
       showHidden: true,
     };
     renderEndpointModelsUI(container, allowPick);
-    toast(`Detected ${models.length} model(s) from endpoint.`);
+    if (opts.name) {
+      api('machine_config').then(cfg => {
+        if (cfg) { state.config = cfg; render(true); }
+      }).catch(() => {});
+    }
+    toast(`Detected ${models.length} model(s) from endpoint — checked models are enabled across Builder, Reviewer & Copilot.`);
   } catch (e) {
     container.innerHTML = `<p class="muted" style="font-size:12px;margin-top:6px">${esc(e.message || e)}</p>`;
   } finally {
@@ -2745,7 +2786,7 @@ function openProviderModal() {
       <label class="field"><span>Base URL</span><div class="flex" style="gap:8px"><input name="base_url" type="url" required style="flex:1" placeholder="https://api.deepseek.com/v1 or http://localhost:11434/v1"><button type="button" class="small subtle" id="detect-provider-models">Detect models</button></div></label>
       <label class="field"><span>API key <span class="muted">(optional for localhost)</span></span><input name="api_key" type="password" autocomplete="new-password"></label>
       <div id="provider-models-results"></div>
-      <label class="field" style="margin-top:8px"><span>Exact model ID</span><input name="model" required placeholder="deepseek-chat"></label>
+      <label class="field" style="margin-top:8px"><span>Default / exact model ID <span class="muted">(optional if you checked detected models above)</span></span><input name="model" placeholder="leave blank to use checked models, or enter e.g. deepseek-chat"></label>
       <div class="split">
         <label class="field"><span>Vision / Visual QA</span><select name="vision"><option value="auto" selected>Auto-detect (with text fallback)</option><option value="true">Enabled (receives screenshots &amp; frames)</option><option value="false">Disabled (text only)</option></select></label>
         <label class="field"><span>Reasoning effort</span><select name="reasoning_effort"><option value="auto" selected>Auto</option><option value="none">None / off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">X-High</option></select></label>
@@ -2921,9 +2962,9 @@ async function handleAction(el) {
   if (d.pickStage && d.pickModel) {
     const curChain = (Array.isArray(state.routes?.[d.pickStage]) && state.routes[d.pickStage].length
       ? state.routes[d.pickStage]
-      : [routeModel(d.pickStage)]).map(x => String(x).split(':')[0]);
+      : [routeModel(d.pickStage)]).map(x => String(x || '').trim()).filter(Boolean);
     const validAgents = new Set(Object.keys(state.config?.agents || {}));
-    const cleanChain = curChain.filter(m => validAgents.has(m));
+    const cleanChain = curChain.filter(m => validAgents.has(String(m).split(':')[0]));
     let nextChain;
     if (cleanChain.includes(d.pickModel)) {
       nextChain = cleanChain.length > 1 ? cleanChain.filter(m => m !== d.pickModel) : cleanChain;
@@ -2931,7 +2972,7 @@ async function handleAction(el) {
       nextChain = [...cleanChain, d.pickModel];
     }
     await api('set_project_route', { project: state.project, stage: d.pickStage, workers: nextChain });
-    toast(`${d.pickStage} chain: ${nextChain.join(' → ')}.`);
+    toast(`${d.pickStage} chain: ${nextChain.map(modelDisplayName).join(' → ')}.`);
     await refresh(true, true);
     return;
   }
@@ -3688,10 +3729,17 @@ document.addEventListener('submit', async e => {
       await refresh();
     } else if (form.id === 'provider-form') {
       const visionVal = String(data.vision || 'auto');
+      const hiddenSet = new Set(endpointDiscoveryState?.hidden || []);
+      const enabledModels = endpointDiscoveryState?.models
+        ? endpointDiscoveryState.models.filter(m => !hiddenSet.has(m))
+        : [];
+      const hiddenModels = endpointDiscoveryState?.hidden || [];
       await api('add_custom_model', {
         name: String(data.name).trim(),
         base_url: String(data.base_url).trim(),
-        model: String(data.model).trim(),
+        model: String(data.model || '').trim(),
+        enabled_models: enabledModels,
+        hidden_models: hiddenModels,
         api_key: String(data.api_key || ''),
         vision: visionVal === 'auto' ? null : visionVal === 'true',
         reasoning_effort: String(data.reasoning_effort || 'auto'),
@@ -3702,8 +3750,9 @@ document.addEventListener('submit', async e => {
         route: data.route,
         project: state.project || null,
       });
+      endpointDiscoveryState = null;
       $('#modal')?.close();
-      toast(`Connected ${data.name}.`);
+      toast(enabledModels.length ? `Connected ${data.name} with ${enabledModels.length} model(s) available.` : `Connected ${data.name}.`);
       await refresh();
     } else if (form.id === 'model-settings-form') {
       const mname = form.dataset.modelName;

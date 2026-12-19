@@ -675,6 +675,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             if let Some(v) = p.get("max_turns") {
                 agent.max_turns = v.as_u64().filter(|&n| n > 0);
             }
+            if let Some(arr) = p.get("models").and_then(Value::as_array) {
+                let mut ms: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect();
+                ms.sort();
+                ms.dedup();
+                agent.models = ms;
+            }
             config.validate()?;
             config.save(&core.home)?;
             core.notify();
@@ -896,13 +905,47 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     .or_else(|| p["endpoint"].as_str())
                     .context("base URL is required")?,
             )?;
-            let model = required(p, "model")?.trim();
+            let enabled_models: Vec<String> = p["enabled_models"]
+                .as_array()
+                .map(|arr| {
+                    let mut v: Vec<String> = arr
+                        .iter()
+                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                        .collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                })
+                .unwrap_or_default();
+            let hidden_models_in: Vec<String> = p["hidden_models"]
+                .as_array()
+                .map(|arr| {
+                    let mut v: Vec<String> = arr
+                        .iter()
+                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                        .collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                })
+                .unwrap_or_default();
+            let explicit_model = p["model"].as_str().unwrap_or("").trim();
+            let model = if !explicit_model.is_empty() {
+                explicit_model
+            } else if let Some(first) = enabled_models.first() {
+                first.as_str()
+            } else {
+                ""
+            };
             let raw_key = p["api_key"].as_str().unwrap_or("").trim();
             ensure!(
                 !name.is_empty() && name.len() <= 64,
                 "connection name is required"
             );
-            ensure!(!model.is_empty(), "provider model name is required");
+            ensure!(
+                !model.is_empty(),
+                "provider model ID is required (or click Detect models and check at least one)"
+            );
             ensure!(
                 crate::keychain::safe_field(model),
                 "provider model name cannot contain spaces or quotes"
@@ -991,8 +1034,17 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .get("max_turns")
                         .and_then(Value::as_u64)
                         .filter(|&n| n > 0),
+                    models: if enabled_models.is_empty() {
+                        Vec::new()
+                    } else {
+                        enabled_models.clone()
+                    },
                 },
             );
+            let ep_key = normalize_endpoint_key(&endpoint);
+            if !hidden_models_in.is_empty() {
+                config.hidden_models.insert(ep_key, hidden_models_in);
+            }
             config.accounts.insert(
                 account_name.clone(),
                 crate::config::Account {
@@ -1105,11 +1157,35 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .get(&endpoint_key)
                 .cloned()
                 .unwrap_or_default();
+            let hidden_set: std::collections::BTreeSet<&str> =
+                hidden.iter().map(String::as_str).collect();
+            let enabled: Vec<String> = models
+                .iter()
+                .filter(|m| !hidden_set.contains(m.as_str()))
+                .cloned()
+                .collect();
+            // If called for an existing connection, keep its active `models` list synced with visible models.
+            if let Some(name) = p["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Ok(mlock) = core.repo_lock("@machine") {
+                    if let Ok(_mguard) = mlock.lock() {
+                        if let Ok(mut mut_cfg) = MachineConfig::load(&core.home) {
+                            if let Some(a) = mut_cfg.agents.get_mut(name) {
+                                if !models.is_empty() && a.models != enabled {
+                                    a.models = enabled.clone();
+                                    let _ = mut_cfg.save(&core.home);
+                                    core.notify();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Ok(json!({
                 "endpoint_key": endpoint_key,
                 "models_url": models_url,
                 "models": models,
                 "hidden": hidden,
+                "enabled": enabled,
             }))
         }
         "set_endpoint_hidden_models" => {
@@ -1139,6 +1215,41 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .collect();
             hidden.sort();
             hidden.dedup();
+            let all_models: Option<Vec<String>> = p["all_models"].as_array().map(|arr| {
+                let mut v: Vec<String> = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            });
+            let hidden_set: std::collections::BTreeSet<&str> =
+                hidden.iter().map(String::as_str).collect();
+            // Immediately sync `agent.models` for every connection pointing to this endpoint so
+            // checking/unchecking a model instantly shows/hides it across Builder, Reviewer, Routing & Copilot.
+            let mut updated_enabled: Option<Vec<String>> = None;
+            for agent in config.agents.values_mut() {
+                let matches_ep = agent
+                    .secret_ref
+                    .as_deref()
+                    .and_then(|r| decode_secret_ref_endpoint(r).ok())
+                    .is_some_and(|u| normalize_endpoint_key(&u) == endpoint_key);
+                if matches_ep {
+                    if let Some(ref all) = all_models {
+                        let enabled: Vec<String> = all
+                            .iter()
+                            .filter(|m| !hidden_set.contains(m.as_str()))
+                            .cloned()
+                            .collect();
+                        agent.models = enabled.clone();
+                        updated_enabled = Some(enabled);
+                    } else if !agent.models.is_empty() {
+                        agent.models.retain(|m| !hidden_set.contains(m.as_str()));
+                        updated_enabled = Some(agent.models.clone());
+                    }
+                }
+            }
             if hidden.is_empty() {
                 config.hidden_models.remove(&endpoint_key);
             } else {
@@ -1149,6 +1260,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!({
                 "endpoint_key": endpoint_key,
                 "hidden": hidden,
+                "enabled": updated_enabled.unwrap_or_default(),
             }))
         }
         "test_custom_model" => {
