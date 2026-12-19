@@ -483,14 +483,23 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .collect::<Result<_>>()?;
             let mut machine = MachineConfig::load(&core.home)?;
             let had_input = !workers.is_empty();
-            // Automatically prune any deleted/stale model names from incoming route chains
-            // so removing a model never locks the user out of editing project routes.
+            // Automatically prune deleted/stale model names AND stale bare gateway names
+            // (when a custom endpoint has expanded into explicit `gateway:model` entries)
+            // so newly selected models never get stuck behind an old gateway name at #1.
+            let is_valid_worker = |agents: &std::collections::BTreeMap<String, crate::config::Agent>, w: &str| -> bool {
+                if let Some((agent_name, model_id)) = w.split_once(':') {
+                    agents.get(agent_name).is_some_and(|a| {
+                        a.models.is_empty() || a.models.iter().any(|m| m == model_id)
+                    })
+                } else {
+                    agents
+                        .get(w)
+                        .is_some_and(|a| a.models.is_empty())
+                }
+            };
             let mut workers: Vec<String> = workers
                 .into_iter()
-                .filter(|w| {
-                    let agent = w.split(':').next().unwrap_or(w);
-                    machine.agents.contains_key(agent)
-                })
+                .filter(|w| is_valid_worker(&machine.agents, w))
                 .collect();
             if had_input && workers.is_empty() {
                 anyhow::bail!("route contains unknown model (none of the selected models exist in Models)");
@@ -514,13 +523,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             let original = std::fs::read_to_string(path.join(crate::config::PATH))?;
             let mut project = crate::config::ProjectConfig::parse(&original)?;
-            // Also prune deleted models from other stages so stale entries never linger.
+            // Also prune deleted models and stale bare gateway names from other stages.
             for route_val in project.route.values_mut() {
                 if let crate::config::AgentRoute::Agents(list) = route_val {
-                    list.retain(|w| {
-                        let a = w.split(':').next().unwrap_or(w);
-                        machine.agents.contains_key(a)
-                    });
+                    list.retain(|w| is_valid_worker(&machine.agents, w));
                 }
             }
             project.route.retain(|_, v| {

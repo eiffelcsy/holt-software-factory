@@ -1833,14 +1833,18 @@ function renderModels() {
         ['review', 'Reviewer', 'Runs one focused review pass after local tests.', null],
         ['research', 'Next-Wave Critic', 'Recursively proposes UX, UI, security & efficiency upgrades.', 'plan'],
       ].map(([stage, role, desc, fallbackStage]) => {
+        const validWorkerSet = new Set(enabled);
         const explicit = Array.isArray(state.routes?.[stage]) && state.routes[stage].length ? state.routes[stage] : null;
-        const effective = explicit || (fallbackStage && Array.isArray(state.routes?.[fallbackStage]) && state.routes[fallbackStage].length ? state.routes[fallbackStage] : [routeModel(fallbackStage || stage)]);
-        const chain = effective.map(x => String(x || '').trim()).filter(Boolean);
+        const rawEffective = explicit || (fallbackStage && Array.isArray(state.routes?.[fallbackStage]) && state.routes[fallbackStage].length ? state.routes[fallbackStage] : [routeModel(fallbackStage || stage)]);
+        // Filter out stale bare gateway names (e.g. `deepseek-v4-1` after it expanded into `gateway:model` entries)
+        // so the real `#1` model always shows cleanly.
+        const chain = rawEffective.map(x => String(x || '').trim()).filter(x => x && (validWorkerSet.size === 0 || validWorkerSet.has(x)));
+        const shownChain = chain.length ? chain : (enabled.length ? [] : rawEffective.map(x => String(x || '').trim()).filter(Boolean));
         return `<section class="panel role">
-          <div class="between"><h2>${role}</h2><span class="mono muted">${esc(chain.map(modelDisplayName).join(' → '))}${!explicit && fallbackStage ? ' (inherited)' : ''}</span></div>
+          <div class="between"><h2>${role}</h2><span class="mono muted">${esc(shownChain.length ? shownChain.map(modelDisplayName).join(' → ') : 'Auto')}${!explicit && fallbackStage ? ' (inherited)' : ''}</span></div>
           <p>${desc}</p>
           <div class="role-pills" role="group" aria-label="${role} model">${enabled.length ? enabled.map(n => {
-            const idx = chain.indexOf(n);
+            const idx = shownChain.indexOf(n);
             const sel = idx >= 0;
             const mc = modelColor(n);
             const label = modelDisplayName(n);
@@ -2963,8 +2967,10 @@ async function handleAction(el) {
     const curChain = (Array.isArray(state.routes?.[d.pickStage]) && state.routes[d.pickStage].length
       ? state.routes[d.pickStage]
       : [routeModel(d.pickStage)]).map(x => String(x || '').trim()).filter(Boolean);
-    const validAgents = new Set(Object.keys(state.config?.agents || {}));
-    const cleanChain = curChain.filter(m => validAgents.has(String(m).split(':')[0]));
+    const validWorkers = new Set(enabledAgents());
+    // Drop stale deleted models AND bare gateway names (when expanded into `gateway:model`)
+    // so picking a new model places it cleanly at #1 instead of behind an old gateway entry.
+    const cleanChain = curChain.filter(m => validWorkers.has(m));
     let nextChain;
     if (cleanChain.includes(d.pickModel)) {
       nextChain = cleanChain.length > 1 ? cleanChain.filter(m => m !== d.pickModel) : cleanChain;
@@ -4098,3 +4104,263 @@ document.addEventListener('paste', e => {
     }
   }
 });
+
+/* Sleek animated custom dropdown engine — upgrades every <select> app-wide while preserving
+   native value/FormData/change semantics and full keyboard navigation. */
+let activeHsClose = null;
+
+function isModelLikeSelect(sel) {
+  const id = (sel.id || '').toLowerCase();
+  const name = (sel.name || '').toLowerCase();
+  const label = (sel.getAttribute('aria-label') || '').toLowerCase();
+  return id.includes('model') || id.includes('provider') || name.includes('model') || label.includes('model');
+}
+
+function hsDotColorFor(text, val, isModel) {
+  if (!isModel) return null;
+  const raw = String(val || text || '');
+  if (!raw || raw === 'auto') return '#93c5fd';
+  return modelColor(raw);
+}
+
+function enhanceSelect(sel) {
+  if (!sel || sel.dataset.hsEnhanced === '1' || sel.multiple || sel.size > 1) return;
+  sel.dataset.hsEnhanced = '1';
+
+  const isCompact = sel.classList.contains('copilot-model-select') || Boolean(sel.closest('.work-head, .topbar, .setting-row'));
+  const isBlock = !isCompact && Boolean(sel.closest('.field'));
+  const modelLike = isModelLikeSelect(sel);
+
+  const wrap = document.createElement('span');
+  wrap.className = `hs${isCompact ? ' hs-compact' : ''}${isBlock ? ' hs-block' : ''}`;
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.appendChild(sel);
+  sel.classList.add('hs-native');
+  sel.tabIndex = -1;
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'hs-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  const ariaLabel = sel.getAttribute('aria-label') || sel.title || '';
+  if (ariaLabel) trigger.setAttribute('aria-label', ariaLabel);
+  if (sel.title) trigger.title = sel.title;
+
+  const dot = document.createElement('span');
+  dot.className = 'hs-dot';
+  const labelEl = document.createElement('span');
+  labelEl.className = 'hs-label';
+  const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  chev.setAttribute('viewBox', '0 0 16 16');
+  chev.setAttribute('fill', 'none');
+  chev.classList.add('hs-chevron');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M4 6l4 4 4-4');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.6');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  chev.appendChild(path);
+
+  trigger.appendChild(dot);
+  trigger.appendChild(labelEl);
+  trigger.appendChild(chev);
+  wrap.appendChild(trigger);
+
+  const syncTrigger = () => {
+    const opt = sel.options[sel.selectedIndex] || sel.options[0];
+    const txt = opt ? opt.textContent.trim() : '';
+    const val = opt ? opt.value : '';
+    labelEl.textContent = txt || 'Select…';
+    const c = hsDotColorFor(txt, val, modelLike);
+    if (c) {
+      dot.style.display = 'block';
+      dot.style.background = c;
+      dot.style.color = c;
+      wrap.style.setProperty('--accent-dot', c);
+    } else {
+      dot.style.display = 'none';
+      wrap.style.setProperty('--accent-dot', '#60a5fa');
+    }
+    trigger.disabled = Boolean(sel.disabled);
+  };
+  syncTrigger();
+  sel.addEventListener('change', syncTrigger);
+
+  const openMenu = () => {
+    if (sel.disabled) return;
+    if (activeHsClose) activeHsClose();
+
+    const menu = document.createElement('div');
+    menu.className = 'hs-menu';
+    menu.setAttribute('role', 'listbox');
+    if (ariaLabel) {
+      const hdr = document.createElement('div');
+      hdr.className = 'hs-menu-header';
+      hdr.textContent = ariaLabel;
+      menu.appendChild(hdr);
+    }
+
+    let activeIdx = Math.max(0, sel.selectedIndex);
+    const optBtns = [];
+    Array.from(sel.options).forEach((opt, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `hs-option${idx === sel.selectedIndex ? ' is-selected' : ''}${idx === activeIdx ? ' is-active' : ''}`;
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', idx === sel.selectedIndex ? 'true' : 'false');
+      b.disabled = Boolean(opt.disabled);
+      const c = hsDotColorFor(opt.textContent, opt.value, modelLike);
+      if (c) {
+        b.style.setProperty('--opt-color', c);
+        const od = document.createElement('span');
+        od.className = 'hs-dot';
+        od.style.background = c;
+        od.style.color = c;
+        b.appendChild(od);
+      }
+      const ot = document.createElement('span');
+      ot.className = 'hs-option-text';
+      ot.textContent = opt.textContent.trim();
+      ot.title = opt.value || opt.textContent.trim();
+      b.appendChild(ot);
+
+      const ck = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      ck.setAttribute('viewBox', '0 0 16 16');
+      ck.setAttribute('fill', 'none');
+      ck.classList.add('hs-check');
+      const cp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      cp.setAttribute('d', 'M3.5 8.5l3 3 6-6.5');
+      cp.setAttribute('stroke', 'currentColor');
+      cp.setAttribute('stroke-width', '1.8');
+      cp.setAttribute('stroke-linecap', 'round');
+      cp.setAttribute('stroke-linejoin', 'round');
+      ck.appendChild(cp);
+      b.appendChild(ck);
+
+      b.addEventListener('click', ev => {
+        ev.stopPropagation();
+        if (sel.value !== opt.value) {
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          syncTrigger();
+        }
+        closeMenu();
+        trigger.focus();
+      });
+      b.addEventListener('mouseenter', () => {
+        optBtns.forEach(x => x.classList.remove('is-active'));
+        b.classList.add('is-active');
+        activeIdx = idx;
+      });
+      optBtns.push(b);
+      menu.appendChild(b);
+    });
+
+    // Mount inside an open <dialog> top layer when inside a modal so backdrop/top-layer never hides it.
+    const hostDialog = sel.closest('dialog[open]');
+    (hostDialog || document.body).appendChild(menu);
+
+    const rect = trigger.getBoundingClientRect();
+    const minW = Math.max(rect.width, isCompact ? 200 : 170);
+    menu.style.minWidth = `${minW}px`;
+    const menuH = Math.min(menu.scrollHeight || 220, Math.min(310, window.innerHeight * 0.55));
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const placeAbove = spaceBelow < Math.min(menuH, 160) && rect.top > spaceBelow;
+    const top = placeAbove ? Math.max(8, rect.top - menuH - 6) : Math.min(window.innerHeight - menuH - 8, rect.bottom + 6);
+    const left = Math.max(8, Math.min(window.innerWidth - minW - 8, isCompact ? rect.right - minW : rect.left));
+    menu.style.top = `${top}px`;
+    menu.style.left = `${left}px`;
+    if (placeAbove) menu.classList.add('is-above');
+
+    wrap.classList.add('is-open');
+    trigger.setAttribute('aria-expanded', 'true');
+    requestAnimationFrame(() => {
+      menu.classList.add('is-visible');
+      optBtns[activeIdx]?.scrollIntoView?.({ block: 'nearest' });
+    });
+
+    const onOutside = ev => {
+      if (!menu.contains(ev.target) && !wrap.contains(ev.target)) closeMenu();
+    };
+    const onScroll = ev => {
+      if (menu.contains(ev.target)) return;
+      closeMenu();
+    };
+    const onKey = ev => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeMenu();
+        trigger.focus();
+      } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        const dir = ev.key === 'ArrowDown' ? 1 : -1;
+        let next = activeIdx;
+        for (let i = 0; i < optBtns.length; i++) {
+          next = (next + dir + optBtns.length) % optBtns.length;
+          if (!optBtns[next].disabled) break;
+        }
+        activeIdx = next;
+        optBtns.forEach((x, i) => x.classList.toggle('is-active', i === activeIdx));
+        optBtns[activeIdx]?.scrollIntoView?.({ block: 'nearest' });
+      } else if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        optBtns[activeIdx]?.click();
+      }
+    };
+
+    const closeMenu = () => {
+      if (activeHsClose === closeMenu) activeHsClose = null;
+      wrap.classList.remove('is-open');
+      trigger.setAttribute('aria-expanded', 'false');
+      menu.classList.remove('is-visible');
+      document.removeEventListener('mousedown', onOutside, true);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', closeMenu);
+      document.removeEventListener('scroll', onScroll, true);
+      setTimeout(() => menu.remove(), 170);
+    };
+
+    activeHsClose = closeMenu;
+    document.addEventListener('mousedown', onOutside, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', closeMenu);
+    document.addEventListener('scroll', onScroll, true);
+  };
+
+  trigger.addEventListener('click', ev => {
+    ev.stopPropagation();
+    if (wrap.classList.contains('is-open')) {
+      if (activeHsClose) activeHsClose();
+    } else {
+      openMenu();
+    }
+  });
+  trigger.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      openMenu();
+    }
+  });
+}
+
+function enhanceAllSelects(root = document) {
+  if (typeof document === 'undefined' || !root?.querySelectorAll || typeof MutationObserver === 'undefined') return;
+  root.querySelectorAll('select').forEach(enhanceSelect);
+}
+
+if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' && document.body) {
+  enhanceAllSelects(document);
+  const hsObserver = new MutationObserver(mutations => {
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.tagName === 'SELECT') enhanceSelect(node);
+        else if (node.querySelectorAll) node.querySelectorAll('select').forEach(enhanceSelect);
+      }
+    }
+  });
+  hsObserver.observe(document.body, { childList: true, subtree: true });
+}
