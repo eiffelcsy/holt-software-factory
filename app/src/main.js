@@ -2586,14 +2586,134 @@ function openProjectModal(mode = 'new') {
   $('#modal')?.classList?.add('modal-wide');
 }
 
+let endpointDiscoveryState = null;
+
+function renderEndpointModelsUI(container, allowPick = false) {
+  if (!container || !endpointDiscoveryState) return;
+  const { endpoint_key, models, hidden, filter = '', showHidden = true } = endpointDiscoveryState;
+  const hiddenSet = new Set(hidden || []);
+  const q = filter.trim().toLowerCase();
+  const visibleRows = models.filter(m => {
+    if (!showHidden && hiddenSet.has(m)) return false;
+    if (q && !m.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const hiddenCount = hiddenSet.size;
+  const shownCount = models.length - hiddenCount;
+  container.innerHTML = `<div class="endpoint-models-box" data-endpoint-key="${esc(endpoint_key)}">
+    <div class="endpoint-models-toolbar">
+      <input type="search" data-ep-filter placeholder="Filter ${models.length} detected model(s)…" value="${esc(filter)}">
+      <button type="button" class="small ghost" data-ep-toggle-hidden>${showHidden ? `Hide unchecked (${hiddenCount})` : `Show hidden (${hiddenCount})`}</button>
+      <button type="button" class="small ghost" data-ep-show-all>Show all</button>
+      <button type="button" class="small ghost" data-ep-hide-all>Hide all</button>
+    </div>
+    <div class="muted" style="font-size:11px;margin-bottom:6px">${shownCount} shown · ${hiddenCount} hidden — uncheck any model to hide it from this endpoint's list.</div>
+    <div class="endpoint-models-list">
+      ${visibleRows.length ? visibleRows.map(m => {
+        const isHidden = hiddenSet.has(m);
+        return `<div class="endpoint-model-item ${isHidden ? 'is-hidden' : ''}">
+          <label><input type="checkbox" data-ep-model="${esc(m)}" ${isHidden ? '' : 'checked'}><code>${esc(m)}</code></label>
+          ${allowPick ? `<button type="button" class="small subtle" data-ep-use="${esc(m)}">Use</button>` : ''}
+        </div>`;
+      }).join('') : `<div class="muted" style="font-size:12px;padding:8px">No matching models.</div>`}
+    </div>
+  </div>`;
+
+  const saveHidden = async () => {
+    const nextHidden = Array.from(hiddenSet).sort();
+    endpointDiscoveryState.hidden = nextHidden;
+    await api('set_endpoint_hidden_models', {
+      endpoint_key,
+      hidden: nextHidden,
+    }).catch(e => toast(`Could not save hidden models: ${e.message || e}`));
+    renderEndpointModelsUI(container, allowPick);
+  };
+
+  container.querySelector('[data-ep-filter]')?.addEventListener('input', e => {
+    endpointDiscoveryState.filter = e.target.value;
+    renderEndpointModelsUI(container, allowPick);
+    const next = container.querySelector('[data-ep-filter]');
+    if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+  });
+  container.querySelector('[data-ep-toggle-hidden]')?.addEventListener('click', () => {
+    endpointDiscoveryState.showHidden = !showHidden;
+    renderEndpointModelsUI(container, allowPick);
+  });
+  container.querySelector('[data-ep-show-all]')?.addEventListener('click', async () => {
+    hiddenSet.clear();
+    await saveHidden();
+  });
+  container.querySelector('[data-ep-hide-all]')?.addEventListener('click', async () => {
+    models.forEach(m => hiddenSet.add(m));
+    await saveHidden();
+  });
+  container.querySelectorAll('[data-ep-model]').forEach(cb => {
+    cb.addEventListener('change', async e => {
+      const id = e.target.dataset.epModel;
+      if (e.target.checked) hiddenSet.delete(id);
+      else hiddenSet.add(id);
+      await saveHidden();
+    });
+  });
+  if (allowPick) {
+    container.querySelectorAll('[data-ep-use]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const picked = btn.dataset.epUse;
+        const form = $('#provider-form');
+        if (!form) return;
+        const modelInput = form.querySelector('input[name="model"]');
+        const nameInput = form.querySelector('input[name="name"]');
+        if (modelInput) modelInput.value = picked;
+        if (nameInput && !nameInput.value.trim()) {
+          nameInput.value = picked.split('/').pop().slice(0, 48);
+        }
+        toast(`Selected ${picked}.`);
+      });
+    });
+  }
+}
+
+async function detectEndpointModels(opts, container, allowPick, triggerBtn) {
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Detecting…';
+  }
+  try {
+    const res = await api('list_endpoint_models', opts);
+    const models = Array.isArray(res?.models) ? res.models : [];
+    if (!models.length) {
+      container.innerHTML = `<p class="muted" style="font-size:12px;margin-top:6px">Endpoint responded but returned 0 models. Enter the exact model ID manually.</p>`;
+      return;
+    }
+    endpointDiscoveryState = {
+      endpoint_key: res.endpoint_key,
+      models,
+      hidden: Array.isArray(res.hidden) ? res.hidden : [],
+      filter: '',
+      showHidden: true,
+    };
+    renderEndpointModelsUI(container, allowPick);
+    toast(`Detected ${models.length} model(s) from endpoint.`);
+  } catch (e) {
+    container.innerHTML = `<p class="muted" style="font-size:12px;margin-top:6px">${esc(e.message || e)}</p>`;
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = 'Detect models';
+    }
+  }
+}
+
 function openProviderModal() {
+  endpointDiscoveryState = null;
   showModal('Connect an OpenAI-compatible API', `
     <p class="quiet" style="font-size:12px;margin-bottom:16px">Your API key is stored in macOS Keychain — never in config files, logs, or Git. Local servers like <code>http://localhost:11434/v1</code> (Ollama / LM Studio) work without a key.</p>
     <form id="provider-form">
       <label class="field"><span>Connection name</span><input name="name" required maxlength="64" placeholder="e.g. muse-glimmer-1.5" autofocus></label>
-      <label class="field"><span>Base URL</span><input name="base_url" type="url" required placeholder="https://api.deepseek.com/v1 or http://localhost:11434/v1"></label>
-      <label class="field"><span>Exact model ID</span><input name="model" required placeholder="deepseek-chat"></label>
+      <label class="field"><span>Base URL</span><div class="flex" style="gap:8px"><input name="base_url" type="url" required style="flex:1" placeholder="https://api.deepseek.com/v1 or http://localhost:11434/v1"><button type="button" class="small subtle" id="detect-provider-models">Detect models</button></div></label>
       <label class="field"><span>API key <span class="muted">(optional for localhost)</span></span><input name="api_key" type="password" autocomplete="new-password"></label>
+      <div id="provider-models-results"></div>
+      <label class="field" style="margin-top:8px"><span>Exact model ID</span><input name="model" required placeholder="deepseek-chat"></label>
       <div class="split">
         <label class="field"><span>Vision / Visual QA</span><select name="vision"><option value="auto" selected>Auto-detect (with text fallback)</option><option value="true">Enabled (receives screenshots &amp; frames)</option><option value="false">Disabled (text only)</option></select></label>
         <label class="field"><span>Reasoning effort</span><select name="reasoning_effort"><option value="auto" selected>Auto</option><option value="none">None / off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">X-High</option></select></label>
@@ -2610,13 +2730,24 @@ function openProviderModal() {
       <button type="submit" class="primary small">Save to Keychain & connect</button>
     </form>
   `);
+  const detectBtn = $('#detect-provider-models');
+  detectBtn?.addEventListener('click', () => {
+    const form = $('#provider-form');
+    const base_url = form?.querySelector('input[name="base_url"]')?.value?.trim() || '';
+    const api_key = form?.querySelector('input[name="api_key"]')?.value?.trim() || '';
+    const box = $('#provider-models-results');
+    if (!base_url) { toast('Enter a Base URL first.'); return; }
+    detectEndpointModels({ base_url, api_key }, box, true, detectBtn);
+  });
 }
 
 function openModelSettingsModal(name) {
   const a = state.config?.agents?.[name];
   if (!a) return;
+  endpointDiscoveryState = null;
   const visionVal = a.vision === true ? 'true' : a.vision === false ? 'false' : 'auto';
   const effortVal = a.reasoning_effort || 'auto';
+  const isCustom = Boolean(a.secret_ref);
   showModal(`Configure ${name}`, `
     <p class="quiet" style="font-size:12px;margin-bottom:14px">Customise capabilities &amp; limits for <strong>${esc(name)}</strong> (<code>${esc(a.adapter)}</code>). Leave blank/Auto for smart defaults with automatic provider fallbacks.</p>
     <form id="model-settings-form" data-model-name="${esc(name)}">
@@ -2629,12 +2760,23 @@ function openModelSettingsModal(name) {
         <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" value="${a.max_output_tokens || ''}" placeholder="auto (32768 build / 16384 review)"></label>
       </div>
       <label class="field"><span>Max tool turns per run</span><input name="max_turns" type="number" min="0" max="200" value="${a.max_turns || ''}" placeholder="auto (64 default, up to 200)"></label>
+      ${isCustom ? `<div class="field" style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
+        <div class="between" style="margin-bottom:4px"><span>Detected endpoint models (hide / unhide)</span><button type="button" class="small subtle" id="detect-settings-models">Detect models</button></div>
+        <div id="settings-models-results"><p class="muted" style="font-size:11px">Click Detect models to query this endpoint's <code>/models</code> list and hide or unhide models.</p></div>
+      </div>` : ''}
       <div class="flex" style="margin-top:12px;justify-content:flex-end">
         <button type="button" class="small ghost" data-action="close-modal">Cancel</button>
         <button type="submit" class="primary small">Save settings</button>
       </div>
     </form>
   `);
+  if (isCustom) {
+    const detectBtn = $('#detect-settings-models');
+    detectBtn?.addEventListener('click', () => {
+      const box = $('#settings-models-results');
+      detectEndpointModels({ name }, box, false, detectBtn);
+    });
+  }
 }
 
 async function handleAction(el) {

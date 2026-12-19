@@ -1405,3 +1405,60 @@ dialog#modal.modal-wide {
     filter: drop-shadow(0 0 13px color-mix(in srgb, var(--node-color, #60a5fa) 75%, transparent));
   }
 }
+
+.endpoint-models-box {
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 10px;
+  margin-top: 8px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.02));
+}
+.endpoint-models-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.endpoint-models-toolbar input[type="search"] {
+  flex: 1;
+  min-width: 140px;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.endpoint-models-list {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.endpoint-model-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  border: 1px solid transparent;
+}
+.endpoint-model-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--rule);
+}
+.endpoint-model-item.is-hidden {
+  opacity: 0.52;
+}
+.endpoint-model-item label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.endpoint-model-item code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

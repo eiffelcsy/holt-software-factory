@@ -1072,6 +1072,85 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(json!(true))
         }
+        "list_endpoint_models" => {
+            let config = MachineConfig::load(&core.home)?;
+            let (base_url, api_key) = if let Some(name) =
+                p["name"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            {
+                let agent = config.agents.get(name).context("unknown connection")?;
+                let reference = agent
+                    .secret_ref
+                    .as_deref()
+                    .context("only custom API connections support endpoint model discovery")?;
+                let decoded_url = decode_secret_ref_endpoint(reference)?;
+                let (service, account) = reference
+                    .split_once('/')
+                    .context("invalid Keychain reference")?;
+                let key = crate::keychain::get(service, account).unwrap_or_default();
+                (decoded_url, key)
+            } else {
+                let raw_url = p["base_url"]
+                    .as_str()
+                    .or_else(|| p["endpoint"].as_str())
+                    .context("base URL is required")?;
+                let endpoint = custom_endpoint(raw_url)?;
+                let key = p["api_key"].as_str().unwrap_or("").trim().to_string();
+                (endpoint, key)
+            };
+            let models_url = models_endpoint_url(&base_url)?;
+            let endpoint_key = normalize_endpoint_key(&base_url);
+            let models = fetch_endpoint_models(&models_url, &api_key)?;
+            let hidden = config
+                .hidden_models
+                .get(&endpoint_key)
+                .cloned()
+                .unwrap_or_default();
+            Ok(json!({
+                "endpoint_key": endpoint_key,
+                "models_url": models_url,
+                "models": models,
+                "hidden": hidden,
+            }))
+        }
+        "set_endpoint_hidden_models" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut config = MachineConfig::load(&core.home)?;
+            let endpoint_key = if let Some(name) =
+                p["name"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            {
+                let agent = config.agents.get(name).context("unknown connection")?;
+                let reference = agent
+                    .secret_ref
+                    .as_deref()
+                    .context("only custom API connections support hidden models")?;
+                normalize_endpoint_key(&decode_secret_ref_endpoint(reference)?)
+            } else {
+                let raw_key = required(p, "endpoint_key")?.trim();
+                normalize_endpoint_key(raw_key)
+            };
+            let mut hidden: Vec<String> = p["hidden"]
+                .as_array()
+                .context("hidden must be an array")?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                .collect();
+            hidden.sort();
+            hidden.dedup();
+            if hidden.is_empty() {
+                config.hidden_models.remove(&endpoint_key);
+            } else {
+                config.hidden_models.insert(endpoint_key.clone(), hidden.clone());
+            }
+            config.save(&core.home)?;
+            core.notify();
+            Ok(json!({
+                "endpoint_key": endpoint_key,
+                "hidden": hidden,
+            }))
+        }
         "test_custom_model" => {
             let id = required(p, "name")?;
             let config = MachineConfig::load(&core.home)?;
@@ -4351,6 +4430,136 @@ pub fn managed_project(repo: &Path) -> Result<Option<String>> {
         .map(|(name, _)| name))
 }
 
+fn decode_secret_ref_endpoint(reference: &str) -> Result<String> {
+    let (service, _) = reference
+        .split_once('/')
+        .context("secret reference must be service/account")?;
+    let encoded = service
+        .strip_prefix("dev.holt.custom.")
+        .context("invalid custom connection")?;
+    let encoded = encoded.strip_prefix("v2.").unwrap_or(encoded);
+    ensure!(encoded.len() % 2 == 0, "invalid custom endpoint encoding");
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let url = String::from_utf8(bytes)?;
+    custom_endpoint(&url)
+}
+
+fn normalize_endpoint_key(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/chat/completions")
+        .or_else(|| trimmed.strip_suffix("/models"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn models_endpoint_url(chat_or_base: &str) -> Result<String> {
+    let base = normalize_endpoint_key(chat_or_base);
+    let mut url = url::Url::parse(&base).context("invalid endpoint URL")?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && is_loopback);
+    ensure!(
+        scheme_ok && url.host().is_some(),
+        "endpoint must be HTTPS (or http://localhost / 127.0.0.1 for local servers)"
+    );
+    let path = url.path().trim_end_matches('/');
+    let next_path = if path.is_empty() {
+        "/v1/models".to_string()
+    } else if path.ends_with("/models") {
+        path.to_string()
+    } else {
+        format!("{path}/models")
+    };
+    url.set_path(&next_path);
+    Ok(url.to_string())
+}
+
+fn parse_models_response(body: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let collect_arr = |arr: &[Value], out: &mut Vec<String>| {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let t = s.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            } else if let Some(s) = item["id"].as_str().or_else(|| item["name"].as_str()) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+        }
+    };
+    if let Some(arr) = val["data"].as_array() {
+        collect_arr(arr, &mut out);
+    } else if let Some(arr) = val["models"].as_array() {
+        collect_arr(arr, &mut out);
+    } else if let Some(arr) = val.as_array() {
+        collect_arr(arr, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn fetch_endpoint_models(models_url: &str, api_key: &str) -> Result<Vec<String>> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let cfg_path = std::env::temp_dir().join(format!(
+        "holt-models-{}-{}.cfg",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let mut f = std::fs::File::create(&cfg_path)?;
+    std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))?;
+    if !api_key.is_empty() && api_key != "local-no-key" {
+        writeln!(f, "header = \"Authorization: Bearer {api_key}\"")?;
+    }
+    writeln!(f, "header = \"Accept: application/json\"")?;
+    drop(f);
+    let output = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-w",
+            "\n__HOLT_HTTP_STATUS__:%{http_code}",
+            "--config",
+            cfg_path.to_str().context("curl config path")?,
+            models_url,
+        ])
+        .output();
+    let _ = std::fs::remove_file(&cfg_path);
+    let out = output.context("failed to run curl for model discovery")?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (body, status_str) = stdout
+        .rsplit_once("\n__HOLT_HTTP_STATUS__:")
+        .unwrap_or((stdout.as_ref(), "0"));
+    let status: u16 = status_str.trim().parse().unwrap_or(0);
+    if status >= 400 || (!out.status.success() && status == 0) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = if !body.trim().is_empty() {
+            body.trim().chars().take(240).collect::<String>()
+        } else {
+            stderr.trim().chars().take(240).collect::<String>()
+        };
+        anyhow::bail!("Could not fetch models from {models_url} (HTTP {status}): {detail}");
+    }
+    Ok(parse_models_response(body.trim()))
+}
+
 fn custom_endpoint(input: &str) -> Result<String> {
     let mut url = url::Url::parse(input.trim()).context("invalid base URL")?;
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
@@ -4483,5 +4692,33 @@ mod price_tests {
         let config = MachineConfig::load(home.path()).unwrap();
         assert_eq!(config.agents["ds"].adapter, "holt-agent-api");
         assert_eq!(config.agents["oc"].adapter, "holt-agent-api");
+    }
+    #[test]
+    fn endpoint_models_url_and_response_parser_support_openai_and_ollama() {
+        assert_eq!(
+            models_endpoint_url("https://api.deepseek.com/v1").unwrap(),
+            "https://api.deepseek.com/v1/models"
+        );
+        assert_eq!(
+            models_endpoint_url("https://api.example.com/v1/chat/completions").unwrap(),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            models_endpoint_url("http://localhost:11434").unwrap(),
+            "http://localhost:11434/v1/models"
+        );
+        assert_eq!(
+            parse_models_response(r#"{"data":[{"id":"muse-glimmer-1.5"},{"id":"deepseek-chat"},{"id":"muse-glimmer-1.5"}]}"#),
+            vec!["deepseek-chat", "muse-glimmer-1.5"]
+        );
+        assert_eq!(
+            parse_models_response(r#"{"models":[{"name":"llama3:8b"},{"name":"muse:latest"}]}"#),
+            vec!["llama3:8b", "muse:latest"]
+        );
+        assert_eq!(
+            parse_models_response(r#"["model-b","model-a"]"#),
+            vec!["model-a", "model-b"]
+        );
+        assert!(models_endpoint_url("http://remote.example.com/v1").is_err());
     }
 }

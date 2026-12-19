@@ -510,6 +510,9 @@ pub struct MachineConfig {
     pub runners: BTreeMap<String, Runner>,
     pub devices: BTreeMap<String, Device>,
     pub autonomy: Autonomy,
+    /// Per-endpoint list of model IDs the owner chose to hide from custom endpoint pickers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_models: BTreeMap<String, Vec<String>>,
 }
 /// Who may start which runs automatically (SPEC §7.9).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
