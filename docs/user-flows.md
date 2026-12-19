@@ -29,7 +29,7 @@ On first launch the app opens **Welcome**, three steps in order (or use the CLI)
 1. **Foreman.** One button (`holt foreman install`) starts it as a launchd or systemd service.
 2. **Models.** Pick the **brain** (your frontier subscription: plans, direction, research) and the **muscle**
    (a cheap API model: builds and repairs), and who reviews each step. Add a coding CLI (`claude`, `codex`, `gemini`, `agy`); sign in through its own login, which Holt
-   never sees. Or **Add API provider**: an OpenAI-compatible endpoint run through `opencode`, its key kept in
+   never sees. Or **Add API provider**: an OpenAI-compatible endpoint run through Holt's built-in `holt-agent-api` runner, its key kept in
    Keychain, with an optional price per million tokens for dollar cost.
 3. **Project.** Opens Add project (flow 2).
 

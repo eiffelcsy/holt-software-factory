@@ -1,4 +1,4 @@
-//! Native direct OpenAI-compatible API runner (replaces external opencode CLI overhead).
+//! Native direct OpenAI-compatible API runner.
 //! The API key stays in macOS Keychain; the foreman passes it in-memory as HOLT_CUSTOM_API_KEY
 //! and this binary sends it directly to the user's configured HTTPS endpoint with zero third-party
 //! proxies, zero telemetry, and <50ms startup.
@@ -72,7 +72,7 @@ fn command(v: &Value) -> Result<Value> {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.to_str().map(String::from))
-        .unwrap_or_else(|| "holt-agent-opencode".to_string());
+        .unwrap_or_else(|| "holt-agent-api".to_string());
 
     let argv = vec![
         exe,
@@ -1426,7 +1426,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Normalize either native Holt events (passed straight through) or legacy opencode JSONL events.
+/// Normalize native Holt events (passed straight through) and legacy JSONL events.
 fn parse(v: &Value, ended: &mut Option<bool>) -> Vec<Value> {
     if v["t"].is_string() {
         if v["t"] == "done" {

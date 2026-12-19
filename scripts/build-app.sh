@@ -9,7 +9,7 @@ bundle="$package_dir/Holt.app"
 app="$bundle/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/bin"
 cp app/src-tauri/target/release/holt-ui "$app/MacOS/Holt"
-for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-agent-antigravity holt-agent-opencode holt-host-github holt-notify-macos; do
+for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-agent-antigravity holt-agent-api holt-host-github holt-notify-macos; do
     cp "target/release/$binary" "$app/Resources/bin/$binary"
 done
 cp app/src-tauri/icons/icon.png "$app/Resources/icon.png"
@@ -37,6 +37,7 @@ install="$HOME/Applications/Holt.app"
 if test -e "$install/Contents/Info.plist"; then
     identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$install/Contents/Info.plist")
     test "$identifier" = dev.holt.app || { printf 'Another app already exists at %s\n' "$install" >&2; exit 1; }
+    rm -rf "$install"
 fi
 ditto --noextattr --norsrc "$bundle" "$install"
 xattr -cr "$install"

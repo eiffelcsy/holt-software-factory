@@ -848,10 +848,10 @@ Branch catch-up (owner fix): rebase every reused branch onto `main` before a bui
 Bundled adapters (S): a bare adapter name resolves next to the `holt` binary before PATH, so a foreman installed
 from a terminal still finds the app's adapters. Paths and names with no sibling keep PATH lookup.
 
-Opencode, dollar cost and the owner loop (M): owner-defined API connections run through the `opencode` CLI
-(`holt-agent-opencode`), replacing Holt's own chat-completions tool loop. The stored connection and Keychain key are
-unchanged; opencode gets the key from the worker's environment and a per-run config whose permissions allow edits
-only on write stages and shell only for the step's allowlist. A connection may carry `price: {input, output}` (USD
+Direct API runner, dollar cost and the owner loop (M): owner-defined API connections run through Holt's built-in
+OpenAI-compatible runner (`holt-agent-api`, migrating legacy `holt-agent-custom` and `holt-agent-opencode` names on
+load). The stored connection and Keychain key are unchanged; `holt-agent-api` gets the key from the worker's
+environment and enforces permissions allowing edits only on write stages and shell only for the step's allowlist. A connection may carry `price: {input, output}` (USD
 per million tokens); the owner's price wins over a reported cost, and every usage row keeps `cost_usd`. API accounts
 show "Pay-as-you-go · $X this month" instead of an allowance. Claude limits are read with `claude -p /usage`, a
 local command with no model call. The app nav follows the owner loop (§13); Setup becomes Welcome and Settings.

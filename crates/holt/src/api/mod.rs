@@ -904,7 +904,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             config.agents.insert(
                 id.clone(),
                 crate::config::Agent {
-                    adapter: "holt-agent-opencode".into(),
+                    adapter: "holt-agent-api".into(),
                     accounts: vec![account_name.clone()],
                     enabled: true,
                     secret_ref: Some(reference),
@@ -4391,14 +4391,15 @@ mod price_tests {
         assert!(stages(&json!({})).is_err());
     }
     #[test]
-    fn old_custom_connections_load_as_opencode() {
+    fn old_custom_and_opencode_connections_load_as_api() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.yaml"),
-            "agents:\n  ds: {adapter: holt-agent-custom, accounts: [k], secret_ref: r}\naccounts:\n  k: {windows: [1d]}\n",
+            "agents:\n  ds: {adapter: holt-agent-custom, accounts: [k], secret_ref: r}\n  oc: {adapter: holt-agent-opencode, accounts: [k], secret_ref: r2}\naccounts:\n  k: {windows: [1d]}\n",
         )
         .unwrap();
         let config = MachineConfig::load(home.path()).unwrap();
-        assert_eq!(config.agents["ds"].adapter, "holt-agent-opencode");
+        assert_eq!(config.agents["ds"].adapter, "holt-agent-api");
+        assert_eq!(config.agents["oc"].adapter, "holt-agent-api");
     }
 }

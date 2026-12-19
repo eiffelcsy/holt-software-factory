@@ -656,10 +656,13 @@ impl MachineConfig {
             return Ok(Self::default());
         }
         let mut c: Self = serde_yaml_ng::from_str(&std::fs::read_to_string(p)?)?;
-        // Custom connections now run through opencode; the stored connection is unchanged.
+        // Custom API connections run through holt-agent-api; migrate legacy adapter names on load.
         for agent in c.agents.values_mut() {
-            if agent.adapter == "holt-agent-custom" {
-                agent.adapter = "holt-agent-opencode".into();
+            if matches!(
+                agent.adapter.as_str(),
+                "holt-agent-custom" | "holt-agent-opencode"
+            ) {
+                agent.adapter = "holt-agent-api".into();
             }
         }
         c.validate()?;

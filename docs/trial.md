@@ -119,9 +119,10 @@ Open Models → **Custom model** and enter:
 - the API key.
 
 The key is stored in your login macOS Keychain. Holt's YAML contains only a Keychain locator. Runs go through
-the `opencode` CLI (`brew install opencode`), which reads the key from the worker's environment. Read-only stages
+Holt's built-in `holt-agent-api` runner, which reads the key from the worker's environment and talks directly to
+your configured HTTPS OpenAI-compatible endpoint. Read-only stages
 deny edits; builds allow edits and only the step's shell allowlist; web fetch and paths outside the worktree are
-denied. The API sees the prompt and the repository files opencode reads; review the endpoint before routing private
+denied. The API sees the prompt and the repository files `holt-agent-api` reads; review the endpoint before routing private
 code there. A new connection runs only the stages it is routed to (build when unrouted); **Edit** on its row ticks
 which stages it may run and sets an optional price (USD per million input and output tokens) that gives each run a
 dollar cost. The connection dialog can assign build or build/review routes,

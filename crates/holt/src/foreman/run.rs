@@ -757,7 +757,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         "rebase conflict",
         "work log",
         "formatter failed",
-        "opencode stopped before finishing",
+        "api runner stopped before finishing",
         "Broken pipe",
     ]
     .iter()

@@ -846,7 +846,7 @@ mod tests {
         let mut machine: MachineConfig = serde_json::from_value(serde_json::json!({
             "agents": {
                 "antigravity": {"adapter": "antigravity", "accounts": ["agy-sub"]},
-                "deepseek": {"adapter": "opencode", "accounts": ["ds-api"], "stages": ["build", "review"]}
+                "deepseek": {"adapter": "holt-agent-api", "accounts": ["ds-api"], "stages": ["build", "review"]}
             },
             "accounts": {
                 "agy-sub": {"windows": ["5h"], "guess": {"5h": 2000000}},

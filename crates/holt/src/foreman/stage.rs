@@ -2454,7 +2454,7 @@ mod schema_tests {
         let machine: crate::config::MachineConfig = serde_json::from_value(serde_json::json!({
             "agents": {
                 "claude": {"adapter": "holt-agent-claude", "accounts": ["sub"]},
-                "deepseek": {"adapter": "holt-agent-opencode", "accounts": ["key"]}
+                "deepseek": {"adapter": "holt-agent-api", "accounts": ["key"]}
             },
             "accounts": {"sub": {"windows": ["5h"]}, "key": {"windows": ["5h"]}}
         }))
