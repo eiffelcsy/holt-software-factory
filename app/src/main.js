@@ -4,6 +4,47 @@ const invoke = (...args) => window.__TAURI__.core.invoke(...args);
 const api = (method, params = {}) => invoke('api', { method, params });
 const $ = s => document.querySelector(s);
 
+const APPEARANCE_KEY = 'holt.appearance.v1';
+const DEFAULT_APPEARANCE = { preset: 'temple', customUrl: '', panelBlur: 14, mainBlur: 8, tint: 62 };
+function loadAppearance() {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(APPEARANCE_KEY) : null;
+    return { ...DEFAULT_APPEARANCE, ...(raw ? JSON.parse(raw) : {}) };
+  } catch {
+    return { ...DEFAULT_APPEARANCE };
+  }
+}
+function saveAppearance(cfg) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(APPEARANCE_KEY, JSON.stringify(cfg));
+  } catch {}
+}
+function getAppearanceLabel() {
+  const ap = loadAppearance();
+  const names = { temple: 'Greek Temple', stone: 'Aged Stone', umber: 'Dark Umber', solid: 'Solid Dark', custom: 'Custom image' };
+  return `${names[ap.preset] || 'Greek Temple'} · ${ap.panelBlur}px`;
+}
+function applyAppearance(cfg = loadAppearance()) {
+  if (typeof document === 'undefined' || !document.body || !document.documentElement) return;
+  const root = document.documentElement;
+  if (cfg.preset === 'solid') {
+    document.body.classList.remove('has-wallpaper');
+    root.style.removeProperty('--holt-wallpaper');
+    return;
+  }
+  const map = {
+    temple: 'url(assets/temple-bg.jpg)',
+    stone: 'linear-gradient(160deg,#1b1713 0%,#2b241d 55%,#16120e 100%)',
+    umber: 'linear-gradient(160deg,#18100b 0%,#2f1f14 55%,#130d09 100%)',
+    custom: cfg.customUrl ? `url("${cfg.customUrl}")` : 'url(assets/temple-bg.jpg)',
+  };
+  document.body.classList.add('has-wallpaper');
+  root.style.setProperty('--holt-wallpaper', map[cfg.preset] || map.temple);
+  root.style.setProperty('--glass-blur', `${Number(cfg.panelBlur ?? 14)}px`);
+  root.style.setProperty('--main-blur', `${Number(cfg.mainBlur ?? 8)}px`);
+  root.style.setProperty('--glass-alpha', `${Math.max(0.2, Math.min(0.92, Number(cfg.tint ?? 62) / 100)).toFixed(2)}`);
+}
+
 const icons = {
   factory: '<rect x="3" y="3" width="6" height="6"/><rect x="15" y="3" width="6" height="6"/><rect x="3" y="15" width="6" height="6"/><rect x="15" y="15" width="6" height="6"/><path d="M9 6h6M6 9v6m12-6v6M9 18h6"/>',
   next: '<path d="m12 3 9 9-9 9-9-9 9-9Z"/><path d="M8 12h8m-3-3 3 3-3 3"/>',
@@ -1932,6 +1973,13 @@ function renderModels() {
             <span class="mono ${vc.enabled ? 'quiet' : 'muted'}">${esc(vcLabel)}</span>
             <span class="mono muted">API</span>
             <div class="model-actions"><button type="button" class="small subtle" data-action="configure-voice">${vc.enabled ? 'Configure' : 'Connect'}</button></div>
+          </div>
+          <div class="model-row">
+            <span class="letter">A</span>
+            <div><strong>Appearance</strong><small>Smoked-stone translucency, Greek temple dusk wallpaper, panel &amp; main area blur, and custom background upload.</small></div>
+            <span class="mono quiet">${esc(getAppearanceLabel())}</span>
+            <span class="mono muted">UI</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-appearance">Customize</button></div>
           </div>`;
         })()}
       </section>
@@ -3541,6 +3589,79 @@ async function handleAction(el) {
     await api('answer', { id: Number(d.need), answer: 'dismiss' });
     toast('Dismissed idea batch.');
     await refresh(true, true);
+  } else if (a === 'configure-appearance') {
+    const ap = loadAppearance();
+    const presets = [
+      ['temple', 'Greek Temple', 'url(assets/temple-bg.jpg)'],
+      ['stone', 'Aged Stone', 'linear-gradient(160deg,#1b1713 0%,#2b241d 55%,#16120e 100%)'],
+      ['umber', 'Dark Umber', 'linear-gradient(160deg,#18100b 0%,#2f1f14 55%,#130d09 100%)'],
+      ['solid', 'Solid Dark', 'linear-gradient(160deg,#1c1b1a,#242322)'],
+    ];
+    showModal('Appearance', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Customize the smoked-stone translucent background and blur while keeping Holt's sharp rectangular layout. Changes preview live.</p>
+      <div class="app-swatch-grid" style="margin-bottom:16px">
+        ${presets.map(([id, label, bg]) => `<button type="button" class="app-swatch ${ap.preset === id ? 'active' : ''}" data-ap-preset="${id}"><span class="app-swatch-thumb" style="background-image:${bg}"></span><span>${esc(label)}</span></button>`).join('')}
+      </div>
+      <div class="between" style="margin-bottom:16px;padding:10px 12px;border:1px solid var(--rule);border-radius:4px">
+        <span style="font-size:12px" class="quiet">${ap.preset === 'custom' ? 'Custom wallpaper active' : 'Upload your own background image'}</span>
+        <label class="small subtle" style="display:inline-flex;align-items:center;padding:4px 10px;border:1px solid var(--line);border-radius:4px;cursor:pointer;font-size:11px">
+          Upload image
+          <input type="file" id="ap-upload" accept="image/*" style="display:none">
+        </label>
+      </div>
+      <div class="stack" style="gap:12px">
+        <label class="field"><span class="between"><span>Panel &amp; sidebar blur</span><strong class="mono" id="ap-pblur-val">${ap.panelBlur}px</strong></span><input id="ap-pblur" type="range" min="0" max="28" value="${ap.panelBlur}"></label>
+        <label class="field"><span class="between"><span>Right main area blur</span><strong class="mono" id="ap-mblur-val">${ap.mainBlur}px</strong></span><input id="ap-mblur" type="range" min="0" max="28" value="${ap.mainBlur}"></label>
+        <label class="field"><span class="between"><span>Glass tint opacity</span><strong class="mono" id="ap-tint-val">${ap.tint}%</strong></span><input id="ap-tint" type="range" min="20" max="92" value="${ap.tint}"></label>
+      </div>
+    `, `<button type="button" class="small ghost" data-action="reset-appearance">Reset</button><button type="button" class="primary small" data-action="close-modal">Done</button>`);
+    const m = $('#modal');
+    const syncUi = (next) => {
+      saveAppearance(next);
+      applyAppearance(next);
+      m.querySelectorAll('[data-ap-preset]').forEach(el => el.classList.toggle('active', el.dataset.apPreset === next.preset));
+      const pv = m.querySelector('#ap-pblur-val'); if (pv) pv.textContent = `${next.panelBlur}px`;
+      const mv = m.querySelector('#ap-mblur-val'); if (mv) mv.textContent = `${next.mainBlur}px`;
+      const tv = m.querySelector('#ap-tint-val'); if (tv) tv.textContent = `${next.tint}%`;
+    };
+    m.querySelectorAll('[data-ap-preset]').forEach(el => {
+      el.addEventListener('click', () => syncUi({ ...loadAppearance(), preset: el.dataset.apPreset }));
+    });
+    m.querySelector('#ap-pblur')?.addEventListener('input', e => syncUi({ ...loadAppearance(), panelBlur: Number(e.target.value) }));
+    m.querySelector('#ap-mblur')?.addEventListener('input', e => syncUi({ ...loadAppearance(), mainBlur: Number(e.target.value) }));
+    m.querySelector('#ap-tint')?.addEventListener('input', e => syncUi({ ...loadAppearance(), tint: Number(e.target.value) }));
+    m.querySelector('#ap-upload')?.addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const max = 1600;
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(img.width * scale));
+          c.height = Math.max(1, Math.round(img.height * scale));
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          const dataUrl = c.toDataURL('image/jpeg', 0.8);
+          try {
+            syncUi({ ...loadAppearance(), preset: 'custom', customUrl: dataUrl });
+            toast('Custom background applied.');
+          } catch {
+            toast('Image too large to save locally — try a smaller wallpaper.', true);
+          }
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  } else if (a === 'reset-appearance') {
+    const def = { preset: 'temple', customUrl: '', panelBlur: 14, mainBlur: 8, tint: 62 };
+    saveAppearance(def);
+    applyAppearance(def);
+    $('#modal')?.close();
+    toast('Appearance reset to Greek Temple Dusk.');
+    render(true);
   } else if (a === 'configure-image-gen') {
     const info = await api('image_gen_status').catch(() => ({ provider: 'agy' }));
     const gateways = Object.entries(state.config?.agents || {}).filter(([, v]) => v?.secret_ref).map(([k]) => k);
@@ -4667,6 +4788,7 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
     }
   });
   hsObserver.observe(document.body, { childList: true, subtree: true });
+  applyAppearance();
 
   // Universal API Voice Dictation mic button for every <textarea> chatbox.
   let activeVoiceSession = null;

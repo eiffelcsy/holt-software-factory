@@ -330,10 +330,10 @@ select{background:#292722;border:1px solid var(--line);border-radius:3px;padding
 .role h2{margin:0;font-size:17px}
 .role p{font-size:11px;color:var(--muted);margin-bottom:6px}
 .role-pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;align-items:center}
-.role-pill{font-size:11.5px;min-height:32px;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:#201f1d;color:var(--quiet);display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1;text-align:center;transition:border-color .14s,background .14s,color .14s}
+.role-pill{font-size:11.5px;min-height:30px;padding:5px 10px;border:1px solid var(--line);border-radius:4px;background:rgba(32,31,29,.78);color:var(--quiet);display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1;text-align:center;transition:border-color .14s,background .14s,color .14s}
 .role-pill:hover{border-color:var(--mc,var(--quiet));color:var(--ink)}
-.role-pill.selected{background:color-mix(in srgb,var(--mc,#60a5fa) 18%,#1b1a18);color:var(--ink);border-color:var(--mc,#60a5fa);font-weight:600;box-shadow:0 0 0 1px color-mix(in srgb,var(--mc,#60a5fa) 35%,transparent)}
-.role-rank{display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;font:9.5px var(--mono);font-weight:700;line-height:1}
+.role-pill.selected{background:color-mix(in srgb,var(--mc,#60a5fa) 18%,#1b1a18);color:var(--ink);border-color:var(--mc,#60a5fa);font-weight:550;box-shadow:none}
+.role-rank{display:inline-flex;align-items:center;justify-content:center;padding:2px 5px;border-radius:2px;font:9.5px var(--mono);font-weight:700;line-height:1}
 .model-row{display:grid;grid-template-columns:29px minmax(0,1fr) 150px 52px auto;gap:16px;align-items:center;padding:18px 22px;border-bottom:1px solid var(--rule)}
 .model-row:last-child{border:0}
 .model-row strong{font-size:12px;font-weight:500}
@@ -520,7 +520,7 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
   gap: 6px;
   font-size: 11px;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: rgba(96, 165, 250, 0.14);
   border: 1px solid rgba(96, 165, 250, 0.3);
   color: var(--ink);
@@ -786,7 +786,7 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  border-radius: 999px;
+  border-radius: 3px;
   border: 1px solid var(--line);
   background: #1d1c1a;
   font-size: 10.5px;
@@ -971,7 +971,7 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
 .legend-item {
   cursor: pointer;
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: 3px;
   transition: background 120ms ease, opacity 120ms ease;
 }
 .legend-item.is-hovered-model {
@@ -1002,7 +1002,7 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
   align-items: center;
   gap: 6px;
   padding: 4px 9px;
-  border-radius: 999px;
+  border-radius: 4px;
   font-size: 11px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.03);
@@ -1092,8 +1092,8 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
 }
 .stage-bar {
   display: flex;
-  height: 7px;
-  border-radius: 999px;
+  height: 6px;
+  border-radius: 2px;
   background: var(--rule);
   overflow: hidden;
   gap: 1px;
@@ -1437,8 +1437,8 @@ dialog#modal.modal-wide {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: 3px;
   font: 500 11px var(--mono);
   color: var(--mc, #d6d3cb);
   background: color-mix(in srgb, var(--mc, #a3a3a3) 14%, transparent);
@@ -1613,11 +1613,11 @@ dialog#modal.modal-wide {
 .hs.hs-compact .hs-trigger {
   height: 29px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: 4px;
   font-size: 11.5px;
   gap: 7px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.02)), rgba(28, 27, 24, 0.9);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 8px rgba(0, 0, 0, 0.24);
+  background: rgba(28, 25, 22, 0.85);
+  box-shadow: none;
 }
 .hs-dot {
   width: 7px;
@@ -1781,4 +1781,175 @@ dialog#modal.modal-wide {
 @keyframes voice-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
   50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Smoked-Stone Translucent Skin (Greek Temple Dusk & custom wallpapers)
+   Preserves Holt's exact sharp rectangular geometry (4px/6px/3px, 1px rules).
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --glass-blur: 14px;
+  --main-blur: 8px;
+  --glass-alpha: 0.62;
+  --holt-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.has-wallpaper,
+html:has(body.has-wallpaper) {
+  background: #16110d;
+}
+body.has-wallpaper {
+  --rule: rgba(214, 192, 158, 0.16);
+  --line: rgba(214, 192, 158, 0.27);
+  --muted: #9e9383;
+  --quiet: #c0b5a3;
+  --ink: #e8e1d5;
+  --panel: rgba(28, 22, 17, var(--glass-alpha));
+  --lift: rgba(46, 36, 27, min(0.92, calc(var(--glass-alpha) + 0.16)));
+  --base: rgba(20, 15, 11, var(--glass-alpha));
+}
+body.has-wallpaper::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: #16110d;
+  background-image:
+    linear-gradient(180deg, rgba(16, 12, 9, 0.34) 0%, rgba(16, 12, 9, 0.22) 50%, rgba(16, 12, 9, 0.46) 100%),
+    var(--holt-wallpaper, url(assets/temple-bg.jpg));
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+body.has-wallpaper .app {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+body.has-wallpaper .sidebar {
+  background: rgba(20, 16, 12, min(0.94, calc(var(--glass-alpha) * 1.06)));
+  backdrop-filter: blur(var(--glass-blur)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(112%);
+  border-right-color: var(--rule);
+}
+/* Right-side main area blurs directly over the wallpaper as well */
+body.has-wallpaper .shell {
+  background: rgba(18, 14, 10, calc(var(--glass-alpha) * 0.28));
+  backdrop-filter: blur(var(--main-blur)) saturate(108%);
+  -webkit-backdrop-filter: blur(var(--main-blur)) saturate(108%);
+}
+body.has-wallpaper .topbar {
+  background: rgba(22, 17, 13, min(0.94, calc(var(--glass-alpha) * 0.96)));
+  backdrop-filter: blur(var(--glass-blur)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(112%);
+  border-bottom-color: var(--rule);
+}
+body.has-wallpaper .panel,
+body.has-wallpaper .term-drawer,
+body.has-wallpaper .bottom-bar,
+body.has-wallpaper .hs-menu {
+  background: rgba(28, 22, 17, var(--glass-alpha));
+  backdrop-filter: blur(var(--glass-blur)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(112%);
+  border-color: var(--rule);
+  transition: border-color 180ms var(--holt-ease), background 180ms var(--holt-ease);
+}
+body.has-wallpaper .panel:hover {
+  border-color: rgba(214, 192, 158, 0.26);
+}
+body.has-wallpaper .navbtn.active {
+  background: rgba(214, 192, 158, 0.11);
+  border-color: var(--rule);
+  color: var(--ink);
+}
+body.has-wallpaper .navbtn:hover {
+  background: rgba(214, 192, 158, 0.06);
+}
+body.has-wallpaper .project,
+body.has-wallpaper .subtle {
+  background: rgba(32, 25, 19, calc(var(--glass-alpha) * 0.85));
+  border-color: var(--rule);
+}
+body.has-wallpaper button.primary {
+  background: var(--ink);
+  color: #1c1611;
+  border-color: var(--ink);
+}
+body.has-wallpaper button.primary:hover {
+  background: #f4eee4;
+  border-color: #f4eee4;
+}
+body.has-wallpaper dialog {
+  background: rgba(24, 19, 14, min(0.95, calc(var(--glass-alpha) + 0.24)));
+  backdrop-filter: blur(calc(var(--glass-blur) + 4px)) saturate(114%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 4px)) saturate(114%);
+  border-color: var(--line);
+}
+body.has-wallpaper .modal-head,
+body.has-wallpaper .modal-foot {
+  background: rgba(20, 15, 11, 0.65);
+  border-color: var(--rule);
+}
+body.has-wallpaper input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+body.has-wallpaper textarea,
+body.has-wallpaper select {
+  background: rgba(16, 12, 9, 0.5);
+  border-color: var(--line);
+  color: var(--ink);
+}
+body.has-wallpaper .factory-bar .tabs button.active {
+  border-bottom-color: var(--ink);
+}
+body.has-wallpaper .voice-mic-btn {
+  background: rgba(20, 15, 11, 0.78);
+  border-color: var(--line);
+}
+
+/* Crisp, restrained architectural motion */
+@keyframes holtFadeSettle {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+main > *,
+.factory-layout > .workspace > .panel,
+.feature-row {
+  animation: holtFadeSettle 210ms var(--holt-ease) both;
+}
+button,
+.navbtn,
+.tabs button,
+.feature-row,
+.rail-item {
+  transition: background 150ms var(--holt-ease), border-color 150ms var(--holt-ease), color 150ms var(--holt-ease), transform 120ms var(--holt-ease);
+}
+
+/* Appearance modal swatches */
+.app-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.app-swatch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+  cursor: pointer;
+  text-align: left;
+  font-size: 11px;
+  color: var(--quiet);
+}
+.app-swatch:hover { border-color: var(--line); color: var(--ink); }
+.app-swatch.active { border-color: var(--ink); color: var(--ink); }
+.app-swatch-thumb {
+  height: 44px;
+  width: 100%;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background-size: cover;
+  background-position: center;
 }
