@@ -1907,6 +1907,34 @@ function renderModels() {
           </div>
         </div>`;
       }).join('') || '<div class="empty">No models connected yet. Add a CLI preset below or connect an OpenAI-compatible API.</div>'}</section>
+      <div class="between section-space" style="margin-bottom:12px"><h2 style="font-size:14px">Voice &amp; Image APIs</h2><span class="mono muted" style="font-size:11px">Optional media backends</span></div>
+      <section class="panel">
+        ${(() => {
+          const ig = state.config?.image_gen || {};
+          const igApi = ig.provider === 'api';
+          const igLabel = igApi
+            ? `${ig.model || 'gpt-image-1'}${ig.agent ? ` via ${ig.agent}` : ''}`
+            : 'Antigravity (agy) · built-in';
+          const vc = state.config?.voice || {};
+          const vcLabel = vc.enabled
+            ? `${vc.model || 'whisper-1'}${vc.agent ? ` via ${vc.agent}` : ''}`
+            : 'Not connected';
+          return `<div class="model-row">
+            <span class="letter">I</span>
+            <div><strong>Image Generation</strong><small>Used by <code>generate_image</code> for hero art, wallpapers &amp; illustrations.</small></div>
+            <span class="mono ${igApi ? 'quiet' : 'muted'}">${esc(igLabel)}</span>
+            <span class="mono muted">${igApi ? 'API' : 'CLI'}</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-image-gen">Configure</button></div>
+          </div>
+          <div class="model-row">
+            <span class="letter">V</span>
+            <div><strong>Voice Dictation</strong><small>Adds an API mic button to every chatbox (Whisper-compatible <code>/audio/transcriptions</code>).</small></div>
+            <span class="mono ${vc.enabled ? 'quiet' : 'muted'}">${esc(vcLabel)}</span>
+            <span class="mono muted">API</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-voice">${vc.enabled ? 'Configure' : 'Connect'}</button></div>
+          </div>`;
+        })()}
+      </section>
       ${unconnected.length ? `<div class="between section-space" style="margin-bottom:12px"><h2 style="font-size:14px">Available CLI presets</h2></div><section class="panel">${unconnected.map(p => `<div class="model-row"><span class="letter">${p.label[0]}</span><div><strong>${p.label}</strong><small>${p.detail}</small></div><span class="mono muted">Not connected</span><span></span><button type="button" class="small subtle" data-action="connect-preset" data-preset="${p.name}">Add</button></div>`).join('')}</section>` : ''}`;
 }
 
@@ -3513,6 +3541,86 @@ async function handleAction(el) {
     await api('answer', { id: Number(d.need), answer: 'dismiss' });
     toast('Dismissed idea batch.');
     await refresh(true, true);
+  } else if (a === 'configure-image-gen') {
+    const info = await api('image_gen_status').catch(() => ({ provider: 'agy' }));
+    const gateways = Object.entries(state.config?.agents || {}).filter(([, v]) => v?.secret_ref).map(([k]) => k);
+    showModal('Image Generation', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Choose which backend Holt uses when workers call <code>generate_image</code>.</p>
+      <label class="field"><span>Provider</span>
+        <select name="provider">
+          <option value="agy" ${info.provider !== 'api' ? 'selected' : ''}>Antigravity (agy) — built-in default</option>
+          <option value="api" ${info.provider === 'api' ? 'selected' : ''}>OpenAI-compatible API (/images/generations)</option>
+        </select>
+      </label>
+      <div class="grid2" style="gap:10px">
+        <label class="field"><span>Reuse connected gateway (optional)</span>
+          <select name="agent">
+            <option value="">Standalone endpoint below</option>
+            ${gateways.map(g => `<option value="${esc(g)}" ${info.agent === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field"><span>Model</span><input name="model" value="${esc(info.model || '')}" placeholder="gpt-image-1"></label>
+      </div>
+      <div class="grid2" style="gap:10px">
+        <label class="field"><span>Base URL (optional if reusing gateway)</span><input name="base_url" value="${esc(info.base_url || '')}" placeholder="https://api.openai.com/v1"></label>
+        <label class="field"><span>Size</span>
+          <select name="size">
+            ${['1024x1024', '1536x1024', '1024x1536', '1792x1024'].map(sz => `<option value="${sz}" ${(info.size || '1024x1024') === sz ? 'selected' : ''}>${sz}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="field"><span>API Key ${info.has_key ? '<small class="muted">(saved in Keychain — leave blank to keep)</small>' : '<small class="muted">(optional if reusing gateway)</small>'}</span><input name="api_key" type="password" placeholder="${info.has_key ? '••••••••' : 'sk-…'}"></label>
+    `, `<button type="button" class="small" data-action="close-modal">Cancel</button><button type="button" class="primary small" data-action="save-image-gen">Save</button>`);
+  } else if (a === 'save-image-gen') {
+    const f = $('#modal');
+    await api('save_image_gen_config', {
+      provider: f.querySelector('[name="provider"]')?.value || 'agy',
+      agent: f.querySelector('[name="agent"]')?.value || '',
+      base_url: f.querySelector('[name="base_url"]')?.value || '',
+      model: f.querySelector('[name="model"]')?.value || '',
+      size: f.querySelector('[name="size"]')?.value || '1024x1024',
+      api_key: f.querySelector('[name="api_key"]')?.value || '',
+    });
+    f.close();
+    toast('Saved image generation settings.');
+    await refresh(true, true);
+  } else if (a === 'configure-voice') {
+    const info = await api('voice_status').catch(() => ({ enabled: false }));
+    const gateways = Object.entries(state.config?.agents || {}).filter(([, v]) => v?.secret_ref).map(([k]) => k);
+    showModal('Voice Dictation API', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Connect any Whisper-compatible <code>/audio/transcriptions</code> API (OpenAI, Groq, Together, or local Whisper) to enable the mic button in every chatbox.</p>
+      <label class="field" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:12px">
+        <input type="checkbox" name="enabled" style="width:auto" ${info.enabled ? 'checked' : ''}>
+        <span>Enable Voice Dictation mic button in all chatboxes</span>
+      </label>
+      <div class="grid2" style="gap:10px">
+        <label class="field"><span>Reuse connected gateway (optional)</span>
+          <select name="agent">
+            <option value="">Standalone endpoint below</option>
+            ${gateways.map(g => `<option value="${esc(g)}" ${info.agent === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field"><span>Model</span><input name="model" value="${esc(info.model || '')}" placeholder="whisper-1 or whisper-large-v3-turbo"></label>
+      </div>
+      <div class="grid2" style="gap:10px">
+        <label class="field"><span>Base URL (optional if reusing gateway)</span><input name="base_url" value="${esc(info.base_url || '')}" placeholder="https://api.openai.com/v1"></label>
+        <label class="field"><span>Language (optional)</span><input name="language" value="${esc(info.language || '')}" placeholder="auto (or e.g. en)"></label>
+      </div>
+      <label class="field"><span>API Key ${info.has_key ? '<small class="muted">(saved in Keychain — leave blank to keep)</small>' : '<small class="muted">(optional for localhost or gateway)</small>'}</span><input name="api_key" type="password" placeholder="${info.has_key ? '••••••••' : 'sk-…'}"></label>
+    `, `<button type="button" class="small" data-action="close-modal">Cancel</button><button type="button" class="primary small" data-action="save-voice">Save</button>`);
+  } else if (a === 'save-voice') {
+    const f = $('#modal');
+    await api('save_voice_config', {
+      enabled: Boolean(f.querySelector('[name="enabled"]')?.checked),
+      agent: f.querySelector('[name="agent"]')?.value || '',
+      base_url: f.querySelector('[name="base_url"]')?.value || '',
+      model: f.querySelector('[name="model"]')?.value || '',
+      language: f.querySelector('[name="language"]')?.value || '',
+      api_key: f.querySelector('[name="api_key"]')?.value || '',
+    });
+    f.close();
+    toast('Saved Voice Dictation API settings.');
+    await refresh(true, true);
   } else if (a === 'probe-models') {
     state.agentStatuses = await api('agents_status');
     toast('Model status updated.');
@@ -4559,6 +4667,116 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
     }
   });
   hsObserver.observe(document.body, { childList: true, subtree: true });
+
+  // Universal API Voice Dictation mic button for every <textarea> chatbox.
+  let activeVoiceSession = null;
+  const micSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+  const stopVoiceSession = () => {
+    if (!activeVoiceSession) return;
+    const { recorder, stream, btn } = activeVoiceSession;
+    activeVoiceSession = null;
+    btn?.classList.remove('is-recording');
+    btn?.classList.add('is-transcribing');
+    if (btn) btn.title = 'Transcribing…';
+    if (recorder && recorder.state !== 'inactive') {
+      try { recorder.stop(); } catch {}
+    }
+    stream?.getTracks?.().forEach(t => t.stop());
+  };
+  const enhanceTextareaWithMic = (ta) => {
+    if (!ta || ta.dataset.voiceEnhanced || ta.readOnly || ta.disabled) return;
+    if (ta.closest('.voice-ta-wrap')) return;
+    ta.dataset.voiceEnhanced = '1';
+    const parent = ta.parentElement;
+    if (!parent) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'voice-ta-wrap';
+    parent.insertBefore(wrap, ta);
+    wrap.appendChild(ta);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'voice-mic-btn';
+    btn.title = 'Dictate with Voice API';
+    btn.setAttribute('aria-label', 'Dictate with Voice API');
+    btn.innerHTML = micSvg;
+    btn.addEventListener('click', async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (activeVoiceSession?.btn === btn) {
+        stopVoiceSession();
+        return;
+      }
+      if (activeVoiceSession) stopVoiceSession();
+      if (!state.config?.voice?.enabled) {
+        toast('Connect a Voice API in Models → Voice & Image APIs first.');
+        state.view = 'models';
+        render(true);
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+        toast('Microphone recording is not available in this WebView.', true);
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimePref = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
+        const recorder = mimePref ? new MediaRecorder(stream, { mimeType: mimePref }) : new MediaRecorder(stream);
+        const chunks = [];
+        recorder.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
+        recorder.onstop = async () => {
+          try {
+            const actualMime = recorder.mimeType || mimePref || 'audio/webm';
+            const ext = actualMime.includes('mp4') ? 'm4a' : actualMime.includes('ogg') ? 'ogg' : 'webm';
+            const blob = new Blob(chunks, { type: actualMime });
+            const buf = new Uint8Array(await blob.arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < buf.length; i += 0x8000) {
+              bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+            }
+            const audio_b64 = btoa(bin);
+            const res = await api('transcribe_audio', { audio_b64, filename: `recording.${ext}`, mime: actualMime });
+            const transcript = String(res?.text || '').trim();
+            if (transcript) {
+              const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+              const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : ta.value.length;
+              const before = ta.value.slice(0, start);
+              const after = ta.value.slice(end);
+              const sep = before && !/\s$/.test(before) ? ' ' : '';
+              const trail = after && !/^\s/.test(after) ? ' ' : '';
+              ta.value = `${before}${sep}${transcript}${trail}${after}`;
+              ta.dispatchEvent(new Event('input', { bubbles: true }));
+              ta.focus();
+            } else {
+              toast('No speech detected.');
+            }
+          } catch (err) {
+            toast(String(err?.message || err || 'Transcription failed'), true);
+          } finally {
+            btn.classList.remove('is-recording', 'is-transcribing');
+            btn.title = 'Dictate with Voice API';
+          }
+        };
+        activeVoiceSession = { recorder, stream, btn };
+        btn.classList.add('is-recording');
+        btn.title = 'Listening… click to stop & transcribe';
+        recorder.start();
+      } catch (err) {
+        toast(`Microphone error: ${err?.message || err}`, true);
+      }
+    });
+    wrap.appendChild(btn);
+  };
+  document.querySelectorAll('textarea').forEach(enhanceTextareaWithMic);
+  const micObserver = new MutationObserver(muts => {
+    for (const m of muts) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.tagName === 'TEXTAREA') enhanceTextareaWithMic(node);
+        else if (node.querySelectorAll) node.querySelectorAll('textarea').forEach(enhanceTextareaWithMic);
+      }
+    }
+  });
+  micObserver.observe(document.body, { childList: true, subtree: true });
 
   // Interactive per-model highlight on Usage bar graph segments and legend items.
   const applyUsageHoverModel = (model) => {

@@ -4034,6 +4034,222 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(json!({"run": run_id, "step": next_n}))
         }
+        "voice_status" => {
+            let cfg = MachineConfig::load(&core.home)?;
+            let v = &cfg.voice;
+            let gw = v.agent.as_deref().and_then(|n| cfg.agents.get(n));
+            let gw_info = gw
+                .and_then(|a| a.secret_ref.as_deref())
+                .and_then(|r| decode_secret_ref_info(r).ok());
+            let effective_url = v
+                .base_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .or_else(|| gw_info.as_ref().map(|(u, _)| u.clone()));
+            let effective_sref = v
+                .secret_ref
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| gw.and_then(|a| a.secret_ref.as_deref()));
+            let has_key = effective_sref
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(s, a)| crate::keychain::has(s, a));
+            let is_local = effective_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") || u.starts_with("http://[::1]"));
+            Ok(json!({
+                "enabled": v.enabled,
+                "agent": v.agent,
+                "base_url": v.base_url,
+                "effective_url": effective_url,
+                "model": v.model,
+                "language": v.language,
+                "has_key": has_key,
+                "ready": v.enabled && effective_url.is_some() && (has_key || is_local),
+            }))
+        }
+        "save_voice_config" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let enabled = p["enabled"].as_bool().unwrap_or(true);
+            let agent = p["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let base_url = p["base_url"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let model = p["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let language = p["language"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            if let Some(ref u) = base_url {
+                let is_local = u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") || u.starts_with("http://[::1]");
+                ensure!(u.starts_with("https://") || is_local, "Voice API URL must use https:// (or http://localhost)");
+            }
+            if p["clear_key"].as_bool().unwrap_or(false) {
+                let _ = crate::keychain::delete("dev.holt.voice", "default");
+                cfg.voice.secret_ref = None;
+            }
+            if let Some(key) = p["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                crate::keychain::set("dev.holt.voice", "default", key)?;
+                cfg.voice.secret_ref = Some("dev.holt.voice/default".into());
+            }
+            cfg.voice.enabled = enabled;
+            cfg.voice.agent = agent;
+            cfg.voice.base_url = base_url;
+            cfg.voice.model = model;
+            cfg.voice.language = language;
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(json!({"saved": true}))
+        }
+        "image_gen_status" => {
+            let cfg = MachineConfig::load(&core.home)?;
+            let ig = &cfg.image_gen;
+            let gw = ig.agent.as_deref().and_then(|n| cfg.agents.get(n));
+            let gw_info = gw
+                .and_then(|a| a.secret_ref.as_deref())
+                .and_then(|r| decode_secret_ref_info(r).ok());
+            let effective_url = ig
+                .base_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .or_else(|| gw_info.as_ref().map(|(u, _)| u.clone()));
+            let effective_sref = ig
+                .secret_ref
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| gw.and_then(|a| a.secret_ref.as_deref()));
+            let has_key = effective_sref
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(s, a)| crate::keychain::has(s, a));
+            Ok(json!({
+                "provider": if ig.provider.is_empty() { "agy" } else { ig.provider.as_str() },
+                "agent": ig.agent,
+                "base_url": ig.base_url,
+                "effective_url": effective_url,
+                "model": ig.model,
+                "size": ig.size,
+                "has_key": has_key,
+            }))
+        }
+        "save_image_gen_config" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let provider = p["provider"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| matches!(*s, "agy" | "api"))
+                .unwrap_or("agy")
+                .to_string();
+            let agent = p["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let base_url = p["base_url"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let model = p["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let size = p["size"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            if let Some(ref u) = base_url {
+                let is_local = u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") || u.starts_with("http://[::1]");
+                ensure!(u.starts_with("https://") || is_local, "Image API URL must use https:// (or http://localhost)");
+            }
+            if p["clear_key"].as_bool().unwrap_or(false) {
+                let _ = crate::keychain::delete("dev.holt.image_gen", "default");
+                cfg.image_gen.secret_ref = None;
+            }
+            if let Some(key) = p["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                crate::keychain::set("dev.holt.image_gen", "default", key)?;
+                cfg.image_gen.secret_ref = Some("dev.holt.image_gen/default".into());
+            }
+            cfg.image_gen.provider = provider;
+            cfg.image_gen.agent = agent;
+            cfg.image_gen.base_url = base_url;
+            cfg.image_gen.model = model;
+            cfg.image_gen.size = size;
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(json!({"saved": true}))
+        }
+        "transcribe_audio" => {
+            let cfg = MachineConfig::load(&core.home)?;
+            let v = &cfg.voice;
+            ensure!(v.enabled, "Voice API is not enabled. Connect it in Models → Voice & Image APIs.");
+            let gw = v.agent.as_deref().and_then(|n| cfg.agents.get(n));
+            let gw_info = gw
+                .and_then(|a| a.secret_ref.as_deref())
+                .and_then(|r| decode_secret_ref_info(r).ok());
+            let raw_base = v
+                .base_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .or_else(|| gw_info.as_ref().map(|(u, _)| u.clone()))
+                .context("Voice API base URL is not configured")?;
+            let trimmed = raw_base.trim().trim_end_matches('/');
+            let endpoint = if trimmed.ends_with("/audio/transcriptions") {
+                trimmed.to_string()
+            } else if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+                format!("{prefix}/audio/transcriptions")
+            } else if trimmed.ends_with("/v1") {
+                format!("{trimmed}/audio/transcriptions")
+            } else {
+                format!("{trimmed}/v1/audio/transcriptions")
+            };
+            let sref = v
+                .secret_ref
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| gw.and_then(|a| a.secret_ref.as_deref()));
+            let api_key = sref
+                .and_then(|r| r.split_once('/'))
+                .and_then(|(s, a)| crate::keychain::get(s, a).ok())
+                .unwrap_or_default();
+            let model = v
+                .model
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("whisper-1");
+            let audio_b64 = required(p, "audio_b64")?;
+            let audio_bytes = decode_base64_simple(audio_b64).context("invalid audio base64")?;
+            ensure!(!audio_bytes.is_empty(), "empty audio recording");
+            ensure!(audio_bytes.len() <= 25 * 1024 * 1024, "audio recording exceeds 25 MB limit");
+            let filename = p["filename"]
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains(".."))
+                .unwrap_or("recording.webm");
+            let tmp_path = std::env::temp_dir().join(format!(
+                "holt-voice-{}-{filename}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            ));
+            std::fs::write(&tmp_path, &audio_bytes)?;
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args(["-sS", "--max-time", "60", "-X", "POST", &endpoint]);
+            if !api_key.trim().is_empty() {
+                cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+            }
+            cmd.args([
+                "-F",
+                &format!("file=@{}", tmp_path.display()),
+                "-F",
+                &format!("model={model}"),
+            ]);
+            if let Some(lang) = v.language.as_deref().filter(|s| !s.trim().is_empty()) {
+                cmd.args(["-F", &format!("language={}", lang.trim())]);
+            }
+            let out = cmd.output();
+            let _ = std::fs::remove_file(&tmp_path);
+            let out = out.context("failed to invoke curl for transcription")?;
+            let body = String::from_utf8_lossy(&out.stdout);
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                anyhow::bail!("Voice transcription failed: {}", err.trim());
+            }
+            let parsed: Value = serde_json::from_str(&body)
+                .with_context(|| format!("invalid transcription response: {}", body.chars().take(240).collect::<String>()))?;
+            if let Some(msg) = parsed["error"]["message"].as_str() {
+                anyhow::bail!("Voice API error: {msg}");
+            }
+            let text = parsed["text"].as_str().unwrap_or("").trim().to_string();
+            Ok(json!({ "text": text }))
+        }
         "propose_wave" => {
             let (name, path) = project(core, p)?;
             {
@@ -4847,7 +5063,7 @@ pub fn managed_project(repo: &Path) -> Result<Option<String>> {
         .map(|(name, _)| name))
 }
 
-fn decode_secret_ref_info(reference: &str) -> Result<(String, String)> {
+pub(crate) fn decode_secret_ref_info(reference: &str) -> Result<(String, String)> {
     let (service, account) = reference
         .split_once('/')
         .context("secret reference must be service/account")?;

@@ -498,6 +498,49 @@ pub struct Irreversible {
     pub manifests: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImageGenConfig {
+    /// `"agy"` (default) uses Antigravity's built-in image generator; `"api"` calls an OpenAI-compatible `/images/generations` endpoint.
+    #[serde(default = "default_image_gen_provider")]
+    pub provider: String,
+    /// Optional connected custom gateway name to reuse its `base_url` and `secret_ref`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// Optional standalone Keychain secret_ref when not reusing a connected gateway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+}
+
+fn default_image_gen_provider() -> String {
+    "agy".into()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceConfig {
+    /// Whether API voice transcription is enabled for chatbox dictation.
+    pub enabled: bool,
+    /// Optional connected custom gateway name to reuse its `base_url` and `secret_ref`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Optional standalone Keychain secret_ref when not reusing a connected gateway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+}
+
 #[derive(Debug, Clone, serde::Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct MachineConfig {
@@ -513,6 +556,12 @@ pub struct MachineConfig {
     /// Per-endpoint list of model IDs the owner chose to hide from custom endpoint pickers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hidden_models: BTreeMap<String, Vec<String>>,
+    /// Image generation backend (`agy` default, or OpenAI-compatible `/images/generations`).
+    #[serde(default)]
+    pub image_gen: ImageGenConfig,
+    /// Voice dictation transcription API configuration (OpenAI/Groq/local Whisper-compatible).
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 /// Who may start which runs automatically (SPEC §7.9).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]

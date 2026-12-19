@@ -116,6 +116,41 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn decode_b64(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
 fn image_mime_for_path(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -1132,6 +1167,105 @@ fn exec_tool_with_media(
             };
             if let Some(parent) = out_path.parent() {
                 let _ = fs::create_dir_all(parent);
+            }
+            // If owner configured an OpenAI-compatible Image Generation API, use it first.
+            let img_provider = std::env::var("HOLT_IMAGE_GEN_PROVIDER").unwrap_or_else(|_| "agy".into());
+            if img_provider == "api" {
+                let raw_base = std::env::var("HOLT_IMAGE_GEN_URL").unwrap_or_default();
+                let api_key = std::env::var("HOLT_IMAGE_GEN_KEY").unwrap_or_default();
+                let img_model = std::env::var("HOLT_IMAGE_GEN_MODEL").unwrap_or_else(|_| "gpt-image-1".into());
+                let img_size = std::env::var("HOLT_IMAGE_GEN_SIZE").unwrap_or_else(|_| "1024x1024".into());
+                if !raw_base.trim().is_empty() {
+                    let trimmed = raw_base.trim().trim_end_matches('/');
+                    let endpoint = if trimmed.ends_with("/images/generations") {
+                        trimmed.to_string()
+                    } else if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+                        format!("{prefix}/images/generations")
+                    } else if trimmed.ends_with("/v1") {
+                        format!("{trimmed}/images/generations")
+                    } else {
+                        format!("{trimmed}/v1/images/generations")
+                    };
+                    let body = json!({
+                        "model": img_model,
+                        "prompt": img_prompt,
+                        "size": img_size,
+                        "n": 1
+                    });
+                    let mut cmd = Command::new("curl");
+                    cmd.args([
+                        "-sS",
+                        "--max-time",
+                        "120",
+                        "-X",
+                        "POST",
+                        &endpoint,
+                        "-H",
+                        "Content-Type: application/json",
+                    ]);
+                    if !api_key.trim().is_empty() {
+                        cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+                    }
+                    cmd.args(["-d", &body.to_string()]);
+                    match cmd.output() {
+                        Ok(out) => {
+                            let text = String::from_utf8_lossy(&out.stdout);
+                            if let Ok(resp) = serde_json::from_str::<Value>(&text) {
+                                if let Some(b64) = resp["data"][0]["b64_json"].as_str() {
+                                    if let Some(bytes) = decode_b64(b64) {
+                                        if fs::write(&out_path, &bytes).is_ok() && bytes.len() > 256 {
+                                            return (
+                                                true,
+                                                rel.into(),
+                                                format!(
+                                                    "Generated image via {img_model} API and saved to {rel} ({} bytes)",
+                                                    bytes.len()
+                                                ),
+                                            );
+                                        }
+                                    }
+                                } else if let Some(url) = resp["data"][0]["url"].as_str() {
+                                    let dl = Command::new("curl")
+                                        .args(["-sSL", "--max-time", "60", "-o", &out_path.display().to_string(), url])
+                                        .status();
+                                    if dl.is_ok_and(|s| s.success()) {
+                                        if let Ok(meta) = fs::metadata(&out_path) {
+                                            if meta.len() > 256 {
+                                                return (
+                                                    true,
+                                                    rel.into(),
+                                                    format!(
+                                                        "Generated image via {img_model} API and saved to {rel} ({} bytes)",
+                                                        meta.len()
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                let err_msg = resp["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or(text.trim());
+                                return (
+                                    false,
+                                    rel.into(),
+                                    format!("Image API ({img_model}) error: {}", err_msg.chars().take(400).collect::<String>()),
+                                );
+                            }
+                            return (
+                                false,
+                                rel.into(),
+                                format!(
+                                    "Image API returned invalid JSON: {}",
+                                    text.chars().take(300).collect::<String>()
+                                ),
+                            );
+                        }
+                        Err(e) => {
+                            return (false, rel.into(), format!("Error calling Image API: {e}"));
+                        }
+                    }
+                }
             }
             let agy_prompt = format!(
                 "Generate one high-craft image matching this exact description and save/copy the final image file directly to `{}`. \

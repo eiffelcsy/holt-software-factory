@@ -154,6 +154,49 @@ fn run_agent(
             model_env.push(("HOLT_ASK_FRONTIER_CLI".into(), trimmed.to_string()));
         }
     }
+    // Forward image generation config (`agy` default or OpenAI-compatible `/images/generations`).
+    let img_cfg = &machine.image_gen;
+    if img_cfg.provider == "api" {
+        let gw = img_cfg
+            .agent
+            .as_deref()
+            .and_then(|name| machine.agents.get(name));
+        let gw_info = gw
+            .and_then(|a| a.secret_ref.as_deref())
+            .and_then(|r| crate::api::decode_secret_ref_info(r).ok());
+        let base_url = img_cfg
+            .base_url
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| gw_info.as_ref().map(|(u, _)| u.clone()));
+        let secret_ref = img_cfg
+            .secret_ref
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| gw.and_then(|a| a.secret_ref.as_deref()));
+        if let Some(url) = base_url {
+            model_env.push(("HOLT_IMAGE_GEN_PROVIDER".into(), "api".into()));
+            model_env.push(("HOLT_IMAGE_GEN_URL".into(), url.trim().to_string()));
+            if let Some(m) = img_cfg
+                .model
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                model_env.push(("HOLT_IMAGE_GEN_MODEL".into(), m.trim().to_string()));
+            }
+            if let Some(sz) = img_cfg.size.as_deref().filter(|s| !s.trim().is_empty()) {
+                model_env.push(("HOLT_IMAGE_GEN_SIZE".into(), sz.trim().to_string()));
+            }
+            if let Some(sref) = secret_ref {
+                if let Some((service, account)) = sref.split_once('/') {
+                    if let Ok(key) = crate::keychain::get(service, account) {
+                        model_env.push(("HOLT_IMAGE_GEN_KEY".into(), key));
+                    }
+                }
+            }
+        }
+    }
     if let Some(a) = agent_cfg {
         // Resolve per-model override inside a custom gateway first, falling back to gateway default.
         let model_ovr = request

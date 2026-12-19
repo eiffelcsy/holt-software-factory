@@ -27,6 +27,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>icon.png</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Holt uses the microphone when you click the dictation button to transcribe prompts via your configured Voice API.</string>
 </dict></plist>
 PLIST
 xattr -cr "$bundle"
