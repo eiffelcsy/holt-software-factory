@@ -192,13 +192,9 @@ pub fn load(repo: &Path) -> Result<Vec<(PathBuf, Item)>> {
         })
         .collect()
 }
-pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<String> {
-    ensure!(
-        crate::git::git(repo, &["branch", "--show-current"])?.trim() == "main",
-        "ids are allocated on main"
-    );
+pub fn prefix(repo: &Path) -> Result<String> {
     let config = crate::config::ProjectConfig::load(repo)?;
-    let prefix = config.id_prefix.unwrap_or_else(|| {
+    Ok(config.id_prefix.unwrap_or_else(|| {
         repo.file_name()
             .unwrap_or_default()
             .to_string_lossy()
@@ -207,17 +203,140 @@ pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<Str
             .unwrap_or('H')
             .to_ascii_uppercase()
             .to_string()
-    });
-    let n = load(repo)?
+    }))
+}
+
+pub fn is_dropped_idea(item: &Item) -> bool {
+    item.kind == Kind::Idea
+        && matches!(item.status, Status::Parked | Status::Rejected)
+        && item
+            .reason
+            .as_deref()
+            .map(|r| {
+                let low = r.trim().to_ascii_lowercase();
+                low.starts_with("dropped") || low.starts_with("dismissed")
+            })
+            .unwrap_or(false)
+}
+
+pub fn purge_dropped_ideas(repo: &Path) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for (path, item) in load(repo)? {
+        if is_dropped_idea(&item) && path.exists() {
+            std::fs::remove_file(&path)?;
+            removed.push(item.id);
+        }
+    }
+    if !removed.is_empty() {
+        crate::views::run(repo, false)?;
+    }
+    Ok(removed)
+}
+
+/// Renumber unbuilt `idea`/`considering` items (after the highest non-idea/active item)
+/// so there are no gaps after dropping or deleting ideas.
+/// Returns `(old_id, new_id)` pairs for every renamed item and rewrites `depends_on`.
+pub fn compact_ideas(repo: &Path) -> Result<Vec<(String, String)>> {
+    let pfx = prefix(repo)?;
+    let tag = format!("{pfx}-");
+    let me = me(repo);
+    let items = load(repo)?;
+
+    let floor = items
         .iter()
-        .filter_map(|(_, i)| {
-            i.id.strip_prefix(&format!("{prefix}-"))
-                .and_then(|n| n.parse::<u32>().ok())
+        .filter(|(_, i)| {
+            !matches!(i.status, Status::Idea | Status::Considering) && !is_dropped_idea(i)
         })
+        .filter_map(|(_, i)| i.id.strip_prefix(&tag).and_then(|n| n.parse::<u32>().ok()))
+        .max()
+        .unwrap_or(0);
+
+    let mut movable: Vec<(u32, PathBuf, Item)> = items
+        .iter()
+        .filter(|(_, i)| {
+            matches!(i.status, Status::Idea | Status::Considering)
+                && !reserved_elsewhere(i, &me)
+        })
+        .filter_map(|(p, i)| {
+            let n = i.id.strip_prefix(&tag)?.parse::<u32>().ok()?;
+            (n > floor).then(|| (n, p.clone(), i.clone()))
+        })
+        .collect();
+    movable.sort_by_key(|(n, _, _)| *n);
+
+    let mut renames: Vec<(String, String)> = Vec::new();
+    let mut rename_map = std::collections::BTreeMap::new();
+    for (idx, (_old_n, old_path, item)) in movable.into_iter().enumerate() {
+        let new_n = floor + (idx as u32) + 1;
+        let new_id = format!("{pfx}-{new_n}");
+        if item.id == new_id {
+            continue;
+        }
+        let new_path = repo.join(format!(".factory/items/{new_id}.md"));
+        let text = frontmatter::set_field(&std::fs::read_to_string(&old_path)?, "id", &new_id)?;
+        write_atomic(&new_path, &text)?;
+        if old_path != new_path && old_path.exists() {
+            std::fs::remove_file(&old_path)?;
+        }
+        rename_map.insert(item.id.clone(), new_id.clone());
+        renames.push((item.id, new_id));
+    }
+
+    if !rename_map.is_empty() {
+        // Rewrite `depends_on` references in all items.
+        for (path, mut item) in load(repo)? {
+            let mut changed = false;
+            for dep in &mut item.depends_on {
+                if let Some(new_id) = rename_map.get(dep) {
+                    *dep = new_id.clone();
+                    changed = true;
+                }
+            }
+            if changed {
+                let raw = std::fs::read_to_string(&path)?;
+                let body = raw
+                    .split_once("\n---\n")
+                    .map(|(_, rest)| rest.trim_end_matches('\n'))
+                    .unwrap_or("");
+                let updated = item.render(body)?;
+                write_atomic(&path, &updated)?;
+            }
+        }
+        crate::views::run(repo, false)?;
+    }
+    Ok(renames)
+}
+
+pub fn new(repo: &Path, title: String, kind: Kind, source: String) -> Result<String> {
+    ensure!(
+        crate::git::git(repo, &["branch", "--show-current"])?.trim() == "main",
+        "ids are allocated on main"
+    );
+    let prefix = prefix(repo)?;
+    let existing = load(repo)?;
+    let tag = format!("{prefix}-");
+    let mut n = existing
+        .iter()
+        .filter(|(_, i)| !matches!(i.status, Status::Parked | Status::Rejected))
+        .filter_map(|(_, i)| i.id.strip_prefix(&tag).and_then(|n| n.parse::<u32>().ok()))
         .max()
         .unwrap_or(0)
         .checked_add(1)
         .context("item ids exhausted")?;
+    // If a stale non-dropped parked/rejected item already occupies `n`, skip it rather than clobbering.
+    // If it was a dropped/dismissed idea, remove it so the new wave reuses that number cleanly.
+    loop {
+        let candidate = format!("{prefix}-{n}");
+        if let Some((path, item)) = existing.iter().find(|(_, i)| i.id == candidate) {
+            if is_dropped_idea(item) {
+                let _ = std::fs::remove_file(path);
+                break;
+            }
+            n = n.checked_add(1).context("item ids exhausted")?;
+        } else {
+            break;
+        }
+    }
     let i = Item {
         id: format!("{prefix}-{n}"),
         title,

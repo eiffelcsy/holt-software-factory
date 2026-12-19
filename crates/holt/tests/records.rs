@@ -402,3 +402,68 @@ fn step_branches_need_fresh_complete_work_logs_even_when_clean() {
     write(p, path, &text.replace("Open: none\n", ""));
     assert_eq!(cli(p, &["check", "quick"]).status.code(), Some(2));
 }
+
+#[test]
+fn dropping_idea_compacts_ids_and_reuses_numbers_after_shipped() {
+    let d = repo();
+    let p = d.path();
+    ok(p, &["init"]);
+    write(
+        p,
+        ".factory/config.yaml",
+        "id_prefix: S\nchecks: {quick: []}\n",
+    );
+    for n in 1..=3 {
+        write(
+            p,
+            &format!(".factory/items/S-{n}.md"),
+            &item(&format!("S-{n}"), "shipped", "[]"),
+        );
+    }
+    for n in 4..=8 {
+        let deps = if n == 8 { "[S-6]" } else { "[]" };
+        write(
+            p,
+            &format!(".factory/items/S-{n}.md"),
+            &format!("---\nid: S-{n}\ntitle: Idea {n}\nkind: idea\nstatus: idea\nimpact: M\neffort: S\ndepends_on: {deps}\nsource: research/2026-12-20\nsteps: []\n---\nBody {n}.\n"),
+        );
+    }
+
+    // Drop S-7 and compact: S-8 must shift down to S-7.
+    std::fs::remove_file(p.join(".factory/items/S-7.md")).unwrap();
+    let renames = holt::records::item::compact_ideas(p).unwrap();
+    assert_eq!(renames, vec![("S-8".to_string(), "S-7".to_string())]);
+    assert!(!p.join(".factory/items/S-8.md").exists());
+    let s7 = Item::parse(&std::fs::read_to_string(p.join(".factory/items/S-7.md")).unwrap()).unwrap();
+    assert_eq!(s7.id, "S-7");
+    assert_eq!(s7.title, "Idea 8");
+
+    // Next allocated idea after dropping S-7 (so S-4..S-7 remain) should be S-8.
+    let next = holt::records::item::new(
+        p,
+        "Wave idea".into(),
+        holt::records::item::Kind::Idea,
+        "owner".into(),
+    )
+    .unwrap();
+    assert_eq!(next, "S-8");
+
+    // Simulate legacy parked/dropped ideas S-4..S-8 and verify next wave restarts at S-4 (right after shipped S-3).
+    for n in 4..=8 {
+        write(
+            p,
+            &format!(".factory/items/S-{n}.md"),
+            &format!("---\nid: S-{n}\ntitle: Old dropped {n}\nkind: idea\nstatus: parked\nreason: Dropped by owner\nimpact: M\neffort: S\ndepends_on: []\nsource: research/2026-12-20\nsteps: []\n---\nBody.\n"),
+        );
+    }
+    let purged = holt::records::item::purge_dropped_ideas(p).unwrap();
+    assert_eq!(purged.len(), 5);
+    let after_drop = holt::records::item::new(
+        p,
+        "Fresh wave idea".into(),
+        holt::records::item::Kind::Idea,
+        "owner".into(),
+    )
+    .unwrap();
+    assert_eq!(after_drop, "S-4");
+}

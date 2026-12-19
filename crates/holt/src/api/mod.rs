@@ -2832,9 +2832,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(json!({"removed": name, "deleted_files": delete_files}))
         }
-        "delete_item" => {
+        "delete_item" | "drop_item" => {
             let (name, path) = project(core, p)?;
-            let id = required(p, "id")?.trim();
+            let id = required(p, "id")?.trim().to_string();
             ensure!(!id.is_empty() && !id.contains('/') && !id.contains(".."), "invalid item id");
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
@@ -2850,20 +2850,40 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 if let Some(pid) = pid {
                     foreman::recovery::stop(pid, None);
                 }
-                let _ = core.store()?.change(rid, "cancelled", "item deleted by owner");
+                let _ = core.store()?.change(
+                    rid,
+                    "cancelled",
+                    if method == "drop_item" {
+                        "idea dropped by owner"
+                    } else {
+                        "item deleted by owner"
+                    },
+                );
             }
-            core.store()?.db.execute(
-                "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
-                params![name, id, crate::state::now()],
-            )?;
             let full = path.join(format!(".factory/items/{id}.md"));
             ensure!(full.exists(), "item {id} not found");
             std::fs::remove_file(&full)?;
+            let mut dropped_ids = vec![id.clone()];
+            dropped_ids.extend(records::item::purge_dropped_ideas(&path)?);
+            let renames = records::item::compact_ideas(&path)?;
+            sync_item_renames(core, &name, &renames, &dropped_ids)?;
             let _ = crate::views::run(&path, false);
-            let _ = foreman::run::commit(&path, &format!("Owner: delete {id}"), &[".factory"]);
-            core.store()?.event(Some(&name), "delete_item", id)?;
+            let commit_msg = if method == "drop_item" {
+                format!("Owner: drop {id}")
+            } else {
+                format!("Owner: delete {id}")
+            };
+            let _ = foreman::run::commit(&path, &commit_msg, &[".factory"]);
+            core.store()?.event(Some(&name), method, &id)?;
             core.notify();
-            Ok(json!({"deleted": id}))
+            let rename_map: serde_json::Map<String, Value> = renames
+                .into_iter()
+                .map(|(old_id, new_id)| (old_id, json!(new_id)))
+                .collect();
+            Ok(json!({
+                if method == "drop_item" { "dropped" } else { "deleted" }: id,
+                "renames": rename_map
+            }))
         }
         "delete_run" => {
             let run_id = p["id"].as_i64().context("run id required")?;
@@ -4015,7 +4035,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!({"run": run_id, "step": next_n}))
         }
         "propose_wave" => {
-            let (name, _path) = project(core, p)?;
+            let (name, path) = project(core, p)?;
+            {
+                let lock = core.repo_lock(&name)?;
+                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                let purged = records::item::purge_dropped_ideas(&path)?;
+                let renames = records::item::compact_ideas(&path)?;
+                if !purged.is_empty() || !renames.is_empty() {
+                    let _ = sync_item_renames(core, &name, &renames, &purged);
+                    let _ = foreman::run::commit(
+                        &path,
+                        "Owner: clean dropped ideas before next wave",
+                        &[".factory"],
+                    );
+                }
+            }
             let mut payload = p.clone();
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("wave".into(), json!(true));
@@ -4560,36 +4594,43 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     "idea is no longer available"
                 );
             }
-            // Park any unapproved ideas in this batch so dismissed waves don't bounce back as standalone cards.
-            let mut parked_any = false;
+            // Remove any unapproved ideas in this batch and compact remaining idea IDs
+            // so dropped ideas don't leave gaps or linger in the Ideas page.
+            let mut dropped_ids: Vec<String> = Vec::new();
             for id in &batch_ids {
                 if approved_ids.iter().any(|a| a == id) {
                     continue;
                 }
-                if items.iter().any(|(_, i)| {
+                if let Some((item_path, _)) = items.iter().find(|(_, i)| {
                     i.id == *id && matches!(i.status, Status::Idea | Status::Considering)
-                }) && records::item::move_item(
-                    &path,
-                    id,
-                    Status::Parked,
-                    Some("Dismissed by owner".to_string()),
-                )
-                .is_ok()
-                {
-                    parked_any = true;
+                }) {
+                    if item_path.exists() {
+                        std::fs::remove_file(item_path)?;
+                        dropped_ids.push(id.clone());
+                    }
                 }
             }
-            if parked_any {
+            dropped_ids.extend(records::item::purge_dropped_ideas(&path)?);
+            let renames = records::item::compact_ideas(&path)?;
+            if !dropped_ids.is_empty() || !renames.is_empty() {
+                sync_item_renames(core, &name, &renames, &dropped_ids)?;
+                let _ = crate::views::run(&path, false);
                 foreman::run::commit(&path, "Owner: dismiss idea batch", &[".factory"])?;
             }
+            let rename_map: std::collections::BTreeMap<String, String> =
+                renames.into_iter().collect();
             let mut approval = p.clone();
             if let Some(o) = approval.as_object_mut() {
                 o.remove("changes");
             }
-            for id in &approved_ids {
+            for orig_id in &approved_ids {
+                let id = rename_map.get(orig_id).unwrap_or(orig_id);
                 // An owner's "change this" note travels with the approval to the planner.
                 let mut request = json!({"approval":approval});
-                if let Some(note) = p["changes"][id].as_str().filter(|n| !n.trim().is_empty()) {
+                if let Some(note) = p["changes"][orig_id]
+                    .as_str()
+                    .filter(|n| !n.trim().is_empty())
+                {
                     request["owner_changes"] = json!(note);
                 }
                 foreman::stage::enqueue_owner(core, &name, id, "plan", &request)?;
@@ -5006,6 +5047,115 @@ fn decode_base64_simple(input: &str) -> Result<Vec<u8>> {
         i += 4;
     }
     Ok(out)
+}
+
+fn sync_item_renames(
+    core: &Foreman,
+    project: &str,
+    renames: &[(String, String)],
+    dropped_ids: &[String],
+) -> Result<()> {
+    let store = core.store()?;
+    let now = crate::state::now();
+    let dropped_set: std::collections::BTreeSet<&str> =
+        dropped_ids.iter().map(String::as_str).collect();
+    let rename_map: std::collections::BTreeMap<&str, &str> = renames
+        .iter()
+        .map(|(o, n)| (o.as_str(), n.as_str()))
+        .collect();
+
+    for id in dropped_ids {
+        store.db.execute(
+            "UPDATE needs_you SET answered_at=?3, answer='dropped' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
+            params![project, id, now],
+        )?;
+    }
+
+    // Update open `ideas` batches so dropped IDs disappear and renamed IDs stay accurate.
+    let mut open_ideas = Vec::new();
+    {
+        let mut q = store.db.prepare(
+            "SELECT id, payload FROM needs_you WHERE project=?1 AND kind='ideas' AND answered_at IS NULL",
+        )?;
+        let rows = q.query_map([project], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            open_ideas.push(row?);
+        }
+    }
+    for (need_id, payload_str) in open_ideas {
+        let Ok(mut payload) = serde_json::from_str::<Value>(&payload_str) else {
+            continue;
+        };
+        let mut changed = false;
+        let mut remaining_count = 0usize;
+        if let Some(arr) = payload.get_mut("items").and_then(Value::as_array_mut) {
+            let mut next = Vec::with_capacity(arr.len());
+            for v in arr.iter() {
+                if let Some(s) = v.as_str() {
+                    if dropped_set.contains(s) {
+                        changed = true;
+                        continue;
+                    }
+                    if let Some(new_id) = rename_map.get(s) {
+                        changed = true;
+                        next.push(json!(new_id));
+                    } else {
+                        next.push(v.clone());
+                    }
+                }
+            }
+            remaining_count = next.len();
+            *arr = next;
+        }
+        if let Some(arr) = payload.get_mut("ideas").and_then(Value::as_array_mut) {
+            let mut next = Vec::with_capacity(arr.len());
+            for v in arr.iter() {
+                let mut item = v.clone();
+                if let Some(s) = item.get("id").and_then(Value::as_str).map(String::from) {
+                    if dropped_set.contains(s.as_str()) {
+                        changed = true;
+                        continue;
+                    }
+                    if let Some(new_id) = rename_map.get(s.as_str()) {
+                        changed = true;
+                        if let Some(obj) = item.as_object_mut() {
+                            obj.insert("id".into(), json!(new_id));
+                        }
+                    }
+                }
+                next.push(item);
+            }
+            remaining_count = remaining_count.max(next.len());
+            *arr = next;
+        }
+        if changed {
+            if remaining_count == 0 {
+                store.db.execute(
+                    "UPDATE needs_you SET payload=?2, answered_at=?3, answer='dismiss' WHERE id=?1",
+                    params![need_id, payload.to_string(), now],
+                )?;
+            } else {
+                store.db.execute(
+                    "UPDATE needs_you SET payload=?2 WHERE id=?1",
+                    params![need_id, payload.to_string()],
+                )?;
+            }
+        }
+    }
+
+    for (old_id, new_id) in renames {
+        store.db.execute(
+            "UPDATE needs_you SET item=?3 WHERE project=?1 AND item=?2 AND answered_at IS NULL",
+            params![project, old_id, new_id],
+        )?;
+        store.db.execute(
+            "UPDATE runs SET item=?3 WHERE project=?1 AND item=?2",
+            params![project, old_id, new_id],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

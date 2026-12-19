@@ -185,6 +185,7 @@ function itemStage(item) {
   if (runs.some(r => r.stage === 'review' && activeRunStatus(r.status))) return 'reviewing';
   if (runs.some(r => r.status === 'waiting_review')) return 'ready';
   if (runs.some(r => r.stage === 'build' && activeRunStatus(r.status))) return 'building';
+  if (['parked', 'rejected', 'dropped'].includes(item.status)) return 'parked';
   if (item.status === 'shipped') return 'shipped';
   if (item.status === 'built') return 'ready';
   if (item.status === 'building') return 'building';
@@ -192,7 +193,7 @@ function itemStage(item) {
   return 'idea';
 }
 function stageLabel(s) {
-  return { idea: 'Proposed', planned: 'Planned', building: 'Building', reviewing: 'Focused review', ready: 'Ready to try', shipped: 'Shipped' }[s] || s;
+  return { idea: 'Proposed', planned: 'Planned', building: 'Building', reviewing: 'Focused review', ready: 'Ready to try', shipped: 'Shipped', parked: 'Dropped' }[s] || s;
 }
 function selectedItem() {
   return state.items.find(i => i.id === state.selected)
@@ -3322,8 +3323,20 @@ async function handleAction(el) {
     state.selected = d.id;
     await refresh();
   } else if (a === 'drop-idea') {
-    await api('move_item', { project: state.project, id: d.id, status: 'parked', reason: 'Dropped by owner' });
-    toast(`Dropped ${d.id}.`);
+    const targetId = d.id;
+    const res = await api('drop_item', { project: state.project, id: targetId });
+    const renames = res?.renames || {};
+    state.approvedIds.delete(targetId);
+    state.items = (state.items || []).filter(i => i.id !== targetId);
+    if (state.selected === targetId) state.selected = '__copilot__';
+    else if (renames[state.selected]) state.selected = renames[state.selected];
+    for (const [oldId, newId] of Object.entries(renames)) {
+      if (state.approvedIds.delete(oldId)) state.approvedIds.add(newId);
+    }
+    const shiftCount = Object.keys(renames).length;
+    state._lastMainHtml = '';
+    render(true);
+    toast(shiftCount ? `Dropped ${targetId}. Renumbered ${shiftCount} idea${shiftCount === 1 ? '' : 's'}.` : `Dropped ${targetId}.`);
     await refresh(true, true);
   } else if (a === 'propose-wave') {
     await api('propose_wave', { project: state.project });
