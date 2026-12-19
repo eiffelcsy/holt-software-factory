@@ -2590,6 +2590,7 @@ let endpointDiscoveryState = null;
 
 function renderEndpointModelsUI(container, allowPick = false) {
   if (!container || !endpointDiscoveryState) return;
+  const prevScroll = container.querySelector('.endpoint-models-list')?.scrollTop || 0;
   const { endpoint_key, models, hidden, filter = '', showHidden = true } = endpointDiscoveryState;
   const hiddenSet = new Set(hidden || []);
   const q = filter.trim().toLowerCase();
@@ -2607,7 +2608,7 @@ function renderEndpointModelsUI(container, allowPick = false) {
       <button type="button" class="small ghost" data-ep-show-all>Show all</button>
       <button type="button" class="small ghost" data-ep-hide-all>Hide all</button>
     </div>
-    <div class="muted" style="font-size:11px;margin-bottom:6px">${shownCount} shown · ${hiddenCount} hidden — uncheck any model to hide it from this endpoint's list.</div>
+    <div class="muted" data-ep-summary style="font-size:11px;margin-bottom:6px">${shownCount} shown · ${hiddenCount} hidden — uncheck any model to hide it from this endpoint's list.</div>
     <div class="endpoint-models-list">
       ${visibleRows.length ? visibleRows.map(m => {
         const isHidden = hiddenSet.has(m);
@@ -2619,13 +2620,33 @@ function renderEndpointModelsUI(container, allowPick = false) {
     </div>
   </div>`;
 
-  const saveHidden = async () => {
+  const listEl = container.querySelector('.endpoint-models-list');
+  if (listEl && prevScroll > 0) listEl.scrollTop = prevScroll;
+
+  const updateCounts = () => {
+    const hc = hiddenSet.size;
+    const sc = models.length - hc;
+    const summaryEl = container.querySelector('[data-ep-summary]');
+    if (summaryEl) {
+      summaryEl.textContent = `${sc} shown · ${hc} hidden — uncheck any model to hide it from this endpoint's list.`;
+    }
+    const toggleBtn = container.querySelector('[data-ep-toggle-hidden]');
+    if (toggleBtn) {
+      toggleBtn.textContent = showHidden ? `Hide unchecked (${hc})` : `Show hidden (${hc})`;
+    }
+  };
+
+  const persistHidden = async () => {
     const nextHidden = Array.from(hiddenSet).sort();
     endpointDiscoveryState.hidden = nextHidden;
     await api('set_endpoint_hidden_models', {
       endpoint_key,
       hidden: nextHidden,
     }).catch(e => toast(`Could not save hidden models: ${e.message || e}`));
+  };
+
+  const saveHiddenAndRerender = async () => {
+    await persistHidden();
     renderEndpointModelsUI(container, allowPick);
   };
 
@@ -2641,18 +2662,29 @@ function renderEndpointModelsUI(container, allowPick = false) {
   });
   container.querySelector('[data-ep-show-all]')?.addEventListener('click', async () => {
     hiddenSet.clear();
-    await saveHidden();
+    await saveHiddenAndRerender();
   });
   container.querySelector('[data-ep-hide-all]')?.addEventListener('click', async () => {
     models.forEach(m => hiddenSet.add(m));
-    await saveHidden();
+    await saveHiddenAndRerender();
   });
   container.querySelectorAll('[data-ep-model]').forEach(cb => {
     cb.addEventListener('change', async e => {
       const id = e.target.dataset.epModel;
-      if (e.target.checked) hiddenSet.delete(id);
-      else hiddenSet.add(id);
-      await saveHidden();
+      const row = e.target.closest('.endpoint-model-item');
+      if (e.target.checked) {
+        hiddenSet.delete(id);
+        row?.classList.remove('is-hidden');
+      } else {
+        hiddenSet.add(id);
+        if (!showHidden) {
+          row?.remove();
+        } else {
+          row?.classList.add('is-hidden');
+        }
+      }
+      updateCounts();
+      await persistHidden();
     });
   });
   if (allowPick) {
