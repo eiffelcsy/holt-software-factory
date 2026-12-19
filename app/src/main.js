@@ -2807,7 +2807,9 @@ function openProviderModal() {
         <label class="field"><span>Input price ($ / 1M tokens)</span><input name="price_input" placeholder="optional"></label>
         <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" placeholder="optional"></label>
       </div>
-      <label class="field"><span>Assign to project route</span><select name="route"><option value="build" selected>Build (workhorse)</option><option value="build_review">Build and review</option><option value="plan">Planning only</option><option value="review">Review only</option><option value="0">Save connection only</option></select></label>
+      ${state.project
+        ? `<label class="field"><span>Assign to project route</span><select name="route"><option value="build" selected>Build (workhorse)</option><option value="build_review">Build and review</option><option value="plan">Planning only</option><option value="review">Review only</option><option value="0">Save connection only</option></select></label>`
+        : `<p class="muted" style="font-size:11.5px;margin:4px 0 12px">No project yet — this endpoint will be saved globally and ready for any project you create.</p><input type="hidden" name="route" value="0">`}
       <button type="submit" class="primary small">Save to Keychain & connect</button>
     </form>
   `);
@@ -3012,6 +3014,10 @@ async function handleAction(el) {
     return;
   }
   if (d.pickStage && d.pickModel) {
+    if (!state.project) {
+      toast('Endpoint saved! Create or open a project to assign stage routes.');
+      return;
+    }
     const curChain = (Array.isArray(state.routes?.[d.pickStage]) && state.routes[d.pickStage].length
       ? state.routes[d.pickStage]
       : [routeModel(d.pickStage)]).map(x => String(x || '').trim()).filter(Boolean);
@@ -3515,6 +3521,10 @@ document.addEventListener('change', async e => {
   }
   if (t.id === 'usage-provider') { state.usageAccount = t.value; render(true); return; }
     if (t.dataset.stageRole) {
+      if (!state.project) {
+        toast('Create or open a project first to assign stage routes.');
+        return;
+      }
       await api('set_project_route', { project: state.project, stage: t.dataset.stageRole, workers: [t.value] });
       toast(`${t.dataset.stageRole} route updated to ${t.value}.`);
       await refresh();
@@ -3800,6 +3810,8 @@ document.addEventListener('submit', async e => {
         price_input: data.price_input ? Number(data.price_input) : null,
         price_output: data.price_output ? Number(data.price_output) : null,
         route: data.route,
+        route_stage: data.route,
+        route_project: Boolean(state.project && data.route && data.route !== '0'),
         project: state.project || null,
       });
       endpointDiscoveryState = null;

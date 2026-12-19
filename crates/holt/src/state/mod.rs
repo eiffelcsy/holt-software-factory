@@ -211,12 +211,19 @@ PRAGMA user_version=1;COMMIT;")?;
         Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
     pub fn project_path(&self, name: &str) -> Result<std::path::PathBuf> {
-        Ok(self
-            .db
-            .query_row("SELECT path FROM project WHERE name=?1", [name], |r| {
+        let trimmed = name.trim();
+        anyhow::ensure!(!trimmed.is_empty(), "No project selected yet — add or create a project first.");
+        self.db
+            .query_row("SELECT path FROM project WHERE name=?1", [trimmed], |r| {
                 r.get::<_, String>(0)
-            })?
-            .into())
+            })
+            .map(Into::into)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    anyhow::anyhow!("Project '{trimmed}' not found — add or select a project first.")
+                }
+                other => other.into(),
+            })
     }
     pub fn enqueue(&self, project: &str, item: &str, step: u32) -> Result<i64> {
         self.db.execute(

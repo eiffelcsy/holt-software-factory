@@ -1178,12 +1178,17 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             );
             let account = format!("v2/{id}/{model}");
             let reference = format!("{service}/{account}");
-            let route_project = p["route_project"].as_bool().unwrap_or(true);
-            let routed: &[&str] = match p["route_stage"].as_str().unwrap_or("both") {
+            let route_stage_raw = p["route_stage"]
+                .as_str()
+                .or_else(|| p["route"].as_str())
+                .unwrap_or("both");
+            let route_project = p["route_project"].as_bool().unwrap_or(route_stage_raw != "0");
+            let routed: &[&str] = match route_stage_raw {
                 "build" => &["build"],
                 "build_review" => &["build", "review"],
                 "plan" => &["plan"],
                 "review" => &["review"],
+                "0" => &[],
                 _ => &["plan", "review"],
             };
             let lock = core.repo_lock("@machine")?;
@@ -1252,8 +1257,14 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 let _ = crate::keychain::delete(&service, &account);
                 return Err(error);
             }
-            let route_path = if route_project {
-                Some(core.store()?.project_path(required(p, "project")?)?)
+            // Only route to a project when one is actually selected & exists;
+            // adding a custom endpoint with zero projects must succeed cleanly.
+            let route_path = if route_project && !routed.is_empty() {
+                p["project"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|proj| core.store().ok()?.project_path(proj).ok())
             } else {
                 None
             };
