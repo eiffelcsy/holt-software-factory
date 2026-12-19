@@ -272,9 +272,15 @@ fn route_supports_vision(
         return false;
     };
     list.iter().any(|entry| {
-        let name = entry.split(':').next().unwrap_or(entry);
+        let (name, model_id) = entry
+            .split_once(':')
+            .map_or((entry.as_str(), None), |(a, m)| (a, Some(m)));
         machine.agents.get(name).is_some_and(|a| {
-            a.enabled && a.vision != Some(false)
+            let vision = model_id
+                .and_then(|m| a.model_overrides.get(m))
+                .and_then(|o| o.vision)
+                .or(a.vision);
+            a.enabled && vision != Some(false)
         })
     })
 }

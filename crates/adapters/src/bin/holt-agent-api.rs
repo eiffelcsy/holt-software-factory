@@ -1239,13 +1239,23 @@ fn exec_tool_with_media(
                  Answer concisely (under 250 words) with the exact root cause, math, or code snippet needed. \
                  Do not edit any files.\n\nQuestion:\n{question}"
             );
-            // Try available frontier CLIs in order so ask_frontier doesn't depend solely on `agy`.
+            // Try preferred CLI first (HOLT_ASK_FRONTIER_CLI), then fall back across agy, codex, claude.
+            let preferred_cli = std::env::var("HOLT_ASK_FRONTIER_CLI")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
             let agy_input = json!({"type":"user","message":{"role":"user","content":prompt_txt}}).to_string();
-            let candidates: Vec<(&str, Vec<&str>, String)> = vec![
+            let mut candidates: Vec<(&str, Vec<&str>, String)> = vec![
                 ("agy", vec!["--input-format", "stream-json", "--output-format", "stream-json", "--sandbox", "--mode", "plan"], format!("{agy_input}\n")),
                 ("codex", vec!["exec", "--sandbox", "read-only", "-"], prompt_txt.clone()),
                 ("claude", vec!["-p", "--output-format", "text"], prompt_txt.clone()),
             ];
+            if !preferred_cli.is_empty() {
+                if let Some(pos) = candidates.iter().position(|(bin, _, _)| preferred_cli.contains(bin)) {
+                    let chosen = candidates.remove(pos);
+                    candidates.insert(0, chosen);
+                }
+            }
             for (bin, cli_args, stdin_data) in candidates {
                 let Ok(mut child) = Command::new(bin)
                     .args(&cli_args)
@@ -1770,6 +1780,32 @@ fn stream_chat_completions(
     })
 }
 
+fn drain_steering_messages() -> Vec<String> {
+    let Ok(home) = std::env::var("HOLT_HOME") else {
+        return Vec::new();
+    };
+    let Ok(run_id) = std::env::var("HOLT_RUN_ID") else {
+        return Vec::new();
+    };
+    let path = PathBuf::from(home)
+        .join("steer")
+        .join(format!("{run_id}.jsonl"));
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let _ = fs::remove_file(&path);
+    text.lines()
+        .filter_map(|line| {
+            let v: Value = serde_json::from_str(line).ok()?;
+            v["note"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+        .collect()
+}
+
 fn emit(out: &mut io::StdoutLock<'_>, v: Value) -> Result<()> {
     writeln!(out, "{v}")?;
     out.flush()?;
@@ -1936,6 +1972,16 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     }
 
     for _turn in 0..max_turns {
+        for note in drain_steering_messages() {
+            let _ = emit(
+                &mut out,
+                json!({"t": "text", "s": format!("[steer] Applied live steering: {note}")}),
+            );
+            messages.push(json!({
+                "role": "user",
+                "content": format!("Live steering update from the owner (follow this right away while preserving your progress):\n{note}")
+            }));
+        }
         prune_history_if_needed(&mut messages, history_budget);
         let build_payload = |msgs: &[Value],
                              no_think: bool,

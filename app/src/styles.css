@@ -951,10 +951,79 @@ dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;
   display: block;
   width: 100%;
   min-height: 2px;
+  transition: opacity 140ms ease, filter 140ms ease, box-shadow 140ms ease;
 }
 .usage-seg.empty {
   height: 100%;
   background: var(--rule);
+}
+.usage-chart.has-hover-model .usage-seg {
+  opacity: 0.24;
+  filter: saturate(0.4);
+}
+.usage-chart.has-hover-model .usage-seg.is-hovered-model {
+  opacity: 1;
+  filter: brightness(1.22) saturate(1.15);
+  box-shadow: 0 0 10px color-mix(in srgb, currentColor 65%, transparent), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+  position: relative;
+  z-index: 2;
+}
+.legend-item {
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 999px;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+.legend-item.is-hovered-model {
+  background: rgba(255, 255, 255, 0.09);
+}
+.legend-item.is-dimmed {
+  opacity: 0.35;
+}
+.tip-row {
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: background 110ms ease, opacity 110ms ease;
+}
+.tip-row.is-hovered-model {
+  background: rgba(255, 255, 255, 0.12);
+}
+.tip-row.is-dimmed {
+  opacity: 0.4;
+}
+.model-ovr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.model-ovr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--quiet);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.model-ovr-chip:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+  color: var(--ink);
+}
+.model-ovr-chip.is-active {
+  border-color: var(--blue, #60a5fa);
+  background: rgba(96, 165, 250, 0.14);
+  color: var(--ink);
+}
+.model-ovr-chip.has-ovr::after {
+  content: '•';
+  color: var(--green, #34d399);
+  font-size: 14px;
+  line-height: 0;
 }
 .usage-tooltip {
   position: absolute;

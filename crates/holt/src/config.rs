@@ -530,6 +530,20 @@ pub enum Billing {
     Subscription,
     Api,
 }
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u64>,
+}
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
@@ -565,6 +579,9 @@ pub struct Agent {
     /// Enabled/visible model IDs discovered on this custom endpoint (expanded as `agent:model` in routes).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// Independent per-model settings overrides keyed by exact model ID within a custom gateway.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_overrides: BTreeMap<String, ModelOverride>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -614,6 +631,9 @@ pub struct Project {
 fn one() -> f64 {
     1.
 }
+fn default_ask_frontier_calls() -> u32 {
+    1
+}
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -622,6 +642,10 @@ pub struct Limits {
     pub run_max_tokens: u64,
     pub run_timeout_seconds: u64,
     pub auto_escalate: bool,
+    #[serde(default = "default_ask_frontier_calls")]
+    pub ask_frontier_max_calls: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_frontier_agent: Option<String>,
 }
 impl Limits {
     /// `0` records the owner's no-cap choice while retaining a large safety bound.
@@ -642,6 +666,8 @@ impl Default for Limits {
             run_max_tokens: 0,
             run_timeout_seconds: 3600,
             auto_escalate: true,
+            ask_frontier_max_calls: 1,
+            ask_frontier_agent: None,
         }
     }
 }

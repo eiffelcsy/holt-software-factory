@@ -143,23 +143,54 @@ fn run_agent(
         .filter(|agent| agent.adapter == adapter_name);
     let reference = agent_cfg.and_then(|agent| agent.secret_ref.as_deref());
     let mut model_env: Vec<(String, String)> = Vec::new();
+    // Forward workspace ask_frontier policy to API workers.
+    model_env.push((
+        "HOLT_MAX_ASK_FRONTIER".into(),
+        machine.limits.ask_frontier_max_calls.to_string(),
+    ));
+    if let Some(ref cli) = machine.limits.ask_frontier_agent {
+        let trimmed = cli.trim();
+        if !trimmed.is_empty() && trimmed != "auto" {
+            model_env.push(("HOLT_ASK_FRONTIER_CLI".into(), trimmed.to_string()));
+        }
+    }
     if let Some(a) = agent_cfg {
-        if let Some(v) = a.vision {
+        // Resolve per-model override inside a custom gateway first, falling back to gateway default.
+        let model_ovr = request
+            .model
+            .as_deref()
+            .and_then(|m| a.model_overrides.get(m));
+        if let Some(v) = model_ovr.and_then(|o| o.vision).or(a.vision) {
             model_env.push(("HOLT_MODEL_VISION".into(), if v { "1" } else { "0" }.into()));
         }
-        if let Some(ref effort) = a.reasoning_effort {
+        if let Some(effort) = model_ovr
+            .and_then(|o| o.reasoning_effort.as_deref())
+            .or(a.reasoning_effort.as_deref())
+        {
             let trimmed = effort.trim();
             if !trimmed.is_empty() {
                 model_env.push(("HOLT_REASONING_EFFORT".into(), trimmed.to_string()));
             }
         }
-        if let Some(ctx) = a.context_window.filter(|&v| v > 0) {
+        if let Some(ctx) = model_ovr
+            .and_then(|o| o.context_window)
+            .or(a.context_window)
+            .filter(|&v| v > 0)
+        {
             model_env.push(("HOLT_CONTEXT_WINDOW".into(), ctx.to_string()));
         }
-        if let Some(mot) = a.max_output_tokens.filter(|&v| v > 0) {
+        if let Some(mot) = model_ovr
+            .and_then(|o| o.max_output_tokens)
+            .or(a.max_output_tokens)
+            .filter(|&v| v > 0)
+        {
             model_env.push(("HOLT_MAX_OUTPUT_TOKENS".into(), mot.to_string()));
         }
-        if let Some(mt) = a.max_turns.filter(|&v| v > 0) {
+        if let Some(mt) = model_ovr
+            .and_then(|o| o.max_turns)
+            .or(a.max_turns)
+            .filter(|&v| v > 0)
+        {
             model_env.push(("HOLT_MAX_TURNS".into(), mt.to_string()));
         }
     }

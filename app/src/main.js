@@ -1401,20 +1401,41 @@ function renderUsage() {
   const distinctRuns = new Set(filtered.map(s => s.run).filter(Boolean)).size;
   const routeStats = state.telemetry?.route_stats || [];
 
+  const usageKey = s => (s.model && String(s.model).trim()) || s.account || 'unknown';
   const acctTotals = new Map();
+  const modelTotals = new Map();
   const modelNames = new Set();
-  for (const a of accounts) modelNames.add(a.name);
-  for (const s of filtered) {
-    const key = s.account || 'unknown';
-    modelNames.add(key);
-    const cur = acctTotals.get(key) || { input: 0, output: 0, cost: 0, runs: new Set() };
-    cur.input += s.input || 0;
-    cur.output += s.output || 0;
-    cur.cost += s.cost || 0;
-    if (s.run) cur.runs.add(s.run);
-    acctTotals.set(key, cur);
+  for (const a of accounts) {
+    if (Array.isArray(a.agents)) {
+      for (const ag of a.agents) {
+        const agCfg = state.config?.agents?.[ag];
+        if (agCfg && Array.isArray(agCfg.models) && agCfg.models.length) {
+          for (const m of agCfg.models) modelNames.add(m);
+        } else {
+          modelNames.add(ag);
+        }
+      }
+    }
   }
-  const activeModels = [...modelNames].filter(m => m !== 'unknown' || acctTotals.has('unknown'));
+  for (const s of filtered) {
+    const akey = s.account || 'unknown';
+    const curA = acctTotals.get(akey) || { input: 0, output: 0, cost: 0, runs: new Set() };
+    curA.input += s.input || 0;
+    curA.output += s.output || 0;
+    curA.cost += s.cost || 0;
+    if (s.run) curA.runs.add(s.run);
+    acctTotals.set(akey, curA);
+
+    const mkey = usageKey(s);
+    modelNames.add(mkey);
+    const curM = modelTotals.get(mkey) || { input: 0, output: 0, cost: 0, runs: new Set() };
+    curM.input += s.input || 0;
+    curM.output += s.output || 0;
+    curM.cost += s.cost || 0;
+    if (s.run) curM.runs.add(s.run);
+    modelTotals.set(mkey, curM);
+  }
+  const activeModels = [...modelNames].filter(m => m !== 'unknown' || modelTotals.has('unknown'));
 
   const bucketCount = Math.min(state.period === 1 ? 12 : state.period, 14);
   const spanMs = state.period * 86400 * 1000;
@@ -1433,7 +1454,7 @@ function renderUsage() {
     const age = Math.max(0, nowMs - t);
     const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((1 - age / spanMs) * bucketCount)));
     const tok = (s.input || 0) + (s.output || 0);
-    const m = s.account || 'unknown';
+    const m = usageKey(s);
     buckets[idx].total += tok;
     buckets[idx].byModel[m] = (buckets[idx].byModel[m] || 0) + tok;
   }
@@ -1445,7 +1466,7 @@ function renderUsage() {
     const st = String(s.stage || 'build').toLowerCase();
     const cur = stageMap.get(st) || { stage: st, total: 0, input: 0, output: 0, runs: new Set(), byModel: {} };
     const tok = (s.input || 0) + (s.output || 0);
-    const m = s.account || 'unknown';
+    const m = usageKey(s);
     cur.total += tok;
     cur.input += s.input || 0;
     cur.output += s.output || 0;
@@ -1513,9 +1534,9 @@ function renderUsage() {
           <div class="between" style="flex-wrap:wrap;gap:8px">
             <h3>Token activity by model</h3>
             <div class="chart-legend">${activeModels.map(m => {
-              const t = acctTotals.get(m);
+              const t = modelTotals.get(m);
               const sum = t ? t.input + t.output : 0;
-              return `<span class="legend-item"><i style="background:${modelColor(m)}"></i>${esc(m)} <span class="mono muted">${fmtNum(sum)}</span></span>`;
+              return `<span class="legend-item" data-legend-model="${esc(m)}" title="Hover to highlight ${esc(m)}"><i style="background:${modelColor(m)}"></i>${esc(modelDisplayName(m))} <span class="mono muted">${fmtNum(sum)}</span></span>`;
             }).join('')}</div>
           </div>
           <div class="usage-chart stacked" role="img" aria-label="Token activity by model">${buckets.map(b => {
@@ -1523,10 +1544,11 @@ function renderUsage() {
             const entries = Object.entries(b.byModel).filter(([, v]) => v > 0).sort((a, c) => c[1] - a[1]);
             const segs = entries.map(([m, v]) => {
               const share = Math.max(3, Math.round((v / Math.max(1, b.total)) * 100));
-              return `<span class="usage-seg" style="height:${share}%;background:${modelColor(m)}"></span>`;
+              const col = modelColor(m);
+              return `<span class="usage-seg" data-seg-model="${esc(m)}" data-seg-tokens="${v}" style="height:${share}%;background:${col};color:${col}"></span>`;
             }).join('');
             const tipRows = entries.length
-              ? entries.map(([m, v]) => `<div class="tip-row"><span class="flex" style="gap:5px"><i style="background:${modelColor(m)}"></i>${esc(m)}</span><strong class="mono">${fmtNum(v)}</strong></div>`).join('')
+              ? entries.map(([m, v]) => `<div class="tip-row" data-tip-model="${esc(m)}"><span class="flex" style="gap:5px"><i style="background:${modelColor(m)}"></i>${esc(modelDisplayName(m))}</span><strong class="mono">${fmtNum(v)}</strong></div>`).join('')
               : '<div class="muted" style="font-size:10px">No activity</div>';
             return `<div class="usage-bar-col" tabindex="0">
               <div class="usage-tooltip">
@@ -2836,9 +2858,23 @@ async function openModelSettingsModal(name) {
   if (isCustom) {
     info = await api('endpoint_info', { name }).catch(() => null);
   }
+  const gatewayModels = isCustom && Array.isArray(a.models) ? a.models : [];
+  const overrides = a.model_overrides || {};
+  const renderOvrSummary = (m) => {
+    const o = overrides[m];
+    if (!o) return '';
+    const bits = [];
+    if (o.vision === true) bits.push('vision');
+    else if (o.vision === false) bits.push('text');
+    if (o.reasoning_effort) bits.push(o.reasoning_effort);
+    if (o.context_window) bits.push(`${Math.round(o.context_window / 1000)}k`);
+    if (o.max_output_tokens) bits.push(`${o.max_output_tokens} out`);
+    if (o.max_turns) bits.push(`${o.max_turns}t`);
+    return bits.length ? ` (${bits.join(', ')})` : '';
+  };
   showModal(`Configure ${name}`, `
     <p class="quiet" style="font-size:12px;margin-bottom:14px">Customise ${isCustom ? 'endpoint credentials, name, ' : ''}capabilities &amp; limits for <strong>${esc(name)}</strong> (<code>${esc(a.adapter)}</code>). Leave blank/Auto for smart defaults.</p>
-    <form id="model-settings-form" data-model-name="${esc(name)}" data-is-custom="${isCustom ? '1' : '0'}">
+    <form id="model-settings-form" data-model-name="${esc(name)}" data-is-custom="${isCustom ? '1' : '0'}" data-override-model="">
       ${isCustom ? `<div style="border-bottom:1px solid var(--rule);padding-bottom:12px;margin-bottom:14px">
         <div class="split">
           <label class="field"><span>Connection name</span><input name="new_name" required maxlength="64" value="${esc(name)}"></label>
@@ -2855,13 +2891,20 @@ async function openModelSettingsModal(name) {
           <span id="test-settings-status" class="muted" style="font-size:11px"></span>
         </div>
       </div>` : ''}
+      ${gatewayModels.length ? `<div style="margin-bottom:10px">
+        <div class="between" style="margin-bottom:6px"><span style="font-size:11px;color:var(--quiet)">Settings scope — click a model to customise it independently</span><button type="button" class="small ghost" id="clear-model-override" style="display:none">Reset to gateway default</button></div>
+        <div class="model-ovr-chips">
+          <button type="button" class="model-ovr-chip is-active" data-ovr-target="">Gateway defaults</button>
+          ${gatewayModels.map(m => `<button type="button" class="model-ovr-chip${overrides[m] ? ' has-ovr' : ''}" data-ovr-target="${esc(m)}" title="Customise ${esc(m)} independently">${esc(m)}${esc(renderOvrSummary(m))}</button>`).join('')}
+        </div>
+      </div>` : ''}
       <div class="split">
         <label class="field"><span>Vision / Visual QA</span><select name="vision"><option value="auto" ${visionVal === 'auto' ? 'selected' : ''}>Auto-detect</option><option value="true" ${visionVal === 'true' ? 'selected' : ''}>Enabled (keeps Visual QA on this model)</option><option value="false" ${visionVal === 'false' ? 'selected' : ''}>Disabled (text only)</option></select></label>
         <label class="field"><span>Reasoning effort</span><select name="reasoning_effort">${[['auto', 'Auto'], ['none', 'None / off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'X-High']].map(([v, l]) => `<option value="${v}" ${effortVal === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </div>
       <div class="split">
         <label class="field"><span>Context window (tokens)</span><input name="context_window" type="number" min="0" value="${a.context_window || ''}" placeholder="auto (e.g. 1000000)"></label>
-        <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" value="${a.max_output_tokens || ''}" placeholder="auto (32768 build / 16384 review)"></label>
+        <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" value="${a.max_output_tokens || ''}" placeholder="auto (32768)"></label>
       </div>
       <label class="field"><span>Max tool turns per run</span><input name="max_turns" type="number" min="0" max="200" value="${a.max_turns || ''}" placeholder="auto (64 default, up to 200)"></label>
       ${isCustom ? `<div style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
@@ -2870,10 +2913,50 @@ async function openModelSettingsModal(name) {
       </div>` : ''}
       <div class="flex" style="margin-top:14px;justify-content:flex-end">
         <button type="button" class="small ghost" data-action="close-modal">Cancel</button>
-        <button type="submit" class="primary small">Save settings</button>
+        <button type="submit" class="primary small" id="model-settings-submit">Save settings</button>
       </div>
     </form>
   `);
+  if (gatewayModels.length) {
+    const form = $('#model-settings-form');
+    const clearBtn = $('#clear-model-override');
+    const submitBtn = $('#model-settings-submit');
+    const setSelect = (selName, val) => {
+      const sel = form?.querySelector(`select[name="${selName}"]`);
+      if (sel) {
+        sel.value = val;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    };
+    form?.querySelectorAll('[data-ovr-target]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const target = chip.dataset.ovrTarget || '';
+        form.dataset.overrideModel = target;
+        form.querySelectorAll('[data-ovr-target]').forEach(c => c.classList.toggle('is-active', c === chip));
+        const src = target ? (overrides[target] || {}) : a;
+        const vVal = src.vision === true ? 'true' : src.vision === false ? 'false' : 'auto';
+        const eVal = src.reasoning_effort || 'auto';
+        setSelect('vision', vVal);
+        setSelect('reasoning_effort', eVal);
+        const ctxIn = form.querySelector('input[name="context_window"]');
+        const outIn = form.querySelector('input[name="max_output_tokens"]');
+        const trnIn = form.querySelector('input[name="max_turns"]');
+        if (ctxIn) ctxIn.value = src.context_window || '';
+        if (outIn) outIn.value = src.max_output_tokens || '';
+        if (trnIn) trnIn.value = src.max_turns || '';
+        if (clearBtn) clearBtn.style.display = target && overrides[target] ? '' : 'none';
+        if (submitBtn) submitBtn.textContent = target ? `Save override for ${target}` : 'Save settings';
+      });
+    });
+    clearBtn?.addEventListener('click', async () => {
+      const target = form?.dataset.overrideModel || '';
+      if (!target) return;
+      await api('update_connection', { name, model_id: target, clear_override: true });
+      toast(`Reset ${target} to gateway defaults.`);
+      await refresh();
+      openModelSettingsModal(name);
+    });
+  }
   if (isCustom) {
     const detectBtn = $('#detect-settings-models');
     detectBtn?.addEventListener('click', () => {
@@ -3468,12 +3551,16 @@ async function handleAction(el) {
     const timeoutS = state.config?.limits?.run_timeout_seconds ?? 3600;
     const tries = state.config?.limits?.verify_tries ?? 4;
     const autoEsc = state.config?.limits?.auto_escalate !== false;
+    const askFrontierMax = state.config?.limits?.ask_frontier_max_calls ?? 1;
+    const askFrontierCli = state.config?.limits?.ask_frontier_agent || 'auto';
     showModal('Workspace limits & settings', `
       <div class="setting-row"><div><strong>Maximum parallel workers</strong><small>Simultaneous runs across your machine (1–32).</small></div><select id="modal-max-workers">${[1, 2, 4, 8, 16, 32].map(n => `<option value="${n}" ${maxW === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Per-run token cap</strong><small>Safety limit per worker run (0 = unlimited).</small></div><select id="modal-max-tokens">${[[0, 'No cap (default)'], [1000000, '1M'], [5000000, '5M'], [15000000, '15M'], [50000000, '50M']].map(([v, l]) => `<option value="${v}" ${maxTok === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Per-run timeout</strong><small>Max wall time before stopping a stuck worker.</small></div><select id="modal-run-timeout">${[[900, '15 min'], [1800, '30 min'], [3600, '1 hour (default)'], [7200, '2 hours'], [14400, '4 hours']].map(([v, l]) => `<option value="${v}" ${timeoutS === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Auto-retry attempts</strong><small>Retries on test/check failure before asking you.</small></div><select id="modal-verify-tries">${[1, 2, 3, 4, 6, 8].map(n => `<option value="${n}" ${tries === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Auto-escalate on failure</strong><small>Escalate a failed build step to the Plan route once before pausing for you.</small></div><select id="modal-auto-escalate"><option value="true" ${autoEsc ? 'selected' : ''}>On (recommended)</option><option value="false" ${!autoEsc ? 'selected' : ''}>Off (stay on chosen model)</option></select></div>
+      <div class="setting-row"><div><strong>Ask Frontier calls per build</strong><small>Limit how many times API builders can consult a CLI model mid-build (never runs on read-only stages).</small></div><select id="modal-ask-frontier-max">${[[0, 'Off (0)'], [1, '1 per build (default)'], [2, '2 per build'], [3, '3 per build']].map(([v, l]) => `<option value="${v}" ${askFrontierMax === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="setting-row"><div><strong>Ask Frontier preferred CLI</strong><small>Which CLI model Ask Frontier tries first.</small></div><select id="modal-ask-frontier-cli">${[['auto', 'Auto (agy → codex → claude)'], ['agy', 'Antigravity (agy)'], ['codex', 'Codex CLI'], ['claude', 'Claude Code']].map(([v, l]) => `<option value="${v}" ${askFrontierCli === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Autonomy mode</strong><small>Split keeps brain stages on owner clicks; Full allows API-only automation.</small></div><select id="modal-autonomy">${[['split', 'Split (recommended)'], ['full', 'Full (API accounts)']].map(([v, l]) => `<option value="${v}" ${(state.config?.autonomy || 'split') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     `, `<button type="button" class="small subtle" data-action="unlock-all-limits">Unlock all limits</button><button type="button" class="primary small" data-action="close-modal">Done</button>`);
   } else if (a === 'help') {
@@ -3549,6 +3636,24 @@ document.addEventListener('change', async e => {
       cfg.limits.max_parallel_runs = Number(t.value);
       await api('write_machine_config', cfg);
       toast(`Max parallel workers set to ${t.value}.`);
+      await refresh();
+      return;
+    }
+    if (t.id === 'modal-ask-frontier-max') {
+      const cfg = structuredClone(state.config);
+      cfg.limits = cfg.limits || {};
+      cfg.limits.ask_frontier_max_calls = Number(t.value);
+      await api('write_machine_config', cfg);
+      toast(cfg.limits.ask_frontier_max_calls === 0 ? 'Ask Frontier disabled.' : `Ask Frontier capped at ${cfg.limits.ask_frontier_max_calls} call(s) per build.`);
+      await refresh();
+      return;
+    }
+    if (t.id === 'modal-ask-frontier-cli') {
+      const cfg = structuredClone(state.config);
+      cfg.limits = cfg.limits || {};
+      cfg.limits.ask_frontier_agent = t.value === 'auto' ? null : t.value;
+      await api('write_machine_config', cfg);
+      toast(`Ask Frontier preferred CLI set to ${t.value}.`);
       await refresh();
       return;
     }
@@ -3822,6 +3927,7 @@ document.addEventListener('submit', async e => {
     } else if (form.id === 'model-settings-form') {
       const mname = form.dataset.modelName;
       const isCustom = form.dataset.isCustom === '1';
+      const overrideModel = (form.dataset.overrideModel || '').trim();
       const visionVal = String(data.vision || 'auto');
       const payload = {
         name: mname,
@@ -3831,7 +3937,9 @@ document.addEventListener('submit', async e => {
         max_output_tokens: data.max_output_tokens ? Number(data.max_output_tokens) : 0,
         max_turns: data.max_turns ? Number(data.max_turns) : 0,
       };
-      if (isCustom) {
+      if (overrideModel) {
+        payload.model_id = overrideModel;
+      } else if (isCustom) {
         const newName = String(data.new_name || '').trim();
         if (newName && newName !== mname) payload.new_name = newName;
         const baseUrl = String(data.base_url || '').trim();
@@ -3847,7 +3955,7 @@ document.addEventListener('submit', async e => {
       }
       await api('update_connection', payload);
       $('#modal')?.close();
-      toast(`Saved settings for ${payload.new_name || mname}.`);
+      toast(overrideModel ? `Saved custom override for ${overrideModel}.` : `Saved settings for ${payload.new_name || mname}.`);
       await refresh();
     } else if (form.id === 'kickoff-approve-form') {
       const needId = Number(form.dataset.need);
@@ -4438,4 +4546,45 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
     }
   });
   hsObserver.observe(document.body, { childList: true, subtree: true });
+
+  // Interactive per-model highlight on Usage bar graph segments and legend items.
+  const applyUsageHoverModel = (model) => {
+    const chart = document.querySelector('.usage-chart.stacked');
+    const legendItems = document.querySelectorAll('.chart-legend .legend-item[data-legend-model]');
+    if (!model) {
+      chart?.classList.remove('has-hover-model');
+      document.querySelectorAll('.usage-seg.is-hovered-model, .tip-row.is-hovered-model, .tip-row.is-dimmed, .legend-item.is-hovered-model, .legend-item.is-dimmed').forEach(el => {
+        el.classList.remove('is-hovered-model', 'is-dimmed');
+      });
+      return;
+    }
+    chart?.classList.add('has-hover-model');
+    document.querySelectorAll('.usage-seg[data-seg-model]').forEach(seg => {
+      seg.classList.toggle('is-hovered-model', seg.dataset.segModel === model);
+    });
+    document.querySelectorAll('.tip-row[data-tip-model]').forEach(row => {
+      const match = row.dataset.tipModel === model;
+      row.classList.toggle('is-hovered-model', match);
+      row.classList.toggle('is-dimmed', !match);
+    });
+    legendItems.forEach(item => {
+      const match = item.dataset.legendModel === model;
+      item.classList.toggle('is-hovered-model', match);
+      item.classList.toggle('is-dimmed', !match);
+    });
+  };
+  document.addEventListener('pointerover', e => {
+    const seg = e.target?.closest?.('.usage-seg[data-seg-model]');
+    if (seg) { applyUsageHoverModel(seg.dataset.segModel); return; }
+    const leg = e.target?.closest?.('.legend-item[data-legend-model]');
+    if (leg) { applyUsageHoverModel(leg.dataset.legendModel); return; }
+  });
+  document.addEventListener('pointerout', e => {
+    const seg = e.target?.closest?.('.usage-seg[data-seg-model]');
+    const leg = e.target?.closest?.('.legend-item[data-legend-model]');
+    if (seg || leg) {
+      const next = e.relatedTarget?.closest?.('.usage-seg[data-seg-model], .legend-item[data-legend-model]');
+      if (!next) applyUsageHoverModel(null);
+    }
+  });
 }

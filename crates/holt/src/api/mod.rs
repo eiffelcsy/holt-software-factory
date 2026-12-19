@@ -712,23 +712,58 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     agent.price = pr;
                 }
             }
-            if let Some(v) = p.get("vision") {
-                agent.vision = v.as_bool();
-            }
-            if let Some(v) = p.get("reasoning_effort") {
-                agent.reasoning_effort = v
-                    .as_str()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty() && s != "auto");
-            }
-            if let Some(v) = p.get("context_window") {
-                agent.context_window = v.as_u64().filter(|&n| n > 0);
-            }
-            if let Some(v) = p.get("max_output_tokens") {
-                agent.max_output_tokens = v.as_u64().filter(|&n| n > 0);
-            }
-            if let Some(v) = p.get("max_turns") {
-                agent.max_turns = v.as_u64().filter(|&n| n > 0);
+            if let Some(model_id) = p["model_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if p["clear_override"] == true {
+                    agent.model_overrides.remove(model_id);
+                } else {
+                    let mut ovr = agent
+                        .model_overrides
+                        .get(model_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(v) = p.get("vision") {
+                        ovr.vision = v.as_bool();
+                    }
+                    if let Some(v) = p.get("reasoning_effort") {
+                        ovr.reasoning_effort = v
+                            .as_str()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty() && s != "auto");
+                    }
+                    if let Some(v) = p.get("context_window") {
+                        ovr.context_window = v.as_u64().filter(|&n| n > 0);
+                    }
+                    if let Some(v) = p.get("max_output_tokens") {
+                        ovr.max_output_tokens = v.as_u64().filter(|&n| n > 0);
+                    }
+                    if let Some(v) = p.get("max_turns") {
+                        ovr.max_turns = v.as_u64().filter(|&n| n > 0);
+                    }
+                    if ovr == crate::config::ModelOverride::default() {
+                        agent.model_overrides.remove(model_id);
+                    } else {
+                        agent.model_overrides.insert(model_id.to_string(), ovr);
+                    }
+                }
+            } else {
+                if let Some(v) = p.get("vision") {
+                    agent.vision = v.as_bool();
+                }
+                if let Some(v) = p.get("reasoning_effort") {
+                    agent.reasoning_effort = v
+                        .as_str()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty() && s != "auto");
+                }
+                if let Some(v) = p.get("context_window") {
+                    agent.context_window = v.as_u64().filter(|&n| n > 0);
+                }
+                if let Some(v) = p.get("max_output_tokens") {
+                    agent.max_output_tokens = v.as_u64().filter(|&n| n > 0);
+                }
+                if let Some(v) = p.get("max_turns") {
+                    agent.max_turns = v.as_u64().filter(|&n| n > 0);
+                }
             }
             if let Some(arr) = p.get("models").and_then(Value::as_array) {
                 let mut ms: Vec<String> = arr
@@ -1236,6 +1271,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     } else {
                         enabled_models.clone()
                     },
+                    model_overrides: std::collections::BTreeMap::new(),
                 },
             );
             let ep_key = normalize_endpoint_key(&endpoint);
@@ -3863,6 +3899,31 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
                 })
                 .context("no active build run to steer for this feature")?;
+            // Live mid-run steering for active API runs: write directly to the worker's steer inbox
+            // so the current build adjusts course on its very next turn without losing worktree progress.
+            let is_live_api = active.status == "running"
+                && active
+                    .agent
+                    .as_deref()
+                    .and_then(|an| MachineConfig::load(&core.home).ok()?.agents.get(an).cloned())
+                    .is_some_and(|a| a.adapter == "holt-agent-api");
+            if is_live_api {
+                use std::io::Write;
+                let steer_dir = core.home.join("steer");
+                std::fs::create_dir_all(&steer_dir)?;
+                let steer_file = steer_dir.join(format!("{}.jsonl", active.id));
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&steer_file)?;
+                writeln!(f, "{}", json!({"note": note, "at": crate::state::now()}))?;
+                let _ = core.store()?.db.execute(
+                    "INSERT INTO event(at,project,run,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
+                    params![crate::state::now(), name, active.id, format!("[steer] Queued live steering: {note}")],
+                );
+                core.notify();
+                return Ok(json!({"run": active.id, "live": true}));
+            }
             foreman::owner::requeue(
                 core,
                 active.id,
