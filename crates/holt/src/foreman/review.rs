@@ -274,11 +274,7 @@ fn route_supports_vision(
     list.iter().any(|entry| {
         let name = entry.split(':').next().unwrap_or(entry);
         machine.agents.get(name).is_some_and(|a| {
-            a.enabled
-                && match a.vision {
-                    Some(v) => v,
-                    None => a.secret_ref.is_none(), // CLI agents default to vision-capable unless marked false
-                }
+            a.enabled && a.vision != Some(false)
         })
     })
 }

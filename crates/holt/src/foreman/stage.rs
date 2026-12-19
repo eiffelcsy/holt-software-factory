@@ -785,17 +785,17 @@ pub fn execute(
             },
         },
         caps: Caps {
-            // A normal-risk review is close to one shot on the quoted diff; guarded work may read the repo.
+            // Generous per-stage turn defaults; custom per-model `max_turns` overrides via HOLT_MAX_TURNS.
             max_turns: if repair.is_some() {
-                3
+                6
             } else if r.stage == "review"
                 && (request["risk"] == "normal" || request["mode"] == "pre")
             {
-                12
+                24
             } else if matches!(r.stage.as_str(), "take" | "ask") {
-                10
+                20
             } else {
-                25
+                40
             },
             max_tokens: machine.limits.effective_run_tokens(),
         }

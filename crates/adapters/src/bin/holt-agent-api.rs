@@ -1879,8 +1879,6 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         json!({"role": "user", "content": initial_user_content}),
     ];
     let tools = tool_schemas(writes, shell);
-    let model_lower = model.to_ascii_lowercase();
-    let use_low_reasoning = model_lower.contains("deepseek") || model_lower.contains("flash");
     let effort_cfg = std::env::var("HOLT_REASONING_EFFORT")
         .unwrap_or_else(|_| "auto".to_string())
         .to_ascii_lowercase();
@@ -1895,11 +1893,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     let mut disable_thinking = match effort_cfg.as_str() {
         "none" | "off" => true,
         "low" | "medium" | "high" | "xhigh" => false,
-        _ => match thinking_mode.as_str() {
-            "on" | "true" | "1" => false,
-            "off" | "false" | "0" => use_low_reasoning,
-            _ => use_low_reasoning && !writes,
-        },
+        _ => matches!(thinking_mode.as_str(), "off" | "false" | "0"),
     };
     let mut include_stream_options = true;
     let mut use_streaming = true;
@@ -2146,8 +2140,8 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         if truncated {
             if truncation_nudges < 2 {
                 truncation_nudges += 1;
-                if truncation_nudges >= 2 && use_low_reasoning {
-                    // Second truncation in a row: disable thinking so the model immediately emits tool calls / output.
+                if truncation_nudges >= 2 && effort_cfg == "auto" {
+                    // Second truncation in a row in auto mode: disable thinking so the model immediately emits tool calls / output.
                     disable_thinking = true;
                 }
                 let _ = emit(

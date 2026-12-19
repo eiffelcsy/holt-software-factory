@@ -202,10 +202,15 @@ function selectedItem() {
 }
 function routeModel(stage) {
   const r = state.routes?.[stage];
-  if (Array.isArray(r) && r.length) return r[0];
+  if (Array.isArray(r) && r.length) {
+    const valid = enabledAgents();
+    const match = r.find(w => valid.includes(w));
+    if (match) return match;
+    if (valid.length) return valid[0];
+    return r[0];
+  }
   if (r && typeof r === 'object' && r.vendor) return 'Different from builder';
-  const enabled = Object.entries(state.config?.agents || {}).filter(([, a]) => a.enabled !== false).map(([n]) => n);
-  return enabled[0] || 'Not configured';
+  return enabledAgents()[0] || 'Not configured';
 }
 function modelDisplayName(worker) {
   const s = String(worker || '');
@@ -1749,7 +1754,7 @@ function renderWorkflow() {
     tag(modeLabel, 'blue')
   )
     + `<section class="panel pad">
-        <div class="workflow-line" style="margin-top:0">${['Scope', 'Build', 'Local checks', curRecipe === 'straight' ? 'Auto-merge' : curRecipe === 'careful' ? 'Full review' : '1 Focused review', 'Preview'].map((s, i) => `${i ? '<span class="wf-edge"></span>' : ''}<div class="workflow-stage"><span class="circle">${i === 4 ? icon('external') : i === 2 ? icon('check') : String(i + 1).padStart(2, '0')}</span>${s}<small>${[routeModel('plan'), routeModel('build'), 'LOCAL RUNNER', curRecipe === 'straight' ? 'FAST-TRACK' : routeModel('review'), 'YOU'][i]}</small></div>`).join('')}</div>
+        <div class="workflow-line" style="margin-top:0">${['Scope', 'Build', 'Local checks', curRecipe === 'straight' ? 'Auto-merge' : curRecipe === 'careful' ? 'Full review' : '1 Focused review', 'Preview'].map((s, i) => `${i ? '<span class="wf-edge"></span>' : ''}<div class="workflow-stage"><span class="circle">${i === 4 ? icon('external') : i === 2 ? icon('check') : String(i + 1).padStart(2, '0')}</span>${s}<small>${[modelDisplayName(routeModel('plan')), modelDisplayName(routeModel('build')), 'LOCAL RUNNER', curRecipe === 'straight' ? 'FAST-TRACK' : modelDisplayName(routeModel('review')), 'YOU'][i]}</small></div>`).join('')}</div>
       </section>
       <div class="split section-space">
         <section class="panel pad">
@@ -2004,7 +2009,8 @@ function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'bu
     const mp = modelPos.get(m);
     const mFlows = flows.filter(f => f.model === m);
     const isPrimary = m === primaryModel;
-    const acctName = state.config?.agents?.[m]?.accounts?.[0] || '';
+    const agentBase = String(m || '').split(':')[0];
+    const acctName = state.config?.agents?.[agentBase]?.accounts?.[0] || '';
     const acct = (state.telemetry?.accounts || []).find(a => a.name === acctName);
     const win = effectiveWindows(acct)[0];
     const pct = win ? Math.min(100, Math.max(0, Number(win.pct || 0))) : null;
@@ -2367,7 +2373,7 @@ async function renderFeatureModal() {
         <div class="panel pad" style="background:#1e1d1b;margin-bottom:14px">
           <div class="mini-grid" style="margin-top:0;margin-bottom:14px">
             <div><small>WORKFLOW PROFILE</small><span>${esc(wf.profile === 'auto' ? (state.telemetry?.detected_profile || 'web') : (wf.profile || 'web'))}</span></div>
-            <div><small>DELEGATION</small><span>${esc(routeModel('plan'))} → ${esc(routeModel('build'))}</span></div>
+            <div><small>DELEGATION</small><span>${esc(modelDisplayName(routeModel('plan')))} → ${esc(modelDisplayName(routeModel('build')))}</span></div>
           </div>
           ${(f.done_when || []).length ? `<div class="section-label" style="margin-top:6px">Outcomes (done when)</div>${f.done_when.map(o => `<div class="step">${icon('check')}<div>${esc(o)}</div></div>`).join('')}` : ''}
           ${(f.steps || []).length ? `<div class="section-label" style="margin-top:14px">Execution steps</div>${f.steps.map(s => {
@@ -2533,12 +2539,10 @@ function openProjectModal(mode = 'new') {
     <button type="button" role="tab" aria-selected="${mode === 'new'}" data-project-tab="new" class="inline"><span class="mark-sm">${mark}</span> Build a new app</button>
     <button type="button" role="tab" aria-selected="${mode === 'existing'}" data-project-tab="existing" class="inline">${icon('branch')} Add existing repo</button>
   </div>`;
-  const enabledModels = Object.entries(state.config?.agents || {})
-    .filter(([, cfg]) => cfg.enabled !== false)
-    .map(([name]) => name);
-  const defaultKickoff = enabledModels.find(m => /antigravity|codex|claude|opus|sonnet|gpt/i.test(m)) || enabledModels[0] || '';
-  const defaultUi = enabledModels.find(m => /antigravity|claude|codex|opus|sonnet/i.test(m)) || defaultKickoff;
-  const defaultBuilder = enabledModels.find(m => /deepseek|flash|mini|fast|haiku/i.test(m)) || enabledModels[0] || '';
+  const enabledModels = enabledAgents();
+  const defaultKickoff = enabledModels.find(m => /antigravity|codex|claude|opus|sonnet|gpt|muse|glimmer/i.test(m)) || enabledModels[0] || '';
+  const defaultUi = enabledModels.find(m => /antigravity|claude|codex|opus|sonnet|muse|glimmer/i.test(m)) || defaultKickoff;
+  const defaultBuilder = enabledModels.find(m => /deepseek|flash|mini|fast|haiku|muse|glimmer/i.test(m)) || enabledModels[0] || '';
   const formBody = mode === 'new' ? `
     <form id="new-app-form" class="new-app-flow">
       <div class="new-app-hero">
@@ -2554,17 +2558,17 @@ function openProjectModal(mode = 'new') {
       ${enabledModels.length ? `<div class="model-trio">
         <label class="trio-card">
           <span class="trio-label"><i style="background:${modelColor(defaultKickoff)}"></i>Kickoff &amp; Blueprint</span>
-          <select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('')}</select>
           <small>Plans features, architecture &amp; specs</small>
         </label>
         <label class="trio-card">
           <span class="trio-label"><i style="background:${modelColor(defaultUi)}"></i>UI Builder</span>
-          <select name="ui_build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultUi ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select name="ui_build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultUi ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('')}</select>
           <small>Builds Phase 1 UI shell &amp; Visual QA</small>
         </label>
         <label class="trio-card">
           <span class="trio-label"><i style="background:${modelColor(defaultBuilder)}"></i>Code Builder</span>
-          <select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('')}</select>
           <small>Workhorse for logic, APIs &amp; tests</small>
         </label>
       </div>` : ''}
@@ -2594,12 +2598,12 @@ function openProjectModal(mode = 'new') {
       ${enabledModels.length ? `<div class="model-trio" style="grid-template-columns:1fr 1fr">
         <label class="trio-card">
           <span class="trio-label"><i style="background:${modelColor(defaultKickoff)}"></i>Architect &amp; Planner</span>
-          <select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select name="kickoff_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultKickoff ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('')}</select>
           <small>Analyzes repo &amp; scopes features</small>
         </label>
         <label class="trio-card">
           <span class="trio-label"><i style="background:${modelColor(defaultBuilder)}"></i>Code Builder</span>
-          <select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select name="build_model">${enabledModels.map(m => `<option value="${esc(m)}" ${m === defaultBuilder ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('')}</select>
           <small>Implements features &amp; runs tests</small>
         </label>
       </div>` : ''}
@@ -3240,14 +3244,12 @@ async function handleAction(el) {
     `, `<button type="button" class="small" data-action="close-modal">Cancel</button>`);
   } else if (a === 'open-redo-kickoff') {
     const needId = Number(d.need);
-    const enabled = Object.entries(state.config?.agents || {})
-      .filter(([, cfg]) => cfg.enabled !== false)
-      .map(([name]) => name);
+    const enabled = enabledAgents();
     const curKickoff = routeModel('kickoff');
     showModal('Redo Kickoff proposal', `
       <p class="quiet" style="font-size:12px;margin-bottom:14px">Tell the Architect what to change (style, scope, or features) and optionally switch models. Holt will replace the current proposal with a fresh one.</p>
       <form id="redo-kickoff-form" data-need="${needId}">
-        ${enabled.length ? `<label class="field"><span>Kickoff model</span><select name="model">${enabled.map(m => `<option value="${esc(m)}" ${m === curKickoff ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>` : ''}
+        ${enabled.length ? `<label class="field"><span>Kickoff model</span><select name="model">${enabled.map(m => `<option value="${esc(m)}" ${m === curKickoff ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('')}</select></label>` : ''}
         <label class="field"><span>What would you like changed? (optional)</span><textarea name="feedback" rows="3" placeholder="e.g. Make it more minimal, focus on offline export, drop social features…" autofocus></textarea></label>
         <button type="submit" class="primary small">${icon('spark')} Redo kickoff ${icon('arrow')}</button>
       </form>
