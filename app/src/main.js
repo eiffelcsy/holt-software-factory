@@ -2009,10 +2009,10 @@ function renderSettings() {
         </div>
         <div class="model-row">
           <span class="letter">U</span>
-          <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? `Version ${esc(state.updateInfo.latest)} is available on GitHub Releases.` : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub Releases for a newer prebuilt Holt.app.')}</small></div>
+          <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? (state.updateInfo?.note ? esc(state.updateInfo.note) : `Version ${esc(state.updateInfo.latest)} is available on GitHub.`) : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub for newer commits or releases and update in one click.')}</small></div>
           <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.1.0')}`}</span>
           <span class="mono muted">APP</span>
-          <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="open-update-url">Update available ↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
+          <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="${state.updateInfo?.can_self_update ? 'apply-update' : 'open-update-url'}">${state.updateInfo?.can_self_update ? 'Update now' : 'Download ↗'}</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
         </div>
       </section>`;
 }
@@ -3953,6 +3953,13 @@ async function handleAction(el) {
       toast(res?.note || `Holt v${res?.current || '0.1.0'} is up to date.`);
     }
     render(true);
+  } else if (a === 'apply-update') {
+    try {
+      const res = await api('apply_update', {});
+      toast(`Updating Holt from ${res?.repo || 'origin/main'}… app will relaunch in ~15 seconds.`);
+    } catch (err) {
+      toast(`Update failed: ${err?.message || err}`, true);
+    }
   } else if (a === 'open-update-url') {
     const url = state.updateInfo?.download_url || state.updateInfo?.release_url || 'https://github.com/eiffelcsy/holt-software-factory/releases';
     await api('open_url', { url }).catch(() => {

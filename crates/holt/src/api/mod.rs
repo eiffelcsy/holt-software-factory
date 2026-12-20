@@ -4266,6 +4266,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update"],
         })),
         "check_update" => Ok(check_github_update()),
+        "apply_update" => Ok(trigger_self_update(&core.home)?),
         "doctor" => Ok(run_system_doctor(core)),
         "diagnostics_export" => {
             let report = build_diagnostics_bundle(core)?;
@@ -6701,9 +6702,104 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
+fn locate_holt_repo() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(env_repo) = std::env::var("HOLT_REPO") {
+        candidates.push(PathBuf::from(env_repo));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(&home).join("holt-software-factory"));
+        candidates.push(
+            PathBuf::from(&home)
+                .join("Documents/ChatGPT/softwarefactory/holt-software-factory-v0.2"),
+        );
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.join("scripts/update-app.sh").exists() && p.join(".git").exists())
+}
+
+fn check_git_commits_behind(repo: &Path) -> Option<(u64, String, String)> {
+    let _ = std::process::Command::new("git")
+        .args(["fetch", "-q", "origin", "main"])
+        .current_dir(repo)
+        .output();
+    let count_out = std::process::Command::new("git")
+        .args(["rev-list", "--count", "HEAD..origin/main"])
+        .current_dir(repo)
+        .output()
+        .ok()?;
+    let behind: u64 = String::from_utf8_lossy(&count_out.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    let local_sha = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let remote_sha = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "origin/main"])
+        .current_dir(repo)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    Some((behind, local_sha, remote_sha))
+}
+
+fn trigger_self_update(home: &Path) -> Result<Value> {
+    let repo = locate_holt_repo()
+        .context("local Holt repo not found; run scripts/update-app.sh from your clone")?;
+    let log_path = home.join("update.log");
+    let script = repo.join("scripts/update-app.sh");
+    let cmd = format!(
+        "nohup bash '{}' > '{}' 2>&1 &",
+        script.display(),
+        log_path.display()
+    );
+    let status = std::process::Command::new("sh")
+        .args(["-c", &cmd])
+        .current_dir(&repo)
+        .status()
+        .context("failed to start update script")?;
+    ensure!(status.success(), "update script could not be launched");
+    Ok(json!({
+        "started": true,
+        "repo": repo.display().to_string(),
+        "log": log_path.display().to_string(),
+    }))
+}
+
 fn check_github_update() -> Value {
     let current = env!("CARGO_PKG_VERSION");
     let repo = "eiffelcsy/holt-software-factory";
+    let local_repo = locate_holt_repo();
+    let can_self_update = local_repo.is_some();
+
+    if let Some(ref rpath) = local_repo {
+        if let Some((behind, local_sha, remote_sha)) = check_git_commits_behind(rpath) {
+            if behind > 0 {
+                return json!({
+                    "ok": true,
+                    "current": local_sha,
+                    "latest": remote_sha,
+                    "behind": behind,
+                    "update_available": true,
+                    "can_self_update": true,
+                    "note": format!("{behind} new commit{} available on origin/main ({local_sha} → {remote_sha}).", if behind == 1 { "" } else { "s" }),
+                    "release_url": format!("https://github.com/{repo}/commits/main"),
+                    "source": "git_main",
+                });
+            }
+        }
+    }
+
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let out = std::process::Command::new("curl")
         .args([
@@ -6740,6 +6836,7 @@ fn check_github_update() -> Value {
                         "current": current,
                         "latest": tag,
                         "update_available": newer,
+                        "can_self_update": can_self_update,
                         "download_url": asset_url,
                         "release_url": v["html_url"].as_str(),
                         "source": "github_release",
@@ -6753,9 +6850,10 @@ fn check_github_update() -> Value {
         "current": current,
         "latest": current,
         "update_available": false,
+        "can_self_update": can_self_update,
         "download_url": format!("https://github.com/{repo}/releases"),
         "release_url": format!("https://github.com/{repo}/releases"),
-        "note": "No published GitHub Release tag found yet. Use scripts/update-app.sh or push a v* tag.",
+        "note": "Up to date with origin/main.",
         "source": "none",
     })
 }
