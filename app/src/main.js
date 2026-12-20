@@ -4113,16 +4113,57 @@ async function handleAction(el) {
     if (!cfg.accounts[p.account]) cfg.accounts[p.account] = { windows: ['5h', '7d'], reserve: 0, guess: { '5h': 200000000, '7d': 2000000000 } };
     cfg.agents[p.name] = { adapter: p.adapter, accounts: [p.account], enabled: true };
     await api('write_machine_config', cfg);
-    toast(`Connected ${p.label}.`);
     await refresh();
+    state.agentStatuses = await api('agents_status').catch(() => state.agentStatuses || {});
+    const st = state.agentStatuses?.[p.name];
+    const installCmds = {
+      claude: 'npm install -g @anthropic-ai/claude-code',
+      codex: 'npm install -g @openai/codex',
+      gemini: 'npm install -g @google/gemini-cli',
+      antigravity: 'Install Antigravity or symlink agy into ~/.local/bin/agy',
+    };
+    const loginCmds = {
+      claude: 'claude',
+      codex: 'codex login',
+      gemini: 'gemini',
+      antigravity: 'agy login',
+    };
+    if (st && !st.installed) {
+      const cmd = installCmds[p.name] || '';
+      showModal(`${p.label} CLI not found`, `
+        <p class="quiet" style="font-size:12.5px;line-height:1.65;margin-bottom:12px">Added <strong>${esc(p.label)}</strong>, but the CLI binary isn't installed on this Mac (or not on your <code>PATH</code>).</p>
+        ${cmd ? `<pre class="panel pad mono" style="font-size:11.5px;margin-bottom:14px;overflow-x:auto">${esc(cmd)}</pre>` : ''}
+        <p class="muted" style="font-size:11.5px">Install it, then click <strong>Check status</strong> — or remove the preset below.</p>
+      `, `<button type="button" class="small danger" data-action="remove-agent" data-name="${esc(p.name)}" data-close-modal="1">Remove preset</button>${cmd ? `<button type="button" class="small subtle" data-action="copy-text" data-copy="${esc(cmd)}">Copy install command</button>` : ''}<button type="button" class="primary small" data-action="close-modal">Keep anyway</button>`);
+    } else if (st && !st.signed_in) {
+      const cmd = loginCmds[p.name] || p.name;
+      showModal(`Sign in to ${p.label}`, `
+        <p class="quiet" style="font-size:12.5px;line-height:1.65;margin-bottom:12px"><strong>${esc(p.label)}</strong> is installed, but you need to sign in before Holt can use it or read real usage.</p>
+        <pre class="panel pad mono" style="font-size:11.5px;margin-bottom:14px;overflow-x:auto">${esc(cmd)}</pre>
+      `, `<button type="button" class="small subtle" data-action="copy-text" data-copy="${esc(cmd)}">Copy login command</button><button type="button" class="primary small" data-action="close-modal">Done</button>`);
+    } else {
+      toast(`Connected ${p.label}.`);
+    }
+    render(true);
   } else if (a === 'remove-custom') {
     await api('remove_custom_model', { name: d.name });
     toast(`Removed ${d.name}.`);
     await refresh();
   } else if (a === 'remove-agent') {
     const cfg = structuredClone(state.config);
+    const removedAccounts = new Set(cfg.agents?.[d.name]?.accounts || []);
     delete cfg.agents?.[d.name];
+    // Prune any orphaned pacing account no longer referenced by any remaining agent.
+    const stillUsed = new Set(
+      Object.values(cfg.agents || {}).flatMap(ag => ag?.accounts || [])
+    );
+    for (const acc of removedAccounts) {
+      if (!stillUsed.has(acc) && cfg.accounts?.[acc]) {
+        delete cfg.accounts[acc];
+      }
+    }
     await api('write_machine_config', cfg);
+    if (d.closeModal) $('#modal')?.close();
     toast(`Removed ${d.name}.`);
     await refresh();
   } else if (a === 'unlock-all-limits') {
