@@ -124,7 +124,7 @@ const PRESETS = [
   { name: 'gemini', label: 'Gemini', detail: 'Gemini CLI · subscription', adapter: 'holt-agent-gemini', account: 'gemini-subscription' },
 ];
 
-const VIEW_ORDER = ['assistant', 'factory', 'next', 'runs', 'usage', 'direction', 'workflow', 'models', 'routing'];
+const VIEW_ORDER = ['assistant', 'factory', 'next', 'runs', 'usage', 'direction', 'workflow', 'models', 'routing', 'settings'];
 
 const state = {
   view: 'factory',
@@ -418,7 +418,7 @@ function renderNav() {
   const needCount = projectNeeds().length + pendingApprovalIdeas().length;
   const sections = [
     ['main-nav', [
-      ['assistant', 'Chat', 'spark', ''],
+      ['assistant', 'Command', 'holt', ''],
       ['factory', 'Factory', 'factory', ''],
       ['next', 'Next', 'next', needCount ? `<span class="navcount amber">${needCount}</span>` : ''],
       ['runs', 'Runs', 'runs', `<span class="navcount ${activeWorkers ? 'blue' : ''}">${isPaused() ? '—' : activeWorkers}</span>`],
@@ -431,6 +431,7 @@ function renderNav() {
     ['resource-nav', [
       ['models', 'Models', 'models', ''],
       ['routing', 'Routing', 'route', ''],
+      ['settings', 'Settings', 'settings', ''],
     ]],
   ];
   for (const [id, entries] of sections) {
@@ -1956,56 +1957,65 @@ function renderModels() {
           </div>
         </div>`;
       }).join('') || '<div class="empty">No models connected yet. Add a CLI preset below or connect an OpenAI-compatible API.</div>'}</section>
-      <div class="between section-space" style="margin-bottom:12px"><h2 style="font-size:14px">Voice &amp; Image APIs</h2><span class="mono muted" style="font-size:11px">Optional media backends</span></div>
-      <section class="panel">
-        ${(() => {
-          const ig = state.config?.image_gen || {};
-          const igApi = ig.provider === 'api';
-          const igLabel = igApi
-            ? `${ig.model || 'gpt-image-1'}${ig.agent ? ` via ${ig.agent}` : ''}`
-            : 'Antigravity (agy) · built-in';
-          const vc = state.config?.voice || {};
-          const vcLabel = vc.enabled
-            ? `${vc.model || 'whisper-1'}${vc.agent ? ` via ${vc.agent}` : ''}`
-            : 'Not connected';
-          return `<div class="model-row">
-            <span class="letter">I</span>
-            <div><strong>Image Generation</strong><small>Used by <code>generate_image</code> for hero art, wallpapers &amp; illustrations.</small></div>
-            <span class="mono ${igApi ? 'quiet' : 'muted'}">${esc(igLabel)}</span>
-            <span class="mono muted">${igApi ? 'API' : 'CLI'}</span>
-            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-image-gen">Configure</button></div>
-          </div>
-          <div class="model-row">
-            <span class="letter">V</span>
-            <div><strong>Voice Dictation</strong><small>Adds an API mic button to every chatbox (Whisper-compatible <code>/audio/transcriptions</code>).</small></div>
-            <span class="mono ${vc.enabled ? 'quiet' : 'muted'}">${esc(vcLabel)}</span>
-            <span class="mono muted">API</span>
-            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-voice">${vc.enabled ? 'Configure' : 'Connect'}</button></div>
-          </div>
-          <div class="model-row">
-            <span class="letter">A</span>
-            <div><strong>Appearance</strong><small>Smoked-stone translucency, Greek temple dusk wallpaper, panel &amp; main area blur, and custom background upload.</small></div>
-            <span class="mono quiet">${esc(getAppearanceLabel())}</span>
-            <span class="mono muted">UI</span>
-            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-appearance">Customize</button></div>
-          </div>
-          <div class="model-row">
-            <span class="letter">D</span>
-            <div><strong>System Doctor &amp; Backup</strong><small>Check git, CLIs, models &amp; disk health; export sanitized diagnostics or backup/restore settings (keys excluded).</small></div>
-            <span class="mono muted">Preflight</span>
-            <span class="mono muted">SYS</span>
-            <div class="model-actions"><button type="button" class="small subtle" data-action="open-doctor">Run checks</button></div>
-          </div>
-          <div class="model-row">
-            <span class="letter">U</span>
-            <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? `Version ${esc(state.updateInfo.latest)} is available on GitHub Releases.` : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub Releases for a newer prebuilt Holt.app.')}</small></div>
-            <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.1.0')}`}</span>
-            <span class="mono muted">APP</span>
-            <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="open-update-url">Update available ↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
-          </div>`;
-        })()}
-      </section>
       ${unconnected.length ? `<div class="between section-space" style="margin-bottom:12px"><h2 style="font-size:14px">Available CLI presets</h2></div><section class="panel">${unconnected.map(p => `<div class="model-row"><span class="letter">${p.label[0]}</span><div><strong>${p.label}</strong><small>${p.detail}</small></div><span class="mono muted">Not connected</span><span></span><button type="button" class="small subtle" data-action="connect-preset" data-preset="${p.name}">Add</button></div>`).join('')}</section>` : ''}`;
+}
+
+function renderSettings() {
+  const ig = state.config?.image_gen || {};
+  const igApi = ig.provider === 'api';
+  const igLabel = igApi
+    ? `${ig.model || 'gpt-image-1'}${ig.agent ? ` via ${ig.agent}` : ''}`
+    : 'Antigravity (agy) · built-in';
+  const vc = state.config?.voice || {};
+  const vcLabel = vc.enabled
+    ? `${vc.model || 'whisper-1'}${vc.agent ? ` via ${vc.agent}` : ''}`
+    : 'Not connected';
+
+  return pageHead('Settings', 'Configure appearance, media APIs, system diagnostics, settings backups, and app updates.', '')
+    + `<div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Appearance</h2><span class="mono muted" style="font-size:11px">Theme &amp; blur</span></div>
+      <section class="panel" style="margin-bottom:22px">
+        <div class="model-row">
+          <span class="letter">A</span>
+          <div><strong>Smoked-Stone Theme</strong><small>Greek temple dusk wallpaper, presets, custom image upload, panel blur, right main area blur, and glass tint.</small></div>
+          <span class="mono quiet">${esc(getAppearanceLabel())}</span>
+          <span class="mono muted">UI</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-appearance">Customize</button></div>
+        </div>
+      </section>
+      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Voice &amp; Image APIs</h2><span class="mono muted" style="font-size:11px">Optional media backends</span></div>
+      <section class="panel" style="margin-bottom:22px">
+        <div class="model-row">
+          <span class="letter">V</span>
+          <div><strong>Voice Dictation</strong><small>Adds an API mic button to every chatbox (Whisper-compatible <code>/audio/transcriptions</code>).</small></div>
+          <span class="mono ${vc.enabled ? 'quiet' : 'muted'}">${esc(vcLabel)}</span>
+          <span class="mono muted">API</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-voice">${vc.enabled ? 'Configure' : 'Connect'}</button></div>
+        </div>
+        <div class="model-row">
+          <span class="letter">I</span>
+          <div><strong>Image Generation</strong><small>Used by <code>generate_image</code> for hero art, wallpapers &amp; illustrations.</small></div>
+          <span class="mono ${igApi ? 'quiet' : 'muted'}">${esc(igLabel)}</span>
+          <span class="mono muted">${igApi ? 'API' : 'CLI'}</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-image-gen">Configure</button></div>
+        </div>
+      </section>
+      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">System &amp; Updates</h2><span class="mono muted" style="font-size:11px">Health, backup &amp; releases</span></div>
+      <section class="panel">
+        <div class="model-row">
+          <span class="letter">D</span>
+          <div><strong>System Doctor &amp; Backup</strong><small>Check git, CLIs, models &amp; disk health; export sanitized diagnostics or backup/restore settings (keys excluded).</small></div>
+          <span class="mono muted">Preflight</span>
+          <span class="mono muted">SYS</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="open-doctor">Run checks</button></div>
+        </div>
+        <div class="model-row">
+          <span class="letter">U</span>
+          <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? `Version ${esc(state.updateInfo.latest)} is available on GitHub Releases.` : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub Releases for a newer prebuilt Holt.app.')}</small></div>
+          <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.1.0')}`}</span>
+          <span class="mono muted">APP</span>
+          <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="open-update-url">Update available ↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
+        </div>
+      </section>`;
 }
 
 function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'build') {
@@ -2501,6 +2511,7 @@ function render(force = false) {
     workflow: renderWorkflow,
     models: renderModels,
     routing: renderRouting,
+    settings: renderSettings,
   };
   const sameView = state._lastMainView === state.view;
   const nextHtml = (pages[state.view] || renderFactory)();
@@ -3459,8 +3470,8 @@ async function handleAction(el) {
     render(true);
   } else if (a === 'assistant-mic') {
     if (!state.config?.voice?.enabled) {
-      toast('Connect a Voice API in Models → Voice & Image APIs first.');
-      state.view = 'models';
+      toast('Connect a Voice API in Settings → Voice & Image APIs first.');
+      state.view = 'settings';
       render(true);
       return;
     }
