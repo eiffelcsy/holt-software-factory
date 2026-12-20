@@ -54,7 +54,7 @@ fi
 ln -s "$install" "$preview"
 codesign --verify --deep --strict "$preview"
 ditto -c -k --keepParent --noextattr --norsrc "$bundle" dist/Holt-local.zip
-if command -v launchctl >/dev/null 2>&1; then
+if test "${HOLT_SKIP_DAEMON_RESTART:-0}" != "1" && command -v launchctl >/dev/null 2>&1; then
     launchctl kickstart -k "gui/$(id -u)/dev.holt.foreman" >/dev/null 2>&1 || true
 fi
 printf 'Installed %s; packaged %s/dist/Holt-local.zip\n' "$install" "$(pwd)"
