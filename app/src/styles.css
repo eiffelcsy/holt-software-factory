@@ -1618,8 +1618,13 @@ dialog#modal.modal-wide {
   border-radius: 4px;
   font-size: 11.5px;
   gap: 7px;
-  background: rgba(28, 25, 22, 0.85);
+  background: transparent;
+  border-color: var(--rule);
   box-shadow: none;
+}
+.hs.hs-compact .hs-trigger:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--line);
 }
 .hs-dot {
   width: 7px;
@@ -1936,6 +1941,15 @@ body.has-wallpaper .factory-bar .tabs button.active {
 }
 body.has-wallpaper .voice-mic-btn {
   background: rgba(20, 15, 11, 0.78);
+  border-color: var(--line);
+}
+body.has-wallpaper .hs-trigger {
+  background: transparent;
+  border-color: var(--rule);
+  box-shadow: none;
+}
+body.has-wallpaper .hs-trigger:hover {
+  background: rgba(255, 255, 255, 0.04);
   border-color: var(--line);
 }
 
@@ -2766,13 +2780,11 @@ body.mode-assistant .page {
 .cx-msg-user {
   align-self: flex-end;
   max-width: 82%;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: rgba(24, 18, 13, 0.56);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  font-size: 13.5px;
+  padding: 9px 13px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: rgba(24, 18, 13, 0.36);
+  font-size: 12.5px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2780,9 +2792,12 @@ body.mode-assistant .page {
 .cx-msg-ai {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-left: 14px;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
   border-left: 2px solid var(--amber);
+  background: transparent;
 }
 .cx-msg-meta {
   display: flex;
@@ -2792,8 +2807,8 @@ body.mode-assistant .page {
   color: var(--muted);
 }
 .cx-msg-body {
-  font-size: 13.5px;
-  line-height: 1.68;
+  font-size: 12.5px;
+  line-height: 1.65;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -2881,15 +2896,15 @@ body.mode-assistant .page {
   width: 100%;
   max-width: none;
   margin: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--rule);
   border-radius: 6px;
-  background: rgba(22, 17, 13, 0.72);
-  backdrop-filter: blur(calc(var(--glass-blur, 14px) + 2px)) saturate(112%);
-  -webkit-backdrop-filter: blur(calc(var(--glass-blur, 14px) + 2px)) saturate(112%);
+  background: rgba(28, 22, 17, calc(var(--glass-alpha, 0.62) * 0.72));
+  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   transition: border-color 150ms var(--holt-ease);
 }
 .cx-composer-box:focus-within {
-  border-color: rgba(214, 192, 158, 0.5);
+  border-color: var(--line);
 }
 .cx-composer-box textarea {
   width: 100%;
@@ -2897,9 +2912,9 @@ body.mode-assistant .page {
   border: 0 !important;
   background: transparent !important;
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: 12.5px;
   line-height: 1.55;
-  padding: 13px 16px 8px;
+  padding: 12px 14px 8px;
   outline: none;
 }
 .cx-composer-bar {
@@ -2916,9 +2931,23 @@ body.mode-assistant .page {
   min-height: 26px;
   padding: 2px 8px;
   border: 1px solid var(--rule);
-  border-radius: 3px;
-  background: transparent;
+  border-radius: 4px;
+  background: transparent !important;
   color: var(--quiet);
+}
+.cx-mini-sel:hover {
+  border-color: var(--line);
+  color: var(--ink);
+}
+.cx-composer-bar .hs-trigger {
+  background: transparent !important;
+  border-color: var(--rule) !important;
+  box-shadow: none !important;
+  border-radius: 4px !important;
+}
+.cx-composer-bar .hs-trigger:hover {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: var(--line) !important;
 }
 .cx-mic-inline {
   padding: 4px 8px;

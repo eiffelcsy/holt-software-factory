@@ -4231,8 +4231,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "daemon_version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update"],
         })),
+        "check_update" => Ok(check_github_update()),
         "doctor" => Ok(run_system_doctor(core)),
         "diagnostics_export" => {
             let report = build_diagnostics_bundle(core)?;
@@ -6655,6 +6656,78 @@ fn execute_assistant_action(
     }
 }
 
+fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
+    let clean = tag.trim().trim_start_matches('v');
+    let mut parts = clean.split('.').map(|s| s.parse::<u64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => latest.trim() != current.trim() && !latest.trim().is_empty(),
+    }
+}
+
+fn check_github_update() -> Value {
+    let current = env!("CARGO_PKG_VERSION");
+    let repo = "eiffelcsy/holt-software-factory";
+    let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let out = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "8",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: Holt-App",
+            &api_url,
+        ])
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {
+                if let Some(tag) = v["tag_name"].as_str() {
+                    let asset_url = v["assets"]
+                        .as_array()
+                        .and_then(|arr| {
+                            arr.iter().find_map(|a| {
+                                let name = a["name"].as_str().unwrap_or("");
+                                if name.ends_with(".zip") || name.ends_with(".dmg") {
+                                    a["browser_download_url"].as_str().map(String::from)
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                        .or_else(|| v["html_url"].as_str().map(String::from));
+                    let newer = is_newer_version(current, tag);
+                    return json!({
+                        "ok": true,
+                        "current": current,
+                        "latest": tag,
+                        "update_available": newer,
+                        "download_url": asset_url,
+                        "release_url": v["html_url"].as_str(),
+                        "source": "github_release",
+                    });
+                }
+            }
+        }
+    }
+    json!({
+        "ok": true,
+        "current": current,
+        "latest": current,
+        "update_available": false,
+        "download_url": format!("https://github.com/{repo}/releases"),
+        "release_url": format!("https://github.com/{repo}/releases"),
+        "note": "No published GitHub Release tag found yet. Use scripts/update-app.sh or push a v* tag.",
+        "source": "none",
+    })
+}
+
 fn which_exists(bin: &str) -> bool {
     std::process::Command::new("sh")
         .args(["-c", &format!("command -v {bin} >/dev/null 2>&1")])
@@ -7213,5 +7286,13 @@ mod assistant_and_media_tests {
         assert_eq!(cfg.limits.max_parallel_runs, 12);
         assert_eq!(cfg.limits.ask_frontier_max_calls, 2);
         assert!(cfg.voice.enabled);
+    }
+
+    #[test]
+    fn semver_update_comparison_works() {
+        assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(!is_newer_version("0.1.0", "v0.1.0"));
+        assert!(!is_newer_version("0.2.0", "v0.1.9"));
     }
 }

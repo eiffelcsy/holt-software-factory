@@ -1995,6 +1995,13 @@ function renderModels() {
             <span class="mono muted">Preflight</span>
             <span class="mono muted">SYS</span>
             <div class="model-actions"><button type="button" class="small subtle" data-action="open-doctor">Run checks</button></div>
+          </div>
+          <div class="model-row">
+            <span class="letter">U</span>
+            <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? `Version ${esc(state.updateInfo.latest)} is available on GitHub Releases.` : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub Releases for a newer prebuilt Holt.app.')}</small></div>
+            <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.1.0')}`}</span>
+            <span class="mono muted">APP</span>
+            <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="open-update-url">Update available ↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
           </div>`;
         })()}
       </section>
@@ -3925,6 +3932,21 @@ async function handleAction(el) {
         img.src = String(reader.result || '');
       };
       reader.readAsDataURL(file);
+    });
+  } else if (a === 'check-update') {
+    toast('Checking GitHub Releases…');
+    const res = await api('check_update', {}).catch(err => ({ ok: false, note: String(err?.message || err) }));
+    state.updateInfo = res;
+    if (res?.update_available) {
+      toast(`Update available: ${res.latest}`);
+    } else {
+      toast(res?.note || `Holt v${res?.current || '0.1.0'} is up to date.`);
+    }
+    render(true);
+  } else if (a === 'open-update-url') {
+    const url = state.updateInfo?.download_url || state.updateInfo?.release_url || 'https://github.com/eiffelcsy/holt-software-factory/releases';
+    await api('open_url', { url }).catch(() => {
+      if (typeof window !== 'undefined') window.open(url, '_blank');
     });
   } else if (a === 'open-doctor') {
     const res = await api('doctor', {});
