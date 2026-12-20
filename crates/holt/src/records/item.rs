@@ -254,8 +254,7 @@ pub fn compact_ideas(repo: &Path) -> Result<Vec<(String, String)>> {
     let mut movable: Vec<(u32, PathBuf, Item)> = items
         .iter()
         .filter(|(_, i)| {
-            matches!(i.status, Status::Idea | Status::Considering)
-                && !reserved_elsewhere(i, &me)
+            matches!(i.status, Status::Idea | Status::Considering) && !reserved_elsewhere(i, &me)
         })
         .filter_map(|(p, i)| {
             let n = i.id.strip_prefix(&tag)?.parse::<u32>().ok()?;

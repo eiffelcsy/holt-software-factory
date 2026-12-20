@@ -284,7 +284,13 @@ fn antigravity_windows(result: &Value, now: u64) -> Value {
             };
             // Put 5h before weekly so the primary clock shows the 5-hour window first.
             let mut ordered: Vec<&Value> = buckets.iter().collect();
-            ordered.sort_by_key(|b| if b["window"].as_str() == Some("5h") { 0 } else { 1 });
+            ordered.sort_by_key(|b| {
+                if b["window"].as_str() == Some("5h") {
+                    0
+                } else {
+                    1
+                }
+            });
             for bucket in ordered {
                 let Some(rem) = bucket["remaining_fraction"].as_f64() else {
                     continue;

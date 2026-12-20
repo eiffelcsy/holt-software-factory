@@ -130,7 +130,11 @@ pub fn notify_desktop(title: &str, body: &str) {
     if cfg!(test) || !cfg!(target_os = "macos") {
         return;
     }
-    let clean = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
+    let clean = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', " ")
+    };
     let script = format!(
         "display notification \"{}\" with title \"{}\"",
         clean(body),

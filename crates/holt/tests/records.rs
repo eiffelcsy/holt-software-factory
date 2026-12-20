@@ -434,7 +434,8 @@ fn dropping_idea_compacts_ids_and_reuses_numbers_after_shipped() {
     let renames = holt::records::item::compact_ideas(p).unwrap();
     assert_eq!(renames, vec![("S-8".to_string(), "S-7".to_string())]);
     assert!(!p.join(".factory/items/S-8.md").exists());
-    let s7 = Item::parse(&std::fs::read_to_string(p.join(".factory/items/S-7.md")).unwrap()).unwrap();
+    let s7 =
+        Item::parse(&std::fs::read_to_string(p.join(".factory/items/S-7.md")).unwrap()).unwrap();
     assert_eq!(s7.id, "S-7");
     assert_eq!(s7.title, "Idea 8");
 

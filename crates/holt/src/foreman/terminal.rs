@@ -70,7 +70,10 @@ impl Drop for ProcessManager {
 fn detect_url(line: &str) -> Option<String> {
     for token in line.split_whitespace() {
         let cleaned = token.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>')
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>'
+            )
         });
         if cleaned.starts_with("http://localhost:")
             || cleaned.starts_with("http://127.0.0.1:")
@@ -381,10 +384,7 @@ impl ProcessManager {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        entry
-            .lock()
-            .map(|p| snapshot_proc(&p))
-            .unwrap_or(initial)
+        entry.lock().map(|p| snapshot_proc(&p)).unwrap_or(initial)
     }
 
     pub fn stop(&mut self, id: u64) -> Result<Value> {
@@ -651,7 +651,13 @@ fn handle_static_request(mut stream: TcpStream, canonical_root: &Path) -> std::i
     }
     let req = String::from_utf8_lossy(&buf[..n]);
     let Some(first_line) = req.lines().next() else {
-        return write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Bad Request", false);
+        return write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            b"Bad Request",
+            false,
+        );
     };
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -685,9 +691,7 @@ fn handle_static_request(mut stream: TcpStream, canonical_root: &Path) -> std::i
             head_only,
         );
     };
-    if decoded.contains('\0')
-        || decoded.contains('\\')
-        || decoded.split('/').any(|seg| seg == "..")
+    if decoded.contains('\0') || decoded.contains('\\') || decoded.split('/').any(|seg| seg == "..")
     {
         return write_http_response(
             &mut stream,
@@ -796,8 +800,12 @@ mod tests {
 
         let (status, headers, body) = http_get(url, "/");
         assert_eq!(status, 200);
-        assert!(headers.to_ascii_lowercase().contains("content-type: text/html"));
-        assert!(headers.to_ascii_lowercase().contains("cache-control: no-cache"));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("content-type: text/html"));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("cache-control: no-cache"));
         assert!(body.contains("app.js"));
 
         let (js_status, js_headers, js_body) = http_get(url, "/app.js");

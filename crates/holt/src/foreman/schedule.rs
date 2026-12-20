@@ -235,9 +235,7 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
                 |r| r.get(0),
             )?;
             let mut route = build_route(&core.home, run.id);
-            if route == "build"
-                && config.route.contains_key("ui_build")
-                && is_ui_build(item, step)
+            if route == "build" && config.route.contains_key("ui_build") && is_ui_build(item, step)
             {
                 route = "ui_build".into();
             }
@@ -385,9 +383,11 @@ pub fn api_route(
 ) -> bool {
     let route = match config.route.get(stage) {
         Some(crate::config::AgentRoute::Agents(agents))
-            if agents
-                .iter()
-                .any(|w| machine.agents.contains_key(w.split(':').next().unwrap_or(w))) =>
+            if agents.iter().any(|w| {
+                machine
+                    .agents
+                    .contains_key(w.split(':').next().unwrap_or(w))
+            }) =>
         {
             agents.clone()
         }
@@ -447,8 +447,8 @@ pub fn select_with_pace(
 ) -> Result<(Option<Selection>, Duration)> {
     let stage_allowed = |agent: &crate::config::Agent, st: &str| {
         let canonical = match st {
-            "copilot" | "copilot_override" | "kickoff" | "blueprint" | "workflow"
-            | "direction" | "take" | "ask" | "prioritise" => "plan",
+            "copilot" | "copilot_override" | "kickoff" | "blueprint" | "workflow" | "direction"
+            | "take" | "ask" | "prioritise" => "plan",
             "ui_build" => "build",
             other => other,
         };

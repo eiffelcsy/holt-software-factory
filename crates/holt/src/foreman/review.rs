@@ -37,7 +37,10 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
     let config = ProjectConfig::load(&repo)?;
     let branch = r.branch.as_deref().context("branch missing")?;
     let target = crate::config::target_branch(&repo);
-    let changed = git::git(&repo, &["diff", "--name-only", &format!("{target}...{branch}")])?;
+    let changed = git::git(
+        &repo,
+        &["diff", "--name-only", &format!("{target}...{branch}")],
+    )?;
     let risk = Risk::new(&config.risk)?
         .classify(&changed.lines().map(String::from).collect::<Vec<_>>())
         .class;
@@ -48,7 +51,11 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
     ) || super::health::strict(core, &r.project)?
         || risk == Class::Guarded
         || !crate::check::irreversible::detect(&repo, "main", branch, &config)?.is_empty();
-    if !force && !different && risk != Class::Guarded && config.workflow.default_recipe == "straight" {
+    if !force
+        && !different
+        && risk != Class::Guarded
+        && config.workflow.default_recipe == "straight"
+    {
         return Ok(false);
     }
     if !force && risk == Class::Low && !different && config.workflow.default_recipe != "careful" {
@@ -79,7 +86,10 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
         && config.workflow.default_recipe == "fast"
         && all_items.iter().any(|(_, other)| {
             other.id != item.id
-                && !matches!(other.status, Status::Built | Status::Shipped | Status::Parked | Status::Rejected)
+                && !matches!(
+                    other.status,
+                    Status::Built | Status::Shipped | Status::Parked | Status::Rejected
+                )
                 && other.depends_on.iter().any(|dep| dep == &item.id)
         })
     {
@@ -128,7 +138,13 @@ fn request_inner(core: &Foreman, id: i64, force: bool) -> Result<bool> {
     }
     let mut diff = git::git(
         &repo,
-        &["diff", &format!("{target}...{branch}"), "--", ".", ":!.factory"],
+        &[
+            "diff",
+            &format!("{target}...{branch}"),
+            "--",
+            ".",
+            ":!.factory",
+        ],
     )?;
     let worktree = core
         .home
@@ -294,8 +310,7 @@ fn stage_with_machine(
     machine: Option<&MachineConfig>,
     mode: &str,
 ) {
-    let review_has_vision =
-        machine.is_some_and(|m| route_supports_vision(config, m, "review"));
+    let review_has_vision = machine.is_some_and(|m| route_supports_vision(config, m, "review"));
     let route = match mode {
         "pre" => "prereview",
         _ if payload["different"] == true && config.route.contains_key("review_guarded") => {
@@ -441,7 +456,12 @@ pub fn after(core: &Foreman, r: &Run, request: &Value) -> Result<()> {
         let mut payload = request.clone();
         let repo = core.store()?.project_path(&r.project)?;
         let machine = MachineConfig::load(&core.home).ok();
-        stage_with_machine(&mut payload, &ProjectConfig::load(&repo)?, machine.as_ref(), "general");
+        stage_with_machine(
+            &mut payload,
+            &ProjectConfig::load(&repo)?,
+            machine.as_ref(),
+            "general",
+        );
         follow(core, r, &payload)?;
     } else if request["different"] == true && request["mode"] == "general" {
         let mut payload = request.clone();
@@ -878,10 +898,8 @@ mod cost_tests {
             "accounts": {"sub": {"windows": ["5h"]}, "api": {"windows": ["1d"]}}
         }))
         .unwrap();
-        let muse_cfg = ProjectConfig::parse(
-            "route:\n  ui_build: [antigravity]\n  review: [muse]\n",
-        )
-        .unwrap();
+        let muse_cfg =
+            ProjectConfig::parse("route:\n  ui_build: [antigravity]\n  review: [muse]\n").unwrap();
         let mut p2 = json!({"different": false, "visual_qa": true});
         stage_with_machine(&mut p2, &muse_cfg, Some(&machine), "general");
         assert_eq!(p2["route"], "review");

@@ -3,7 +3,8 @@ use super::*;
 use crate::config::ProjectConfig;
 
 // Adapters own provider-specific protocols. Cache briefly so ordinary UI refreshes are inexpensive.
-fn provider_cache() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Value)>> {
+fn provider_cache(
+) -> &'static std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Value)>> {
     use std::{
         collections::BTreeMap,
         sync::{Mutex, OnceLock},
@@ -110,7 +111,8 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     // Allow Usage, Models, and global memory/skills to load cleanly even with zero projects.
     if project_trimmed.is_empty() {
         drop(store);
-        let global_memory = std::fs::read_to_string(core.home.join(config::GLOBAL_MEMORY_FILE)).ok();
+        let global_memory =
+            std::fs::read_to_string(core.home.join(config::GLOBAL_MEMORY_FILE)).ok();
         config::ensure_default_skills(&core.home);
         let mut skills = Vec::new();
         if let Ok(entries) = std::fs::read_dir(core.home.join(config::SKILLS_DIR)) {
@@ -281,15 +283,18 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let (git_ahead, git_behind) = if git_remote.is_some() {
-        crate::git::git(&path, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
-            .ok()
-            .and_then(|s| {
-                let mut parts = s.split_whitespace();
-                let a = parts.next()?.parse::<u64>().ok()?;
-                let b = parts.next()?.parse::<u64>().ok()?;
-                Some((a, b))
-            })
-            .unwrap_or((0, 0))
+        crate::git::git(
+            &path,
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+        )
+        .ok()
+        .and_then(|s| {
+            let mut parts = s.split_whitespace();
+            let a = parts.next()?.parse::<u64>().ok()?;
+            let b = parts.next()?.parse::<u64>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0))
     } else {
         (0, 0)
     };

@@ -212,7 +212,10 @@ PRAGMA user_version=1;COMMIT;")?;
     }
     pub fn project_path(&self, name: &str) -> Result<std::path::PathBuf> {
         let trimmed = name.trim();
-        anyhow::ensure!(!trimmed.is_empty(), "No project selected yet — add or create a project first.");
+        anyhow::ensure!(
+            !trimmed.is_empty(),
+            "No project selected yet — add or create a project first."
+        );
         self.db
             .query_row("SELECT path FROM project WHERE name=?1", [trimmed], |r| {
                 r.get::<_, String>(0)
@@ -220,7 +223,9 @@ PRAGMA user_version=1;COMMIT;")?;
             .map(Into::into)
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
-                    anyhow::anyhow!("Project '{trimmed}' not found — add or select a project first.")
+                    anyhow::anyhow!(
+                        "Project '{trimmed}' not found — add or select a project first."
+                    )
                 }
                 other => other.into(),
             })

@@ -323,7 +323,9 @@ pub(crate) fn provision_database(
                     .args(["init"])
                     .current_dir(path)
                     .output()
-                    .context("run supabase init (install via `brew install supabase/tap/supabase`)")?;
+                    .context(
+                        "run supabase init (install via `brew install supabase/tap/supabase`)",
+                    )?;
                 ensure!(
                     init.status.success(),
                     "supabase init failed: {}",
@@ -341,8 +343,11 @@ pub(crate) fn provision_database(
                 String::from_utf8_lossy(&push.stderr)
             );
             if push.status.success() {
-                core.store()?.event(Some(name), "provision_db", "supabase db push succeeded")?;
-                Ok(json!({"ok": true, "provider": "supabase", "message": "Supabase schema pushed successfully.", "output": combined.trim().chars().take(600).collect::<String>()}))
+                core.store()?
+                    .event(Some(name), "provision_db", "supabase db push succeeded")?;
+                Ok(
+                    json!({"ok": true, "provider": "supabase", "message": "Supabase schema pushed successfully.", "output": combined.trim().chars().take(600).collect::<String>()}),
+                )
             } else {
                 Ok(json!({
                     "ok": false,
@@ -377,9 +382,16 @@ pub(crate) fn provision_database(
                     .unwrap_or("")
                     .to_string()
             };
-            ensure!(!db_url.is_empty(), "Neon did not return a connection string; run `neonctl auth` first.");
+            ensure!(
+                !db_url.is_empty(),
+                "Neon did not return a connection string; run `neonctl auth` first."
+            );
             write_database_url(path, &db_url)?;
-            core.store()?.event(Some(name), "provision_db", "Neon Postgres DATABASE_URL written to .env")?;
+            core.store()?.event(
+                Some(name),
+                "provision_db",
+                "Neon Postgres DATABASE_URL written to .env",
+            )?;
             Ok(json!({
                 "ok": true,
                 "provider": "neon",
@@ -390,7 +402,11 @@ pub(crate) fn provision_database(
             let db_name: String = format!(
                 "holt_{}",
                 name.chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                    .map(|c| if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    })
                     .collect::<String>()
             );
             let existing_url = std::fs::read_to_string(path.join(".env"))
@@ -402,14 +418,20 @@ pub(crate) fn provision_database(
             let db_url = if let Some(u) = existing_url {
                 u
             } else {
-                let _ = std::process::Command::new("createdb").arg(&db_name).output();
+                let _ = std::process::Command::new("createdb")
+                    .arg(&db_name)
+                    .output();
                 let u = format!("postgres://localhost/{db_name}");
                 write_database_url(path, &u)?;
                 u
             };
-            let schema = [path.join("schema.sql"), path.join("db/schema.sql"), path.join("sql/schema.sql")]
-                .into_iter()
-                .find(|f| f.is_file());
+            let schema = [
+                path.join("schema.sql"),
+                path.join("db/schema.sql"),
+                path.join("sql/schema.sql"),
+            ]
+            .into_iter()
+            .find(|f| f.is_file());
             let mut applied = false;
             if let Some(sf) = schema {
                 let out = std::process::Command::new("psql")
@@ -425,7 +447,11 @@ pub(crate) fn provision_database(
                 );
                 applied = true;
             }
-            core.store()?.event(Some(name), "provision_db", &format!("Postgres ready ({db_name})"))?;
+            core.store()?.event(
+                Some(name),
+                "provision_db",
+                &format!("Postgres ready ({db_name})"),
+            )?;
             Ok(json!({
                 "ok": true,
                 "provider": "postgres",
@@ -436,7 +462,9 @@ pub(crate) fn provision_database(
                 }
             }))
         }
-        _ => anyhow::bail!("unsupported database provider `{provider}` (use supabase, neon, or postgres)"),
+        _ => anyhow::bail!(
+            "unsupported database provider `{provider}` (use supabase, neon, or postgres)"
+        ),
     }
 }
 
@@ -486,23 +514,26 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             // Automatically prune deleted/stale model names AND stale bare gateway names
             // (when a custom endpoint has expanded into explicit `gateway:model` entries)
             // so newly selected models never get stuck behind an old gateway name at #1.
-            let is_valid_worker = |agents: &std::collections::BTreeMap<String, crate::config::Agent>, w: &str| -> bool {
-                if let Some((agent_name, model_id)) = w.split_once(':') {
-                    agents.get(agent_name).is_some_and(|a| {
-                        a.models.is_empty() || a.models.iter().any(|m| m == model_id)
-                    })
-                } else {
-                    agents
-                        .get(w)
-                        .is_some_and(|a| a.models.is_empty())
-                }
-            };
+            let is_valid_worker =
+                |agents: &std::collections::BTreeMap<String, crate::config::Agent>,
+                 w: &str|
+                 -> bool {
+                    if let Some((agent_name, model_id)) = w.split_once(':') {
+                        agents.get(agent_name).is_some_and(|a| {
+                            a.models.is_empty() || a.models.iter().any(|m| m == model_id)
+                        })
+                    } else {
+                        agents.get(w).is_some_and(|a| a.models.is_empty())
+                    }
+                };
             let mut workers: Vec<String> = workers
                 .into_iter()
                 .filter(|w| is_valid_worker(&machine.agents, w))
                 .collect();
             if had_input && workers.is_empty() {
-                anyhow::bail!("route contains unknown model (none of the selected models exist in Models)");
+                anyhow::bail!(
+                    "route contains unknown model (none of the selected models exist in Models)"
+                );
             }
             let mut machine_changed = false;
             for worker in &workers {
@@ -529,9 +560,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     list.retain(|w| is_valid_worker(&machine.agents, w));
                 }
             }
-            project.route.retain(|_, v| {
-                !matches!(v, crate::config::AgentRoute::Agents(list) if list.is_empty())
-            });
+            project.route.retain(
+                |_, v| !matches!(v, crate::config::AgentRoute::Agents(list) if list.is_empty()),
+            );
             workers.dedup();
             if workers.is_empty() {
                 project.route.remove(stage);
@@ -712,7 +743,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     agent.price = pr;
                 }
             }
-            if let Some(model_id) = p["model_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(model_id) = p["model_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if p["clear_override"] == true {
                     agent.model_overrides.remove(model_id);
                 } else {
@@ -768,7 +803,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             if let Some(arr) = p.get("models").and_then(Value::as_array) {
                 let mut ms: Vec<String> = arr
                     .iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .filter_map(|v| {
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                    })
                     .collect();
                 ms.sort();
                 ms.dedup();
@@ -780,7 +820,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let mut new_keychain_created: Option<(String, String)> = None;
             if let Some(old_ref) = agent.secret_ref.clone() {
                 let (old_endpoint, old_model) = decode_secret_ref_info(&old_ref)?;
-                let new_endpoint = match p["base_url"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let new_endpoint = match p["base_url"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     Some(raw_url) => custom_endpoint(raw_url)?,
                     None => old_endpoint.clone(),
                 };
@@ -794,16 +838,22 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     }
                     None => old_model.clone(),
                 };
-                let new_key_input = p["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty());
-                let endpoint_url = url::Url::parse(&new_endpoint).context("invalid endpoint URL")?;
+                let new_key_input = p["api_key"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let endpoint_url =
+                    url::Url::parse(&new_endpoint).context("invalid endpoint URL")?;
                 let host = endpoint_url.host_str().unwrap_or("").to_ascii_lowercase();
-                let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+                let is_loopback =
+                    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
                 if let Some(k) = new_key_input {
                     if !is_loopback {
                         ensure!(k.len() >= 8, "API key is too short");
                     }
                 }
-                let ref_changed = renaming || new_endpoint != old_endpoint || new_model != old_model;
+                let ref_changed =
+                    renaming || new_endpoint != old_endpoint || new_model != old_model;
                 let (old_svc, old_acct) = old_ref
                     .split_once('/')
                     .context("invalid Keychain reference")?;
@@ -820,8 +870,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     let new_ref = format!("{new_svc}/{new_acct}");
                     let key_to_store = match new_key_input {
                         Some(k) => k.to_string(),
-                        None => crate::keychain::get(old_svc, old_acct)
-                            .unwrap_or_else(|_| if is_loopback { "local-no-key".into() } else { String::new() }),
+                        None => crate::keychain::get(old_svc, old_acct).unwrap_or_else(|_| {
+                            if is_loopback {
+                                "local-no-key".into()
+                            } else {
+                                String::new()
+                            }
+                        }),
                     };
                     ensure!(
                         !key_to_store.is_empty(),
@@ -871,7 +926,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 return Err(err);
             }
             if let Some((os, oa)) = old_keychain_to_delete {
-                if new_keychain_created.as_ref().is_some_and(|(ns, na)| ns != &os || na != &oa) {
+                if new_keychain_created
+                    .as_ref()
+                    .is_some_and(|(ns, na)| ns != &os || na != &oa)
+                {
                     let _ = crate::keychain::delete(&os, &oa);
                 }
             }
@@ -879,8 +937,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             if renaming {
                 for (proj_name, proj) in &config.projects {
                     let cfg_path = proj.path.join(crate::config::PATH);
-                    let Ok(raw) = std::fs::read_to_string(&cfg_path) else { continue };
-                    let Ok(mut proj_cfg) = crate::config::ProjectConfig::parse(&raw) else { continue };
+                    let Ok(raw) = std::fs::read_to_string(&cfg_path) else {
+                        continue;
+                    };
+                    let Ok(mut proj_cfg) = crate::config::ProjectConfig::parse(&raw) else {
+                        continue;
+                    };
                     let mut touched = false;
                     for route_val in proj_cfg.route.values_mut() {
                         if let crate::config::AgentRoute::Agents(list) = route_val {
@@ -888,7 +950,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                                 if entry == &old_name {
                                     *entry = target_name.clone();
                                     touched = true;
-                                } else if let Some(rest) = entry.strip_prefix(&format!("{old_name}:")) {
+                                } else if let Some(rest) =
+                                    entry.strip_prefix(&format!("{old_name}:"))
+                                {
                                     *entry = format!("{target_name}:{rest}");
                                     touched = true;
                                 }
@@ -1137,7 +1201,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map(|arr| {
                     let mut v: Vec<String> = arr
                         .iter()
-                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                        .filter_map(|x| {
+                            x.as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        })
                         .collect();
                     v.sort();
                     v.dedup();
@@ -1149,7 +1218,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map(|arr| {
                     let mut v: Vec<String> = arr
                         .iter()
-                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                        .filter_map(|x| {
+                            x.as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        })
                         .collect();
                     v.sort();
                     v.dedup();
@@ -1184,8 +1258,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let endpoint_url = url::Url::parse(&endpoint).context("invalid endpoint URL")?;
             let host = endpoint_url.host_str().unwrap_or("").to_ascii_lowercase();
             let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-            let scheme_ok =
-                endpoint_url.scheme() == "https" || (endpoint_url.scheme() == "http" && is_loopback);
+            let scheme_ok = endpoint_url.scheme() == "https"
+                || (endpoint_url.scheme() == "http" && is_loopback);
             ensure!(
                 scheme_ok
                     && endpoint_url.host().is_some()
@@ -1217,7 +1291,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .as_str()
                 .or_else(|| p["route"].as_str())
                 .unwrap_or("both");
-            let route_project = p["route_project"].as_bool().unwrap_or(route_stage_raw != "0");
+            let route_project = p["route_project"]
+                .as_bool()
+                .unwrap_or(route_stage_raw != "0");
             let routed: &[&str] = match route_stage_raw {
                 "build" => &["build"],
                 "build_review" => &["build", "review"],
@@ -1365,29 +1441,28 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "list_endpoint_models" => {
             let config = MachineConfig::load(&core.home)?;
-            let (base_url, api_key) = if let Some(name) =
-                p["name"].as_str().map(str::trim).filter(|s| !s.is_empty())
-            {
-                let agent = config.agents.get(name).context("unknown connection")?;
-                let reference = agent
-                    .secret_ref
-                    .as_deref()
-                    .context("only custom API connections support endpoint model discovery")?;
-                let decoded_url = decode_secret_ref_endpoint(reference)?;
-                let (service, account) = reference
-                    .split_once('/')
-                    .context("invalid Keychain reference")?;
-                let key = crate::keychain::get(service, account).unwrap_or_default();
-                (decoded_url, key)
-            } else {
-                let raw_url = p["base_url"]
-                    .as_str()
-                    .or_else(|| p["endpoint"].as_str())
-                    .context("base URL is required")?;
-                let endpoint = custom_endpoint(raw_url)?;
-                let key = p["api_key"].as_str().unwrap_or("").trim().to_string();
-                (endpoint, key)
-            };
+            let (base_url, api_key) =
+                if let Some(name) = p["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let agent = config.agents.get(name).context("unknown connection")?;
+                    let reference = agent
+                        .secret_ref
+                        .as_deref()
+                        .context("only custom API connections support endpoint model discovery")?;
+                    let decoded_url = decode_secret_ref_endpoint(reference)?;
+                    let (service, account) = reference
+                        .split_once('/')
+                        .context("invalid Keychain reference")?;
+                    let key = crate::keychain::get(service, account).unwrap_or_default();
+                    (decoded_url, key)
+                } else {
+                    let raw_url = p["base_url"]
+                        .as_str()
+                        .or_else(|| p["endpoint"].as_str())
+                        .context("base URL is required")?;
+                    let endpoint = custom_endpoint(raw_url)?;
+                    let key = p["api_key"].as_str().unwrap_or("").trim().to_string();
+                    (endpoint, key)
+                };
             let models_url = models_endpoint_url(&base_url)?;
             let endpoint_key = normalize_endpoint_key(&base_url);
             let models = fetch_endpoint_models(&models_url, &api_key)?;
@@ -1433,31 +1508,40 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("machine config lock"))?;
             let mut config = MachineConfig::load(&core.home)?;
-            let endpoint_key = if let Some(name) =
-                p["name"].as_str().map(str::trim).filter(|s| !s.is_empty())
-            {
-                let agent = config.agents.get(name).context("unknown connection")?;
-                let reference = agent
-                    .secret_ref
-                    .as_deref()
-                    .context("only custom API connections support hidden models")?;
-                normalize_endpoint_key(&decode_secret_ref_endpoint(reference)?)
-            } else {
-                let raw_key = required(p, "endpoint_key")?.trim();
-                normalize_endpoint_key(raw_key)
-            };
+            let endpoint_key =
+                if let Some(name) = p["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let agent = config.agents.get(name).context("unknown connection")?;
+                    let reference = agent
+                        .secret_ref
+                        .as_deref()
+                        .context("only custom API connections support hidden models")?;
+                    normalize_endpoint_key(&decode_secret_ref_endpoint(reference)?)
+                } else {
+                    let raw_key = required(p, "endpoint_key")?.trim();
+                    normalize_endpoint_key(raw_key)
+                };
             let mut hidden: Vec<String> = p["hidden"]
                 .as_array()
                 .context("hidden must be an array")?
                 .iter()
-                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
                 .collect();
             hidden.sort();
             hidden.dedup();
             let all_models: Option<Vec<String>> = p["all_models"].as_array().map(|arr| {
                 let mut v: Vec<String> = arr
                     .iter()
-                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .filter_map(|x| {
+                        x.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                    })
                     .collect();
                 v.sort();
                 v.dedup();
@@ -1492,7 +1576,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             if hidden.is_empty() {
                 config.hidden_models.remove(&endpoint_key);
             } else {
-                config.hidden_models.insert(endpoint_key.clone(), hidden.clone());
+                config
+                    .hidden_models
+                    .insert(endpoint_key.clone(), hidden.clone());
             }
             config.save(&core.home)?;
             core.notify();
@@ -1630,11 +1716,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         );
                     }
                     if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
-                        if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                        if let Ok(mut yval) =
+                            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg)
+                        {
                             if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
                                 yval["route"] = rval;
                                 if let Ok(text) = serde_yaml_ng::to_string(&yval) {
-                                    let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                    let _ = crate::records::write_atomic(
+                                        &path.join(crate::config::PATH),
+                                        &text,
+                                    );
                                 }
                             }
                         }
@@ -1718,10 +1809,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let constraints = p["constraints"].as_str().unwrap_or("").trim();
             let has_head = git::git(&path, &["rev-parse", "--verify", "HEAD"]).is_ok();
             if !has_head {
-                records::write_atomic(
-                    &path.join("README.md"),
-                    &format!("# {name}\n\n{pitch}\n"),
-                )?;
+                records::write_atomic(&path.join("README.md"), &format!("# {name}\n\n{pitch}\n"))?;
                 git::git(&path, &["add", "README.md"])?;
                 git::git(
                     &path,
@@ -1768,7 +1856,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             records::direction::Direction::parse(&direction_md)?;
             records::write_atomic(&path.join(".factory/direction.md"), &direction_md)?;
             // Instant zero-bug starter scaffold for Chrome Extension MV3 so models skip boilerplate.
-            if stack.to_ascii_lowercase().contains("chrome extension") && !path.join("manifest.json").exists() {
+            if stack.to_ascii_lowercase().contains("chrome extension")
+                && !path.join("manifest.json").exists()
+            {
                 let manifest = json!({
                     "manifest_version": 3,
                     "name": name,
@@ -1782,7 +1872,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     path.join("manifest.json"),
                     serde_json::to_string_pretty(&manifest).unwrap_or_default(),
                 );
-                let _ = std::fs::write(path.join("background.js"), "// Manifest V3 service worker\n");
+                let _ = std::fs::write(
+                    path.join("background.js"),
+                    "// Manifest V3 service worker\n",
+                );
                 let _ = std::fs::write(
                     path.join("popup.html"),
                     "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Extension</title></head><body><main id=\"app\"></main><script type=\"module\" src=\"popup.js\"></script></body></html>\n",
@@ -1847,11 +1940,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         );
                     }
                     if let Ok(orig_cfg) = std::fs::read_to_string(path.join(crate::config::PATH)) {
-                        if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                        if let Ok(mut yval) =
+                            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg)
+                        {
                             if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
                                 yval["route"] = rval;
                                 if let Ok(text) = serde_yaml_ng::to_string(&yval) {
-                                    let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
+                                    let _ = crate::records::write_atomic(
+                                        &path.join(crate::config::PATH),
+                                        &text,
+                                    );
                                 }
                             }
                         }
@@ -1897,13 +1995,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             } else {
                 ("@blueprint", "blueprint")
             };
-            let run_id = foreman::stage::enqueue_owner(
-                core,
-                &name,
-                stage_item,
-                stage_name,
-                &payload,
-            )?;
+            let run_id =
+                foreman::stage::enqueue_owner(core, &name, stage_item, stage_name, &payload)?;
             core.store()?.event(
                 Some(&name),
                 "project_bootstrapped",
@@ -1953,12 +2046,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                                 "kickoff".into(),
                                 config::AgentRoute::Agents(vec![m.to_string()]),
                             );
-                            if let Ok(mut yval) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg) {
+                            if let Ok(mut yval) =
+                                serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&orig_cfg)
+                            {
                                 if let Ok(rval) = serde_yaml_ng::to_value(&proj_cfg.route) {
                                     yval["route"] = rval;
                                     if let Ok(text) = serde_yaml_ng::to_string(&yval) {
-                                        let _ = crate::records::write_atomic(&path.join(crate::config::PATH), &text);
-                                        let _ = foreman::run::commit(&path, "Owner: update kickoff model", &[crate::config::PATH]);
+                                        let _ = crate::records::write_atomic(
+                                            &path.join(crate::config::PATH),
+                                            &text,
+                                        );
+                                        let _ = foreman::run::commit(
+                                            &path,
+                                            "Owner: update kickoff model",
+                                            &[crate::config::PATH],
+                                        );
                                     }
                                 }
                             }
@@ -1970,13 +2072,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "UPDATE needs_you SET answered_at=?2, answer='redone' WHERE id=?1",
                 params![need_id, crate::state::now()],
             )?;
-            let run_id = foreman::stage::enqueue_owner(
-                core,
-                &name,
-                "@kickoff",
-                "kickoff",
-                &orig_req,
-            )?;
+            let run_id =
+                foreman::stage::enqueue_owner(core, &name, "@kickoff", "kickoff", &orig_req)?;
             core.store()?.event(Some(&name), "redo_kickoff", feedback)?;
             Ok(json!({ "run": run_id }))
         }
@@ -2038,8 +2135,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "constraints": orig["constraints"],
                 }),
             )?;
-            core.store()?
-                .event(Some(&name), "kickoff_approved", &format!("{} features selected -> blueprint", selected.len()))?;
+            core.store()?.event(
+                Some(&name),
+                "kickoff_approved",
+                &format!("{} features selected -> blueprint", selected.len()),
+            )?;
             core.notify();
             Ok(json!({"run": run_id}))
         }
@@ -2052,7 +2152,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "blueprint",
                 &json!({"mode": "existing"}),
             )?;
-            core.store()?.event(Some(&name), "stage_requested", "blueprint")?;
+            core.store()?
+                .event(Some(&name), "stage_requested", "blueprint")?;
             Ok(json!({"run": id}))
         }
         "revamp_project" => {
@@ -2071,7 +2172,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     &current_dir[idx..]
                 )
             } else {
-                format!("{}\n\n## Now\nRevamp direction (owner-directed): {note}\n", current_dir.trim_end())
+                format!(
+                    "{}\n\n## Now\nRevamp direction (owner-directed): {note}\n",
+                    current_dir.trim_end()
+                )
             };
             records::direction::Direction::parse(&updated_dir)?;
             records::write_atomic(&dir_path, &updated_dir)?;
@@ -2734,21 +2838,19 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .context("step not found")?;
             target.status = records::item::Status::Built;
             target.owner = false;
-            if item
-                .steps
-                .iter()
-                .all(|s| matches!(s.status, records::item::Status::Built | records::item::Status::Shipped))
-            {
+            if item.steps.iter().all(|s| {
+                matches!(
+                    s.status,
+                    records::item::Status::Built | records::item::Status::Shipped
+                )
+            }) {
                 item.status = records::item::Status::Built;
             }
             std::fs::write(&full, item.render(&body)?)?;
             crate::views::run(&path, false)?;
             foreman::run::commit(&path, &format!("Complete {id}/{step_n}"), &[".factory"])?;
-            core.store()?.event(
-                Some(&name),
-                "owner_step_done",
-                &format!("{id}/{step_n}"),
-            )?;
+            core.store()?
+                .event(Some(&name), "owner_step_done", &format!("{id}/{step_n}"))?;
             Ok(json!(true))
         }
         "remove_project" => {
@@ -2780,18 +2882,39 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .collect();
             {
                 let store = core.store()?;
-                store.db.execute("DELETE FROM lock WHERE run IN (SELECT id FROM run WHERE project=?1)", [&name])?;
-                store.db.execute("DELETE FROM review WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM usage WHERE run IN (SELECT id FROM run WHERE project=?1)", [&name])?;
-                store.db.execute("DELETE FROM event WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM metric WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM needs_you WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM publication WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM run WHERE project=?1", [&name])?;
-                store.db.execute("DELETE FROM project WHERE name=?1", [&name])?;
+                store.db.execute(
+                    "DELETE FROM lock WHERE run IN (SELECT id FROM run WHERE project=?1)",
+                    [&name],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM review WHERE project=?1", [&name])?;
+                store.db.execute(
+                    "DELETE FROM usage WHERE run IN (SELECT id FROM run WHERE project=?1)",
+                    [&name],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM event WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM metric WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM needs_you WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM publication WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM run WHERE project=?1", [&name])?;
+                store
+                    .db
+                    .execute("DELETE FROM project WHERE name=?1", [&name])?;
             }
             for rid in run_ids {
-                let _ = std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
+                let _ =
+                    std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
             }
             // Remove project entry from machine config.yaml if present.
             if let Ok(mut mc) = config::MachineConfig::load(&core.home) {
@@ -2835,7 +2958,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "delete_item" | "drop_item" => {
             let (name, path) = project(core, p)?;
             let id = required(p, "id")?.trim().to_string();
-            ensure!(!id.is_empty() && !id.contains('/') && !id.contains(".."), "invalid item id");
+            ensure!(
+                !id.is_empty() && !id.contains('/') && !id.contains(".."),
+                "invalid item id"
+            );
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
             // Stop and cancel any active runs for this item.
@@ -2898,9 +3024,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             {
                 let store = core.store()?;
-                store.db.execute("DELETE FROM lock WHERE run=?1", [run_id])?;
-                store.db.execute("DELETE FROM review WHERE build_run=?1 OR review_run=?1", [run_id])?;
-                store.db.execute("DELETE FROM event WHERE run=?1", [run_id])?;
+                store
+                    .db
+                    .execute("DELETE FROM lock WHERE run=?1", [run_id])?;
+                store.db.execute(
+                    "DELETE FROM review WHERE build_run=?1 OR review_run=?1",
+                    [run_id],
+                )?;
+                store
+                    .db
+                    .execute("DELETE FROM event WHERE run=?1", [run_id])?;
                 store.db.execute("DELETE FROM run WHERE id=?1", [run_id])?;
             }
             let _ = std::fs::remove_file(core.home.join("requests").join(format!("{run_id}.json")));
@@ -2920,7 +3053,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 if let Some(pid) = pid {
                     foreman::recovery::stop(*pid, None);
                 }
-                let _ = std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
+                let _ =
+                    std::fs::remove_file(core.home.join("requests").join(format!("{rid}.json")));
             }
             let store = core.store()?;
             store.db.execute(
@@ -2967,14 +3101,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .collect::<String>();
             let b64 = required(p, "data_base64")?;
             let bytes = decode_base64_simple(b64)?;
-            ensure!(bytes.len() <= 12 * 1024 * 1024, "attachment exceeds 12MB limit");
+            ensure!(
+                bytes.len() <= 12 * 1024 * 1024,
+                "attachment exceeds 12MB limit"
+            );
             let dir = core.home.join("attachments");
             std::fs::create_dir_all(&dir)?;
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis();
-            let safe_name = if filename.is_empty() { "image.png".to_string() } else { filename };
+            let safe_name = if filename.is_empty() {
+                "image.png".to_string()
+            } else {
+                filename
+            };
             let out_path = dir.join(format!("{stamp}-{safe_name}"));
             std::fs::write(&out_path, &bytes)?;
             Ok(json!({
@@ -2985,11 +3126,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "checkpoints" => {
             let (_name, path) = project(core, p)?;
-            let raw = git::git(
-                &path,
-                &["log", "-n", "30", "--format=%H%x1f%aI%x1f%s"],
-            )
-            .unwrap_or_default();
+            let raw = git::git(&path, &["log", "-n", "30", "--format=%H%x1f%aI%x1f%s"])
+                .unwrap_or_default();
             let mut out = Vec::new();
             for (idx, line) in raw.lines().enumerate() {
                 let mut parts = line.split('\x1f');
@@ -2999,8 +3137,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 if sha.is_empty() {
                     continue;
                 }
-                let stat = git::git(&path, &["show", "--stat", "--format=", sha])
-                    .unwrap_or_default();
+                let stat =
+                    git::git(&path, &["show", "--stat", "--format=", sha]).unwrap_or_default();
                 out.push(json!({
                     "id": sha,
                     "short": &sha[..sha.len().min(7)],
@@ -3224,7 +3362,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "analyze_workflow" => {
             let (name, _path) = project(core, p)?;
             let id = foreman::stage::enqueue_owner(core, &name, "@workflow", "workflow", p)?;
-            core.store()?.event(Some(&name), "stage_requested", "workflow")?;
+            core.store()?
+                .event(Some(&name), "stage_requested", "workflow")?;
             Ok(json!({"run": id}))
         }
         "write_workflow_prompt" => {
@@ -3272,7 +3411,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let label = p["label"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(if background { "Background process" } else { "Command" });
+                .unwrap_or(if background {
+                    "Background process"
+                } else {
+                    "Command"
+                });
             let proc_val = core
                 .processes
                 .lock()
@@ -3366,7 +3509,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             foreman::run::commit(&path, &format!("Owner: quick task {id}"), &[".factory"])?;
             let run_id = core.store()?.enqueue(&name, &id, 1)?;
             core.store()?.owner_start(run_id)?;
-            core.store()?.event(Some(&name), "quick_task", &format!("{id}: {title}"))?;
+            core.store()?
+                .event(Some(&name), "quick_task", &format!("{id}: {title}"))?;
             core.notify();
             Ok(json!({"id": id, "run": run_id}))
         }
@@ -3383,7 +3527,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 r.project == name
                     && r.item == id
                     && r.stage == "build"
-                    && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
+                    && matches!(
+                        r.status.as_str(),
+                        "starting" | "running" | "checking" | "queued"
+                    )
             });
             if let Some(live) = active {
                 foreman::owner::requeue(
@@ -3418,14 +3565,24 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let raw = std::fs::read_to_string(&item_path)?;
             let (_fm, body) = records::frontmatter::split(&raw)?;
-            let new_body = format!("{}\n\n### Line comment ({file}:{line})\n{note}\n", body.trim_end());
+            let new_body = format!(
+                "{}\n\n### Line comment ({file}:{line})\n{note}\n",
+                body.trim_end()
+            );
             item.validate()?;
             records::write_atomic(&item_path, &item.render(&new_body)?)?;
-            let rel = item_path.strip_prefix(&path)?.to_str().context("item path")?;
+            let rel = item_path
+                .strip_prefix(&path)?
+                .to_str()
+                .context("item path")?;
             let commit_paths = vec![".factory"];
             let _ = config::append_project_memory(&path, &format!("comment:{file}"), note);
             let _ = rel;
-            foreman::run::commit(&path, &format!("Owner: comment {id} ({file}:{line})"), &commit_paths)?;
+            foreman::run::commit(
+                &path,
+                &format!("Owner: comment {id} ({file}:{line})"),
+                &commit_paths,
+            )?;
             let run_id = core.store()?.enqueue(&name, id, next_n)?;
             core.store()?.owner_start(run_id)?;
             core.notify();
@@ -3494,8 +3651,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     );
                 }
             }
-            core.store()?
-                .event(Some(&name), "target_branch", &format!("switched to {branch}"))?;
+            core.store()?.event(
+                Some(&name),
+                "target_branch",
+                &format!("switched to {branch}"),
+            )?;
             core.notify();
             Ok(json!({"branch": branch}))
         }
@@ -3512,7 +3672,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "create_pr" => {
             let (name, path) = project(core, p)?;
             let title = p["title"].as_str().unwrap_or("Holt updates");
-            let body = p["body"].as_str().unwrap_or("Automated changes built and verified by Holt.");
+            let body = p["body"]
+                .as_str()
+                .unwrap_or("Automated changes built and verified by Holt.");
             let out = std::process::Command::new("gh")
                 .args(["pr", "create", "--title", title, "--body", body])
                 .current_dir(&path)
@@ -3556,7 +3718,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "vercel" => ("npm i -g vercel", "vercel login"),
                 "supabase" => ("brew install supabase/tap/supabase", "supabase login"),
                 "neon" | "neonctl" => ("npm i -g neonctl", "neonctl auth"),
-                "postgres" | "psql" => ("brew install postgresql@16", "brew services start postgresql@16"),
+                "postgres" | "psql" => (
+                    "brew install postgresql@16",
+                    "brew services start postgresql@16",
+                ),
                 _ => anyhow::bail!("unknown cloud provider `{provider}`"),
             };
             let out = std::process::Command::new("sh")
@@ -3582,11 +3747,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "deploy_project" => {
             let (name, path) = project(core, p)?;
-            let provider = p["provider"].as_str().unwrap_or("vercel").to_ascii_lowercase();
+            let provider = p["provider"]
+                .as_str()
+                .unwrap_or("vercel")
+                .to_ascii_lowercase();
             let prod = p["prod"].as_bool().unwrap_or(false);
             let out = match provider.as_str() {
                 "cloudflare" | "wrangler" => {
-                    if path.join("wrangler.toml").is_file() || path.join("wrangler.jsonc").is_file() {
+                    if path.join("wrangler.toml").is_file() || path.join("wrangler.jsonc").is_file()
+                    {
                         std::process::Command::new("wrangler")
                             .args(["deploy"])
                             .current_dir(&path)
@@ -3618,7 +3787,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .output()
                         .context("run vercel (install with `npm i -g vercel && vercel login`)")?
                 }
-                _ => anyhow::bail!("unsupported deploy host `{provider}` (use cloudflare or vercel)"),
+                _ => {
+                    anyhow::bail!("unsupported deploy host `{provider}` (use cloudflare or vercel)")
+                }
             };
             let combined = format!(
                 "{}\n{}",
@@ -3638,7 +3809,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let detail = live_url
                 .clone()
                 .unwrap_or_else(|| combined.trim().chars().take(240).collect());
-            core.store()?.event(Some(&name), "deploy", &format!("{provider}: {detail}"))?;
+            core.store()?
+                .event(Some(&name), "deploy", &format!("{provider}: {detail}"))?;
             Ok(json!({
                 "ok": true,
                 "provider": provider,
@@ -3648,7 +3820,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "provision_db" => {
             let (name, path) = project(core, p)?;
-            let provider = p["provider"].as_str().unwrap_or("postgres").to_ascii_lowercase();
+            let provider = p["provider"]
+                .as_str()
+                .unwrap_or("postgres")
+                .to_ascii_lowercase();
             provision_database(core, &name, &path, &provider)
         }
         "project_workflow" => {
@@ -3916,7 +4091,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     r.project == name
                         && r.item == item_id
                         && r.stage == "build"
-                        && matches!(r.status.as_str(), "starting" | "running" | "checking" | "queued")
+                        && matches!(
+                            r.status.as_str(),
+                            "starting" | "running" | "checking" | "queued"
+                        )
                 })
                 .context("no active build run to steer for this feature")?;
             // Live mid-run steering for active API runs: write directly to the worker's steer inbox
@@ -3925,7 +4103,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 && active
                     .agent
                     .as_deref()
-                    .and_then(|an| MachineConfig::load(&core.home).ok()?.agents.get(an).cloned())
+                    .and_then(|an| {
+                        MachineConfig::load(&core.home)
+                            .ok()?
+                            .agents
+                            .get(an)
+                            .cloned()
+                    })
                     .is_some_and(|a| a.adapter == "holt-agent-api");
             if is_live_api {
                 use std::io::Write;
@@ -3939,7 +4123,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 writeln!(f, "{}", json!({"note": note, "at": crate::state::now()}))?;
                 let _ = core.store()?.db.execute(
                     "INSERT INTO event(at,project,run,kind,detail) VALUES(?1,?2,?3,'progress',?4)",
-                    params![crate::state::now(), name, active.id, format!("[steer] Queued live steering: {note}")],
+                    params![
+                        crate::state::now(),
+                        name,
+                        active.id,
+                        format!("[steer] Queued live steering: {note}")
+                    ],
                 );
                 core.notify();
                 return Ok(json!({"run": active.id, "live": true}));
@@ -3967,7 +4156,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     }
                 }
             }
-            core.store()?.event(Some(&name), "steered", &format!("{item_id}: {note}"))?;
+            core.store()?
+                .event(Some(&name), "steered", &format!("{item_id}: {note}"))?;
             core.notify();
             Ok(json!({"run": active.id}))
         }
@@ -4021,7 +4211,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .context("item path")?;
             let _ = config::append_project_memory(&path, &format!("tweak:{id}"), note);
             let _ = rel;
-            foreman::run::commit(&path, &format!("Owner: tweak {id} (step {next_n})"), &[".factory"])?;
+            foreman::run::commit(
+                &path,
+                &format!("Owner: tweak {id} (step {next_n})"),
+                &[".factory"],
+            )?;
             let run_id = core.store()?.enqueue(&name, id, next_n)?;
             core.store()?
                 .db
@@ -4034,6 +4228,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             core.notify();
             Ok(json!({"run": run_id, "step": next_n}))
         }
+        "daemon_version" => Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": 2,
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides"],
+        })),
         "voice_status" => {
             let cfg = MachineConfig::load(&core.home)?;
             let v = &cfg.voice;
@@ -4055,9 +4254,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let has_key = effective_sref
                 .and_then(|r| r.split_once('/'))
                 .is_some_and(|(s, a)| crate::keychain::has(s, a));
-            let is_local = effective_url
-                .as_deref()
-                .is_some_and(|u| u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") || u.starts_with("http://[::1]"));
+            let is_local = effective_url.as_deref().is_some_and(|u| {
+                u.starts_with("http://localhost")
+                    || u.starts_with("http://127.0.0.1")
+                    || u.starts_with("http://[::1]")
+            });
             Ok(json!({
                 "enabled": v.enabled,
                 "agent": v.agent,
@@ -4071,22 +4272,49 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "save_voice_config" => {
             let lock = core.repo_lock("@machine")?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
             let mut cfg = MachineConfig::load(&core.home)?;
             let enabled = p["enabled"].as_bool().unwrap_or(true);
-            let agent = p["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-            let base_url = p["base_url"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-            let model = p["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-            let language = p["language"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let agent = p["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let base_url = p["base_url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let model = p["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let language = p["language"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             if let Some(ref u) = base_url {
-                let is_local = u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") || u.starts_with("http://[::1]");
-                ensure!(u.starts_with("https://") || is_local, "Voice API URL must use https:// (or http://localhost)");
+                let is_local = u.starts_with("http://localhost")
+                    || u.starts_with("http://127.0.0.1")
+                    || u.starts_with("http://[::1]");
+                ensure!(
+                    u.starts_with("https://") || is_local,
+                    "Voice API URL must use https:// (or http://localhost)"
+                );
             }
             if p["clear_key"].as_bool().unwrap_or(false) {
                 let _ = crate::keychain::delete("dev.holt.voice", "default");
                 cfg.voice.secret_ref = None;
             }
-            if let Some(key) = p["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(key) = p["api_key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 crate::keychain::set("dev.holt.voice", "default", key)?;
                 cfg.voice.secret_ref = Some("dev.holt.voice/default".into());
             }
@@ -4132,7 +4360,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "save_image_gen_config" => {
             let lock = core.repo_lock("@machine")?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
             let mut cfg = MachineConfig::load(&core.home)?;
             let provider = p["provider"]
                 .as_str()
@@ -4140,19 +4370,44 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .filter(|s| matches!(*s, "agy" | "api"))
                 .unwrap_or("agy")
                 .to_string();
-            let agent = p["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-            let base_url = p["base_url"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-            let model = p["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-            let size = p["size"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            let agent = p["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let base_url = p["base_url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let model = p["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let size = p["size"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             if let Some(ref u) = base_url {
-                let is_local = u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") || u.starts_with("http://[::1]");
-                ensure!(u.starts_with("https://") || is_local, "Image API URL must use https:// (or http://localhost)");
+                let is_local = u.starts_with("http://localhost")
+                    || u.starts_with("http://127.0.0.1")
+                    || u.starts_with("http://[::1]");
+                ensure!(
+                    u.starts_with("https://") || is_local,
+                    "Image API URL must use https:// (or http://localhost)"
+                );
             }
             if p["clear_key"].as_bool().unwrap_or(false) {
                 let _ = crate::keychain::delete("dev.holt.image_gen", "default");
                 cfg.image_gen.secret_ref = None;
             }
-            if let Some(key) = p["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(key) = p["api_key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 crate::keychain::set("dev.holt.image_gen", "default", key)?;
                 cfg.image_gen.secret_ref = Some("dev.holt.image_gen/default".into());
             }
@@ -4168,7 +4423,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "transcribe_audio" => {
             let cfg = MachineConfig::load(&core.home)?;
             let v = &cfg.voice;
-            ensure!(v.enabled, "Voice API is not enabled. Connect it in Models → Voice & Image APIs.");
+            ensure!(
+                v.enabled,
+                "Voice API is not enabled. Connect it in Models → Voice & Image APIs."
+            );
             let gw = v.agent.as_deref().and_then(|n| cfg.agents.get(n));
             let gw_info = gw
                 .and_then(|a| a.secret_ref.as_deref())
@@ -4207,7 +4465,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let audio_b64 = required(p, "audio_b64")?;
             let audio_bytes = decode_base64_simple(audio_b64).context("invalid audio base64")?;
             ensure!(!audio_bytes.is_empty(), "empty audio recording");
-            ensure!(audio_bytes.len() <= 25 * 1024 * 1024, "audio recording exceeds 25 MB limit");
+            ensure!(
+                audio_bytes.len() <= 25 * 1024 * 1024,
+                "audio recording exceeds 25 MB limit"
+            );
             let filename = p["filename"]
                 .as_str()
                 .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains(".."))
@@ -4242,8 +4503,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 let err = String::from_utf8_lossy(&out.stderr);
                 anyhow::bail!("Voice transcription failed: {}", err.trim());
             }
-            let parsed: Value = serde_json::from_str(&body)
-                .with_context(|| format!("invalid transcription response: {}", body.chars().take(240).collect::<String>()))?;
+            let parsed: Value = serde_json::from_str(&body).with_context(|| {
+                format!(
+                    "invalid transcription response: {}",
+                    body.chars().take(240).collect::<String>()
+                )
+            })?;
             if let Some(msg) = parsed["error"]["message"].as_str() {
                 anyhow::bail!("Voice API error: {msg}");
             }
@@ -4256,8 +4521,14 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let active_idx = req_id
                 .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
                 .unwrap_or(0);
-            let active_id = threads[active_idx]["id"].as_str().unwrap_or("default").to_string();
-            let messages = threads[active_idx]["messages"].as_array().cloned().unwrap_or_default();
+            let active_id = threads[active_idx]["id"]
+                .as_str()
+                .unwrap_or("default")
+                .to_string();
+            let messages = threads[active_idx]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             let snapshot = assistant_context_snapshot(core, p["project"].as_str());
             let summaries = summarize_assistant_threads(&mut threads);
             Ok(json!({
@@ -4281,12 +4552,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("New conversation");
-            threads.insert(0, json!({
-                "id": id,
-                "title": title,
-                "updated_at": crate::state::now(),
-                "messages": [],
-            }));
+            threads.insert(
+                0,
+                json!({
+                    "id": id,
+                    "title": title,
+                    "updated_at": crate::state::now(),
+                    "messages": [],
+                }),
+            );
             save_assistant_threads(&core.home, &threads)?;
             let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
@@ -4301,7 +4575,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             save_assistant_threads(&core.home, &threads)?;
             let active_id = threads[0]["id"].as_str().unwrap_or("default").to_string();
-            let messages = threads[0]["messages"].as_array().cloned().unwrap_or_default();
+            let messages = threads[0]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
             Ok(json!({ "threads": summaries, "active_thread": active_id, "messages": messages }))
@@ -4321,7 +4598,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let active_id = threads[idx]["id"].as_str().unwrap_or("default").to_string();
             let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
-            Ok(json!({ "cleared": true, "threads": summaries, "active_thread": active_id, "messages": [] }))
+            Ok(
+                json!({ "cleared": true, "threads": summaries, "active_thread": active_id, "messages": [] }),
+            )
         }
         "assistant_ask" => {
             let question = required(p, "question")?.trim().to_string();
@@ -4342,7 +4621,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
                 .unwrap_or(0);
             let thread_id = threads[idx]["id"].as_str().unwrap_or("default").to_string();
-            let mut messages = threads[idx]["messages"].as_array().cloned().unwrap_or_default();
+            let mut messages = threads[idx]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             let owner_msg = json!({
                 "id": messages.len() as u64 + 1,
                 "role": "owner",
@@ -4378,7 +4660,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
 
             let mut receipts = Vec::new();
             for act in &actions {
-                receipts.push(execute_assistant_action(core, active_project.as_deref(), act));
+                receipts.push(execute_assistant_action(
+                    core,
+                    active_project.as_deref(),
+                    act,
+                ));
             }
             let assistant_msg = json!({
                 "id": messages.len() as u64 + 1,
@@ -4507,11 +4793,11 @@ fn copilot_context(core: &Foreman, name: &str, path: &Path) -> Result<Value> {
     let store = core.store()?;
     let paused: bool = store
         .db
-        .query_row("SELECT paused FROM project WHERE name=?1", [name], |r| r.get(0))
+        .query_row("SELECT paused FROM project WHERE name=?1", [name], |r| {
+            r.get(0)
+        })
         .unwrap_or(false);
-    let clip = |text: String, max: usize| -> String {
-        text.chars().take(max).collect()
-    };
+    let clip = |text: String, max: usize| -> String { text.chars().take(max).collect() };
     let direction = std::fs::read_to_string(path.join(".factory/direction.md"))
         .map(|s| clip(s, 3000))
         .unwrap_or_default();
@@ -5392,10 +5678,7 @@ fn custom_endpoint(input: &str) -> Result<String> {
 }
 
 fn decode_base64_simple(input: &str) -> Result<Vec<u8>> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     let val = |b: u8| -> Result<u8> {
         match b {
             b'A'..=b'Z' => Ok(b - b'A'),
@@ -5592,7 +5875,10 @@ fn load_assistant_threads(home: &Path) -> Vec<Value> {
 }
 
 fn save_assistant_threads(home: &Path, threads: &[Value]) -> Result<()> {
-    records::write_atomic(&assistant_threads_path(home), &serde_json::to_string_pretty(threads)?)?;
+    records::write_atomic(
+        &assistant_threads_path(home),
+        &serde_json::to_string_pretty(threads)?,
+    )?;
     Ok(())
 }
 
@@ -5617,12 +5903,23 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
     let mut open_needs_summary = Vec::new();
     if let Ok(store) = core.store() {
         let all_runs = store.runs(false).unwrap_or_default();
-        for r in all_runs.iter().filter(|r| {
-            matches!(
-                r.status.as_str(),
-                "queued" | "starting" | "running" | "checking" | "merging" | "waiting_review" | "failed" | "needs_owner"
-            )
-        }).take(25) {
+        for r in all_runs
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status.as_str(),
+                    "queued"
+                        | "starting"
+                        | "running"
+                        | "checking"
+                        | "merging"
+                        | "waiting_review"
+                        | "failed"
+                        | "needs_owner"
+                )
+            })
+            .take(25)
+        {
             active_runs_summary.push(json!({
                 "id": r.id,
                 "project": r.project,
@@ -5848,7 +6145,10 @@ fn invoke_assistant_model(
             candidates.push(name.clone());
         }
     }
-    ensure!(!candidates.is_empty(), "No enabled models found. Connect a CLI or API model in Models.");
+    ensure!(
+        !candidates.is_empty(),
+        "No enabled models found. Connect a CLI or API model in Models."
+    );
 
     let sys = assistant_system_prompt(snapshot);
     let mut last_err = String::new();
@@ -5990,7 +6290,11 @@ fn invoke_assistant_model(
     anyhow::bail!("All candidate models failed. Last error: {last_err}")
 }
 
-fn execute_assistant_action(core: &Arc<Foreman>, default_project: Option<&str>, action: &Value) -> Value {
+fn execute_assistant_action(
+    core: &Arc<Foreman>,
+    default_project: Option<&str>,
+    action: &Value,
+) -> Value {
     let typ = action["type"].as_str().unwrap_or("").trim();
     let proj = action["project"]
         .as_str()
@@ -6002,266 +6306,319 @@ fn execute_assistant_action(core: &Arc<Foreman>, default_project: Option<&str>, 
             .context("specify which project to target")
     };
 
-    let res: Result<String> = (|| {
-        match typ {
-            "set_limit" => {
-                let lock = core.repo_lock("@machine")?;
-                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
-                let mut cfg = MachineConfig::load(&core.home)?;
-                let mut changed = Vec::new();
-                if let Some(v) = action["max_parallel_runs"].as_u64() {
-                    cfg.limits.max_parallel_runs = (v as usize).clamp(1, 32);
-                    changed.push(format!("max_parallel_runs={}", cfg.limits.max_parallel_runs));
-                }
-                if let Some(v) = action["run_max_tokens"].as_u64() {
-                    cfg.limits.run_max_tokens = v;
-                    changed.push(format!("run_max_tokens={v}"));
-                }
-                if let Some(v) = action["run_timeout_seconds"].as_u64() {
-                    cfg.limits.run_timeout_seconds = v.max(60);
-                    changed.push(format!("run_timeout_seconds={}", cfg.limits.run_timeout_seconds));
-                }
-                if let Some(v) = action["verify_tries"].as_u64() {
-                    cfg.limits.verify_tries = (v as u32).clamp(1, 20);
-                    changed.push(format!("verify_tries={}", cfg.limits.verify_tries));
-                }
-                if let Some(v) = action["auto_escalate"].as_bool() {
-                    cfg.limits.auto_escalate = v;
-                    changed.push(format!("auto_escalate={v}"));
-                }
-                if let Some(v) = action["ask_frontier_max_calls"].as_u64() {
-                    cfg.limits.ask_frontier_max_calls = (v as u32).clamp(0, 20);
-                    changed.push(format!("ask_frontier_max_calls={}", cfg.limits.ask_frontier_max_calls));
-                }
-                if let Some(v) = action["ask_frontier_agent"].as_str() {
-                    let t = v.trim();
-                    cfg.limits.ask_frontier_agent = if t.is_empty() || t == "auto" {
-                        None
-                    } else {
-                        Some(t.to_string())
-                    };
-                    changed.push(format!("ask_frontier_agent={}", if t.is_empty() { "auto" } else { t }));
-                }
-                cfg.save(&core.home)?;
-                Ok(if changed.is_empty() { "no limit fields provided".into() } else { changed.join(", ") })
+    let res: Result<String> = (|| match typ {
+        "set_limit" => {
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let mut changed = Vec::new();
+            if let Some(v) = action["max_parallel_runs"].as_u64() {
+                cfg.limits.max_parallel_runs = (v as usize).clamp(1, 32);
+                changed.push(format!(
+                    "max_parallel_runs={}",
+                    cfg.limits.max_parallel_runs
+                ));
             }
-            "unlock_all_limits" => {
-                let lock = core.repo_lock("@machine")?;
-                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
-                let mut cfg = MachineConfig::load(&core.home)?;
-                cfg.limits.max_parallel_runs = cfg.limits.max_parallel_runs.max(8);
-                cfg.limits.run_max_tokens = 0;
-                cfg.limits.run_timeout_seconds = cfg.limits.run_timeout_seconds.max(3600);
-                cfg.limits.verify_tries = cfg.limits.verify_tries.max(4);
-                for acc in cfg.accounts.values_mut() {
-                    acc.reserve = 0.0;
-                    acc.monthly_cap_usd = None;
-                    for w in &acc.windows {
-                        acc.guess.insert(w.clone(), 1_000_000_000_000.0);
-                    }
-                }
-                cfg.save(&core.home)?;
-                Ok("unlocked all limits and reserves".into())
+            if let Some(v) = action["run_max_tokens"].as_u64() {
+                cfg.limits.run_max_tokens = v;
+                changed.push(format!("run_max_tokens={v}"));
             }
-            "set_autonomy" => {
-                let mode = action["autonomy"].as_str().unwrap_or("split");
-                let lock = core.repo_lock("@machine")?;
-                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
-                let mut cfg = MachineConfig::load(&core.home)?;
-                cfg.autonomy = if mode == "full" {
-                    config::Autonomy::Full
+            if let Some(v) = action["run_timeout_seconds"].as_u64() {
+                cfg.limits.run_timeout_seconds = v.max(60);
+                changed.push(format!(
+                    "run_timeout_seconds={}",
+                    cfg.limits.run_timeout_seconds
+                ));
+            }
+            if let Some(v) = action["verify_tries"].as_u64() {
+                cfg.limits.verify_tries = (v as u32).clamp(1, 20);
+                changed.push(format!("verify_tries={}", cfg.limits.verify_tries));
+            }
+            if let Some(v) = action["auto_escalate"].as_bool() {
+                cfg.limits.auto_escalate = v;
+                changed.push(format!("auto_escalate={v}"));
+            }
+            if let Some(v) = action["ask_frontier_max_calls"].as_u64() {
+                cfg.limits.ask_frontier_max_calls = (v as u32).clamp(0, 20);
+                changed.push(format!(
+                    "ask_frontier_max_calls={}",
+                    cfg.limits.ask_frontier_max_calls
+                ));
+            }
+            if let Some(v) = action["ask_frontier_agent"].as_str() {
+                let t = v.trim();
+                cfg.limits.ask_frontier_agent = if t.is_empty() || t == "auto" {
+                    None
                 } else {
-                    config::Autonomy::Split
+                    Some(t.to_string())
                 };
-                cfg.save(&core.home)?;
-                Ok(format!("autonomy={mode}"))
+                changed.push(format!(
+                    "ask_frontier_agent={}",
+                    if t.is_empty() { "auto" } else { t }
+                ));
             }
-            "toggle_model" => {
-                let name = required(action, "name")?;
-                let enabled = action["enabled"].as_bool().unwrap_or(true);
-                dispatch(core, "set_agent_enabled", &json!({ "name": name, "enabled": enabled }))?;
-                Ok(format!("{name} enabled={enabled}"))
-            }
-            "update_model_settings" => {
-                let name = required(action, "name")?;
-                let mut params = action.clone();
-                if let Some(obj) = params.as_object_mut() {
-                    obj.remove("type");
-                    obj.insert("name".into(), json!(name));
+            cfg.save(&core.home)?;
+            Ok(if changed.is_empty() {
+                "no limit fields provided".into()
+            } else {
+                changed.join(", ")
+            })
+        }
+        "unlock_all_limits" => {
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            cfg.limits.max_parallel_runs = cfg.limits.max_parallel_runs.max(8);
+            cfg.limits.run_max_tokens = 0;
+            cfg.limits.run_timeout_seconds = cfg.limits.run_timeout_seconds.max(3600);
+            cfg.limits.verify_tries = cfg.limits.verify_tries.max(4);
+            for acc in cfg.accounts.values_mut() {
+                acc.reserve = 0.0;
+                acc.monthly_cap_usd = None;
+                for w in &acc.windows {
+                    acc.guess.insert(w.clone(), 1_000_000_000_000.0);
                 }
-                dispatch(core, "update_connection", &params)?;
-                Ok(format!("updated settings for {name}"))
             }
-            "set_account_limits" => {
-                let name = required(action, "name")?;
-                let lock = core.repo_lock("@machine")?;
-                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
-                let mut cfg = MachineConfig::load(&core.home)?;
-                let acc = cfg.accounts.get_mut(name).context("unknown account")?;
-                if let Some(r) = action["reserve"].as_f64() {
-                    acc.reserve = r.clamp(0.0, 0.9);
-                }
-                if action.get("monthly_cap_usd").is_some() {
-                    acc.monthly_cap_usd = action["monthly_cap_usd"].as_f64();
-                }
-                if let Some(b) = action["window_budget"].as_u64() {
-                    let first = acc.windows.first().cloned().unwrap_or_else(|| "5h".into());
-                    acc.guess.insert(first, b as f64);
-                }
-                cfg.save(&core.home)?;
-                Ok(format!("updated account {name}"))
+            cfg.save(&core.home)?;
+            Ok("unlocked all limits and reserves".into())
+        }
+        "set_autonomy" => {
+            let mode = action["autonomy"].as_str().unwrap_or("split");
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            cfg.autonomy = if mode == "full" {
+                config::Autonomy::Full
+            } else {
+                config::Autonomy::Split
+            };
+            cfg.save(&core.home)?;
+            Ok(format!("autonomy={mode}"))
+        }
+        "toggle_model" => {
+            let name = required(action, "name")?;
+            let enabled = action["enabled"].as_bool().unwrap_or(true);
+            dispatch(
+                core,
+                "set_agent_enabled",
+                &json!({ "name": name, "enabled": enabled }),
+            )?;
+            Ok(format!("{name} enabled={enabled}"))
+        }
+        "update_model_settings" => {
+            let name = required(action, "name")?;
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+                obj.insert("name".into(), json!(name));
             }
-            "set_project_route" => {
-                let p = require_proj()?;
-                let stage = required(action, "stage")?;
-                let chain = action["chain"].clone();
-                dispatch(core, "set_project_route", &json!({ "project": p, "stage": stage, "chain": chain }))?;
-                Ok(format!("{p}:{stage} route updated"))
+            dispatch(core, "update_connection", &params)?;
+            Ok(format!("updated settings for {name}"))
+        }
+        "set_account_limits" => {
+            let name = required(action, "name")?;
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let acc = cfg.accounts.get_mut(name).context("unknown account")?;
+            if let Some(r) = action["reserve"].as_f64() {
+                acc.reserve = r.clamp(0.0, 0.9);
             }
-            "set_voice_config" => {
-                let mut params = action.clone();
-                if let Some(obj) = params.as_object_mut() {
-                    obj.remove("type");
-                    obj.remove("api_key");
-                }
-                dispatch(core, "save_voice_config", &params)?;
-                Ok("voice dictation config updated".into())
+            if action.get("monthly_cap_usd").is_some() {
+                acc.monthly_cap_usd = action["monthly_cap_usd"].as_f64();
             }
-            "set_image_gen_config" => {
-                let mut params = action.clone();
-                if let Some(obj) = params.as_object_mut() {
-                    obj.remove("type");
-                    obj.remove("api_key");
-                }
-                dispatch(core, "save_image_gen_config", &params)?;
-                Ok("image generation config updated".into())
+            if let Some(b) = action["window_budget"].as_u64() {
+                let first = acc.windows.first().cloned().unwrap_or_else(|| "5h".into());
+                acc.guess.insert(first, b as f64);
             }
-            "pause_project" => {
-                let p = require_proj()?;
-                dispatch(core, "pause", &json!({ "project": p }))?;
-                Ok(format!("paused {p}"))
+            cfg.save(&core.home)?;
+            Ok(format!("updated account {name}"))
+        }
+        "set_project_route" => {
+            let p = require_proj()?;
+            let stage = required(action, "stage")?;
+            let chain = action["chain"].clone();
+            dispatch(
+                core,
+                "set_project_route",
+                &json!({ "project": p, "stage": stage, "chain": chain }),
+            )?;
+            Ok(format!("{p}:{stage} route updated"))
+        }
+        "set_voice_config" => {
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+                obj.remove("api_key");
             }
-            "resume_project" => {
-                let p = require_proj()?;
-                dispatch(core, "resume", &json!({ "project": p }))?;
-                Ok(format!("resumed {p}"))
+            dispatch(core, "save_voice_config", &params)?;
+            Ok("voice dictation config updated".into())
+        }
+        "set_image_gen_config" => {
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+                obj.remove("api_key");
             }
-            "add_idea" => {
-                let p = require_proj()?;
-                let r = dispatch(core, "new_item", &json!({
+            dispatch(core, "save_image_gen_config", &params)?;
+            Ok("image generation config updated".into())
+        }
+        "pause_project" => {
+            let p = require_proj()?;
+            dispatch(core, "pause", &json!({ "project": p }))?;
+            Ok(format!("paused {p}"))
+        }
+        "resume_project" => {
+            let p = require_proj()?;
+            dispatch(core, "resume", &json!({ "project": p }))?;
+            Ok(format!("resumed {p}"))
+        }
+        "add_idea" => {
+            let p = require_proj()?;
+            let r = dispatch(
+                core,
+                "new_item",
+                &json!({
                     "project": p,
                     "title": required(action, "title")?,
                     "body": action["body"].as_str().unwrap_or(""),
                     "kind": "idea"
-                }))?;
-                Ok(format!("added {} in {p}", r["id"].as_str().unwrap_or("idea")))
-            }
-            "approve_idea" => {
-                let p = require_proj()?;
-                let id = required(action, "id")?;
-                dispatch(core, "approve_idea", &json!({ "project": p, "id": id }))?;
-                Ok(format!("approved {id} in {p}"))
-            }
-            "drop_item" => {
-                let p = require_proj()?;
-                let id = required(action, "id")?;
-                dispatch(core, "drop_item", &json!({ "project": p, "id": id }))?;
-                Ok(format!("dropped {id} in {p}"))
-            }
-            "delete_item" => {
-                let p = require_proj()?;
-                let id = required(action, "id")?;
-                dispatch(core, "delete_item", &json!({ "project": p, "id": id }))?;
-                Ok(format!("deleted {id} in {p}"))
-            }
-            "move_item" => {
-                let p = require_proj()?;
-                let id = required(action, "id")?;
-                let status = required(action, "status")?;
-                dispatch(core, "move_item", &json!({ "project": p, "id": id, "status": status, "reason": "Updated via Holt Command" }))?;
-                Ok(format!("moved {id} → {status}"))
-            }
-            "propose_wave" => {
-                let p = require_proj()?;
-                dispatch(core, "propose_wave", &json!({ "project": p }))?;
-                Ok(format!("queued next-wave research for {p}"))
-            }
-            "start_run" => {
-                let id = action["id"].as_i64().context("run id required")?;
-                dispatch(core, "start_run_now", &json!({ "id": id }))?;
-                Ok(format!("started run #{id}"))
-            }
-            "stop_run" => {
-                let id = action["id"].as_i64().context("run id required")?;
-                dispatch(core, "stop_run", &json!({ "id": id }))?;
-                Ok(format!("stopped run #{id}"))
-            }
-            "delete_run" => {
-                let id = action["id"].as_i64().context("run id required")?;
-                dispatch(core, "delete_run", &json!({ "id": id }))?;
-                Ok(format!("deleted run #{id}"))
-            }
-            "retry_need" => {
-                let id = action["id"].as_i64().context("need id required")?;
-                dispatch(core, "answer", &json!({ "id": id, "answer": "retry" }))?;
-                Ok(format!("retried need #{id}"))
-            }
-            "park_need" => {
-                let id = action["id"].as_i64().context("need id required")?;
-                dispatch(core, "answer", &json!({ "id": id, "answer": "park" }))?;
-                Ok(format!("parked need #{id}"))
-            }
-            "start_dev_server" => {
-                let p = require_proj()?;
-                dispatch(core, "start_dev_server", &json!({ "project": p }))?;
-                Ok(format!("started dev server for {p}"))
-            }
-            "stop_dev_server" => {
-                let p = require_proj()?;
-                dispatch(core, "stop_process", &json!({ "project": p }))?;
-                Ok(format!("stopped dev server for {p}"))
-            }
-            "open_browser" => {
-                let p = require_proj()?;
-                dispatch(core, "open_project_preview", &json!({ "project": p }))?;
-                Ok(format!("opened preview for {p}"))
-            }
-            "deploy" => {
-                let p = require_proj()?;
-                dispatch(core, "deploy_project", &json!({
+                }),
+            )?;
+            Ok(format!(
+                "added {} in {p}",
+                r["id"].as_str().unwrap_or("idea")
+            ))
+        }
+        "approve_idea" => {
+            let p = require_proj()?;
+            let id = required(action, "id")?;
+            dispatch(core, "approve_idea", &json!({ "project": p, "id": id }))?;
+            Ok(format!("approved {id} in {p}"))
+        }
+        "drop_item" => {
+            let p = require_proj()?;
+            let id = required(action, "id")?;
+            dispatch(core, "drop_item", &json!({ "project": p, "id": id }))?;
+            Ok(format!("dropped {id} in {p}"))
+        }
+        "delete_item" => {
+            let p = require_proj()?;
+            let id = required(action, "id")?;
+            dispatch(core, "delete_item", &json!({ "project": p, "id": id }))?;
+            Ok(format!("deleted {id} in {p}"))
+        }
+        "move_item" => {
+            let p = require_proj()?;
+            let id = required(action, "id")?;
+            let status = required(action, "status")?;
+            dispatch(
+                core,
+                "move_item",
+                &json!({ "project": p, "id": id, "status": status, "reason": "Updated via Holt Command" }),
+            )?;
+            Ok(format!("moved {id} → {status}"))
+        }
+        "propose_wave" => {
+            let p = require_proj()?;
+            dispatch(core, "propose_wave", &json!({ "project": p }))?;
+            Ok(format!("queued next-wave research for {p}"))
+        }
+        "start_run" => {
+            let id = action["id"].as_i64().context("run id required")?;
+            dispatch(core, "start_run_now", &json!({ "id": id }))?;
+            Ok(format!("started run #{id}"))
+        }
+        "stop_run" => {
+            let id = action["id"].as_i64().context("run id required")?;
+            dispatch(core, "stop_run", &json!({ "id": id }))?;
+            Ok(format!("stopped run #{id}"))
+        }
+        "delete_run" => {
+            let id = action["id"].as_i64().context("run id required")?;
+            dispatch(core, "delete_run", &json!({ "id": id }))?;
+            Ok(format!("deleted run #{id}"))
+        }
+        "retry_need" => {
+            let id = action["id"].as_i64().context("need id required")?;
+            dispatch(core, "answer", &json!({ "id": id, "answer": "retry" }))?;
+            Ok(format!("retried need #{id}"))
+        }
+        "park_need" => {
+            let id = action["id"].as_i64().context("need id required")?;
+            dispatch(core, "answer", &json!({ "id": id, "answer": "park" }))?;
+            Ok(format!("parked need #{id}"))
+        }
+        "start_dev_server" => {
+            let p = require_proj()?;
+            dispatch(core, "start_dev_server", &json!({ "project": p }))?;
+            Ok(format!("started dev server for {p}"))
+        }
+        "stop_dev_server" => {
+            let p = require_proj()?;
+            dispatch(core, "stop_process", &json!({ "project": p }))?;
+            Ok(format!("stopped dev server for {p}"))
+        }
+        "open_browser" => {
+            let p = require_proj()?;
+            dispatch(core, "open_project_preview", &json!({ "project": p }))?;
+            Ok(format!("opened preview for {p}"))
+        }
+        "deploy" => {
+            let p = require_proj()?;
+            dispatch(
+                core,
+                "deploy_project",
+                &json!({
                     "project": p,
                     "provider": action["provider"].as_str().unwrap_or("auto"),
                     "prod": action["prod"].as_bool().unwrap_or(false),
-                }))?;
-                Ok(format!("triggered deploy for {p}"))
-            }
-            "provision_db" => {
-                let p = require_proj()?;
-                dispatch(core, "provision_database", &json!({
+                }),
+            )?;
+            Ok(format!("triggered deploy for {p}"))
+        }
+        "provision_db" => {
+            let p = require_proj()?;
+            dispatch(
+                core,
+                "provision_database",
+                &json!({
                     "project": p,
                     "provider": action["provider"].as_str().unwrap_or("neon"),
-                }))?;
-                Ok(format!("triggered db setup for {p}"))
-            }
-            "run_command" => {
-                let p = require_proj()?;
-                let cmd = required(action, "command")?;
-                dispatch(core, "run_project_command", &json!({
+                }),
+            )?;
+            Ok(format!("triggered db setup for {p}"))
+        }
+        "run_command" => {
+            let p = require_proj()?;
+            let cmd = required(action, "command")?;
+            dispatch(
+                core,
+                "run_project_command",
+                &json!({
                     "project": p,
                     "command": cmd,
                     "label": action["label"].as_str().unwrap_or("Command"),
-                }))?;
-                Ok(format!("ran `{cmd}` in {p}"))
-            }
-            "save_memory" => {
-                let p = require_proj()?;
-                let note = required(action, "note")?;
-                let proj_path = core.store()?.project_path(&p)?;
-                config::append_project_memory(&proj_path, "assistant", note)?;
-                Ok(format!("saved memory note for {p}"))
-            }
-            _ => anyhow::bail!("unsupported action `{typ}`"),
+                }),
+            )?;
+            Ok(format!("ran `{cmd}` in {p}"))
         }
+        "save_memory" => {
+            let p = require_proj()?;
+            let note = required(action, "note")?;
+            let proj_path = core.store()?.project_path(&p)?;
+            config::append_project_memory(&proj_path, "assistant", note)?;
+            Ok(format!("saved memory note for {p}"))
+        }
+        _ => anyhow::bail!("unsupported action `{typ}`"),
     })();
 
     match res {
@@ -6358,7 +6715,9 @@ mod price_tests {
             "http://localhost:11434/v1/models"
         );
         assert_eq!(
-            parse_models_response(r#"{"data":[{"id":"muse-glimmer-1.5"},{"id":"deepseek-chat"},{"id":"muse-glimmer-1.5"}]}"#),
+            parse_models_response(
+                r#"{"data":[{"id":"muse-glimmer-1.5"},{"id":"deepseek-chat"},{"id":"muse-glimmer-1.5"}]}"#
+            ),
             vec!["deepseek-chat", "muse-glimmer-1.5"]
         );
         assert_eq!(
@@ -6370,5 +6729,101 @@ mod price_tests {
             vec!["model-a", "model-b"]
         );
         assert!(models_endpoint_url("http://remote.example.com/v1").is_err());
+    }
+}
+
+#[cfg(test)]
+mod assistant_and_media_tests {
+    use super::*;
+
+    #[test]
+    fn assistant_threads_migrate_legacy_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(
+            home.join("assistant.json"),
+            serde_json::to_string(&vec![json!({
+                "id": 1,
+                "role": "owner",
+                "text": "Check status across all projects",
+                "at": "2026-12-20T00:00:00Z"
+            })])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let threads = load_assistant_threads(home);
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0]["id"], "chat-legacy");
+        assert_eq!(threads[0]["title"], "Check status across all projects");
+        assert_eq!(threads[0]["messages"].as_array().unwrap().len(), 1);
+        assert!(assistant_threads_path(home).exists());
+    }
+
+    #[test]
+    fn parse_assistant_response_handles_fenced_and_plain_text() {
+        let fenced = "```json\n{\"reply\":\"Done\",\"actions\":[{\"type\":\"unlock_all_limits\"}],\"ui_actions\":[]}\n```";
+        let v = parse_assistant_response(fenced);
+        assert_eq!(v["reply"], "Done");
+        assert_eq!(v["actions"].as_array().unwrap().len(), 1);
+
+        let plain = "All projects are idle.";
+        let v2 = parse_assistant_response(plain);
+        assert_eq!(v2["reply"], "All projects are idle.");
+        assert!(v2["actions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn daemon_version_and_media_config_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+
+        let ver = dispatch(&core, "daemon_version", &json!({})).unwrap();
+        assert_eq!(ver["protocol"], 2);
+        assert!(ver["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "voice_api"));
+
+        dispatch(
+            &core,
+            "save_voice_config",
+            &json!({
+                "enabled": true,
+                "base_url": "http://localhost:8000/v1",
+                "model": "whisper-large-v3-turbo",
+                "language": "en"
+            }),
+        )
+        .unwrap();
+        let vs = dispatch(&core, "voice_status", &json!({})).unwrap();
+        assert_eq!(vs["enabled"], true);
+        assert_eq!(vs["ready"], true);
+        assert_eq!(vs["model"], "whisper-large-v3-turbo");
+
+        // Remote HTTP (non-localhost) must be rejected.
+        assert!(dispatch(
+            &core,
+            "save_voice_config",
+            &json!({ "enabled": true, "base_url": "http://example.com/v1" })
+        )
+        .is_err());
+
+        dispatch(
+            &core,
+            "save_image_gen_config",
+            &json!({
+                "provider": "api",
+                "base_url": "https://api.openai.com/v1",
+                "model": "gpt-image-1",
+                "size": "1536x1024"
+            }),
+        )
+        .unwrap();
+        let ig = dispatch(&core, "image_gen_status", &json!({})).unwrap();
+        assert_eq!(ig["provider"], "api");
+        assert_eq!(ig["model"], "gpt-image-1");
+        assert_eq!(ig["size"], "1536x1024");
     }
 }
