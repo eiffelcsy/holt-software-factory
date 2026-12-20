@@ -129,6 +129,8 @@ const VIEW_ORDER = ['assistant', 'factory', 'next', 'runs', 'usage', 'direction'
 const state = {
   view: 'factory',
   assistantMessages: [],
+  assistantThreads: [],
+  assistantThreadId: '',
   assistantModel: '',
   assistantSending: false,
   assistantLoaded: false,
@@ -2273,7 +2275,9 @@ function renderRouting() {
 function renderAssistant() {
   if (!state.assistantLoaded && typeof window !== 'undefined' && window.__TAURI__) {
     state.assistantLoaded = true;
-    api('assistant_history', { project: state.project || '' }).then(res => {
+    api('assistant_history', { project: state.project || '', thread_id: state.assistantThreadId || '' }).then(res => {
+      state.assistantThreads = Array.isArray(res?.threads) ? res.threads : [];
+      state.assistantThreadId = res?.active_thread || state.assistantThreads[0]?.id || '';
       state.assistantMessages = Array.isArray(res?.messages) ? res.messages : [];
       if (state.view === 'assistant') render(true);
     }).catch(() => {});
@@ -2287,6 +2291,7 @@ function renderAssistant() {
       state.assistantModel = models[0];
     }
   }
+  const threads = state.assistantThreads || [];
   const msgs = state.assistantMessages || [];
   const chips = [
     'Give me a status overview across all projects',
@@ -2295,6 +2300,19 @@ function renderAssistant() {
     'Set build route to my fastest enabled model',
     'Set main area blur to 14px and panel blur to 18px',
   ];
+  const threadListHtml = threads.length
+    ? threads.map(t => {
+        const active = t.id === state.assistantThreadId;
+        return `<div class="cmd-thread-row ${active ? 'active' : ''}">
+          <button type="button" class="cmd-thread-btn" data-action="assistant-select-thread" data-thread="${esc(t.id)}" title="${esc(t.title || 'New conversation')}">
+            <span class="cmd-thread-title">${esc(t.title || 'New conversation')}</span>
+            <span class="mono muted" style="font-size:9.5px">${Number(t.count || 0)} msg</span>
+          </button>
+          <button type="button" class="cmd-thread-del" data-action="assistant-delete-thread" data-thread="${esc(t.id)}" title="Delete conversation" aria-label="Delete conversation">×</button>
+        </div>`;
+      }).join('')
+    : '<div class="muted mono" style="padding:10px 12px;font-size:10px">No conversations yet</div>';
+
   const bodyHtml = msgs.length
     ? msgs.map(m => {
         if (m.role === 'owner') {
@@ -2318,23 +2336,32 @@ function renderAssistant() {
       </div>`;
 
   return `<section class="panel cmd-shell">
-    <div class="cmd-head">
-      <div class="flex" style="gap:10px;align-items:center">
-        <strong style="font-size:13.5px;font-weight:550">Command</strong>
-        <span class="mono muted" style="font-size:10px">${state.project ? `active: ${esc(state.project)}` : 'all projects'}</span>
+    <aside class="cmd-threads">
+      <div class="cmd-threads-head">
+        <span class="eyebrow">Chats</span>
+        <button type="button" class="small subtle" data-action="assistant-new-thread" title="New conversation">+ New</button>
       </div>
-      <div class="flex" style="gap:8px;align-items:center">
-        <select id="assistant-model-select" aria-label="Command model" ${models.length ? '' : 'disabled'}>
-          ${models.length ? models.map(m => `<option value="${esc(m)}" ${m === state.assistantModel ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('') : '<option value="">No models enabled</option>'}
-        </select>
-        ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
+      <div class="cmd-threads-list">${threadListHtml}</div>
+    </aside>
+    <div class="cmd-main">
+      <div class="cmd-head">
+        <div class="flex" style="gap:10px;align-items:center">
+          <strong style="font-size:13.5px;font-weight:550">Command</strong>
+          <span class="mono muted" style="font-size:10px">${state.project ? `active: ${esc(state.project)}` : 'all projects'}</span>
+        </div>
+        <div class="flex" style="gap:8px;align-items:center">
+          <select id="assistant-model-select" aria-label="Command model" ${models.length ? '' : 'disabled'}>
+            ${models.length ? models.map(m => `<option value="${esc(m)}" ${m === state.assistantModel ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('') : '<option value="">No models enabled</option>'}
+          </select>
+          ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
+        </div>
       </div>
+      <div class="cmd-stream" id="cmd-stream">${bodyHtml}</div>
+      <form class="cmd-composer" id="assistant-form">
+        <textarea id="assistant-input" rows="2" placeholder="Tell Holt what to change, build, inspect, or run across any project… (Enter to send)" ${state.assistantSending ? 'disabled' : ''}></textarea>
+        <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${state.assistantSending ? 'Working…' : 'Send'}</button>
+      </form>
     </div>
-    <div class="cmd-stream" id="cmd-stream">${bodyHtml}</div>
-    <form class="cmd-composer" id="assistant-form">
-      <textarea id="assistant-input" rows="2" placeholder="Tell Holt what to change, build, inspect, or run across any project… (Enter to send)" ${state.assistantSending ? 'disabled' : ''}></textarea>
-      <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${state.assistantSending ? 'Working…' : 'Send'}</button>
-    </form>
   </section>`;
 }
 
@@ -2374,10 +2401,13 @@ async function sendAssistantMessage(rawText) {
   if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
   try {
     const res = await api('assistant_ask', {
+      thread_id: state.assistantThreadId || '',
       question: text,
       project: state.project || '',
       agent: state.assistantModel || '',
     });
+    if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
+    if (res?.active_thread) state.assistantThreadId = res.active_thread;
     if (Array.isArray(res?.messages)) {
       state.assistantMessages = res.messages;
     } else if (res?.message) {
@@ -3357,10 +3387,33 @@ async function handleAction(el) {
     render(true);
   } else if (a === 'assistant-chip') {
     await sendAssistantMessage(d.prompt || '');
-  } else if (a === 'assistant-clear') {
-    await api('assistant_clear', {});
+  } else if (a === 'assistant-new-thread') {
+    const res = await api('assistant_new_thread', {});
+    state.assistantThreads = Array.isArray(res?.threads) ? res.threads : state.assistantThreads;
+    state.assistantThreadId = res?.active_thread || '';
     state.assistantMessages = [];
-    toast('Cleared command chat history.');
+    render(true);
+    $('#assistant-input')?.focus();
+  } else if (a === 'assistant-select-thread') {
+    const res = await api('assistant_history', { thread_id: d.thread || '', project: state.project || '' });
+    state.assistantThreads = Array.isArray(res?.threads) ? res.threads : state.assistantThreads;
+    state.assistantThreadId = res?.active_thread || d.thread || '';
+    state.assistantMessages = Array.isArray(res?.messages) ? res.messages : [];
+    render(true);
+    const s = $('#cmd-stream');
+    if (s) s.scrollTop = s.scrollHeight;
+  } else if (a === 'assistant-delete-thread') {
+    const res = await api('assistant_delete_thread', { thread_id: d.thread || '' });
+    state.assistantThreads = Array.isArray(res?.threads) ? res.threads : [];
+    state.assistantThreadId = res?.active_thread || '';
+    state.assistantMessages = Array.isArray(res?.messages) ? res.messages : [];
+    toast('Deleted conversation.');
+    render(true);
+  } else if (a === 'assistant-clear') {
+    const res = await api('assistant_clear', { thread_id: state.assistantThreadId || '' });
+    if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
+    state.assistantMessages = [];
+    toast('Cleared conversation.');
     render(true);
   } else if (a === 'select-routing-stage') {
     state.routingStage = d.stage || 'build';

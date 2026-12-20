@@ -4251,14 +4251,77 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!({ "text": text }))
         }
         "assistant_history" => {
-            let messages = load_assistant_messages(&core.home);
+            let mut threads = load_assistant_threads(&core.home);
+            let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
+            let active_idx = req_id
+                .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
+                .unwrap_or(0);
+            let active_id = threads[active_idx]["id"].as_str().unwrap_or("default").to_string();
+            let messages = threads[active_idx]["messages"].as_array().cloned().unwrap_or_default();
             let snapshot = assistant_context_snapshot(core, p["project"].as_str());
-            Ok(json!({ "messages": messages, "snapshot": snapshot }))
+            let summaries = summarize_assistant_threads(&mut threads);
+            Ok(json!({
+                "threads": summaries,
+                "active_thread": active_id,
+                "messages": messages,
+                "snapshot": snapshot,
+            }))
+        }
+        "assistant_new_thread" => {
+            let mut threads = load_assistant_threads(&core.home);
+            let id = format!(
+                "chat-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let title = p["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("New conversation");
+            threads.insert(0, json!({
+                "id": id,
+                "title": title,
+                "updated_at": crate::state::now(),
+                "messages": [],
+            }));
+            save_assistant_threads(&core.home, &threads)?;
+            let summaries = summarize_assistant_threads(&mut threads);
+            core.notify();
+            Ok(json!({ "threads": summaries, "active_thread": id, "messages": [] }))
+        }
+        "assistant_delete_thread" => {
+            let target_id = required(p, "thread_id")?;
+            let mut threads = load_assistant_threads(&core.home);
+            threads.retain(|t| t["id"].as_str() != Some(target_id));
+            if threads.is_empty() {
+                threads.push(new_empty_assistant_thread());
+            }
+            save_assistant_threads(&core.home, &threads)?;
+            let active_id = threads[0]["id"].as_str().unwrap_or("default").to_string();
+            let messages = threads[0]["messages"].as_array().cloned().unwrap_or_default();
+            let summaries = summarize_assistant_threads(&mut threads);
+            core.notify();
+            Ok(json!({ "threads": summaries, "active_thread": active_id, "messages": messages }))
         }
         "assistant_clear" => {
-            save_assistant_messages(&core.home, &[])?;
+            let mut threads = load_assistant_threads(&core.home);
+            let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
+            let idx = req_id
+                .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
+                .unwrap_or(0);
+            if let Some(obj) = threads[idx].as_object_mut() {
+                obj.insert("messages".into(), json!([]));
+                obj.insert("title".into(), json!("New conversation"));
+                obj.insert("updated_at".into(), json!(crate::state::now()));
+            }
+            save_assistant_threads(&core.home, &threads)?;
+            let active_id = threads[idx]["id"].as_str().unwrap_or("default").to_string();
+            let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
-            Ok(json!({ "cleared": true }))
+            Ok(json!({ "cleared": true, "threads": summaries, "active_thread": active_id, "messages": [] }))
         }
         "assistant_ask" => {
             let question = required(p, "question")?.trim().to_string();
@@ -4273,7 +4336,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from);
-            let mut messages = load_assistant_messages(&core.home);
+            let mut threads = load_assistant_threads(&core.home);
+            let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
+            let idx = req_id
+                .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
+                .unwrap_or(0);
+            let thread_id = threads[idx]["id"].as_str().unwrap_or("default").to_string();
+            let mut messages = threads[idx]["messages"].as_array().cloned().unwrap_or_default();
             let owner_msg = json!({
                 "id": messages.len() as u64 + 1,
                 "role": "owner",
@@ -4285,7 +4354,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 let drain = messages.len() - 120;
                 messages.drain(0..drain);
             }
-            save_assistant_messages(&core.home, &messages)?;
+            if let Some(obj) = threads[idx].as_object_mut() {
+                let cur_title = obj.get("title").and_then(Value::as_str).unwrap_or("");
+                if cur_title.is_empty() || cur_title == "New conversation" {
+                    let short: String = question.chars().take(44).collect();
+                    obj.insert("title".into(), json!(short));
+                }
+                obj.insert("updated_at".into(), json!(crate::state::now()));
+                obj.insert("messages".into(), json!(messages));
+            }
+            save_assistant_threads(&core.home, &threads)?;
 
             let snapshot = assistant_context_snapshot(core, active_project.as_deref());
             let (used_agent, raw_reply) =
@@ -4316,9 +4394,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 let drain = messages.len() - 120;
                 messages.drain(0..drain);
             }
-            save_assistant_messages(&core.home, &messages)?;
+            if let Some(obj) = threads[idx].as_object_mut() {
+                obj.insert("updated_at".into(), json!(crate::state::now()));
+                obj.insert("messages".into(), json!(messages));
+            }
+            save_assistant_threads(&core.home, &threads)?;
+            let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
             Ok(json!({
+                "threads": summaries,
+                "active_thread": thread_id,
                 "message": assistant_msg,
                 "receipts": receipts,
                 "ui_actions": ui_actions,
@@ -5449,22 +5534,80 @@ fn sync_item_renames(
     Ok(())
 }
 
-fn assistant_store_path(home: &Path) -> PathBuf {
-    home.join("assistant.json")
+fn assistant_threads_path(home: &Path) -> PathBuf {
+    home.join("assistant_threads.json")
 }
 
-fn load_assistant_messages(home: &Path) -> Vec<Value> {
-    let path = assistant_store_path(home);
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
-        .unwrap_or_default()
+fn new_empty_assistant_thread() -> Value {
+    let id = format!(
+        "chat-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    json!({
+        "id": id,
+        "title": "New conversation",
+        "updated_at": crate::state::now(),
+        "messages": [],
+    })
 }
 
-fn save_assistant_messages(home: &Path, messages: &[Value]) -> Result<()> {
-    let path = assistant_store_path(home);
-    records::write_atomic(&path, &serde_json::to_string_pretty(messages)?)?;
+fn load_assistant_threads(home: &Path) -> Vec<Value> {
+    let path = assistant_threads_path(home);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(mut list) = serde_json::from_str::<Vec<Value>>(&text) {
+            if !list.is_empty() {
+                return list;
+            }
+            list.push(new_empty_assistant_thread());
+            return list;
+        }
+    }
+    // Migrate legacy single-thread assistant.json seamlessly if present.
+    let legacy = home.join("assistant.json");
+    if let Ok(text) = std::fs::read_to_string(&legacy) {
+        if let Ok(msgs) = serde_json::from_str::<Vec<Value>>(&text) {
+            if !msgs.is_empty() {
+                let title = msgs
+                    .iter()
+                    .find(|m| m["role"].as_str() == Some("owner"))
+                    .and_then(|m| m["text"].as_str())
+                    .map(|s| s.chars().take(44).collect::<String>())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Previous chat".into());
+                let threads = vec![json!({
+                    "id": "chat-legacy",
+                    "title": title,
+                    "updated_at": crate::state::now(),
+                    "messages": msgs,
+                })];
+                let _ = save_assistant_threads(home, &threads);
+                return threads;
+            }
+        }
+    }
+    vec![new_empty_assistant_thread()]
+}
+
+fn save_assistant_threads(home: &Path, threads: &[Value]) -> Result<()> {
+    records::write_atomic(&assistant_threads_path(home), &serde_json::to_string_pretty(threads)?)?;
     Ok(())
+}
+
+fn summarize_assistant_threads(threads: &mut [Value]) -> Vec<Value> {
+    threads
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t["id"].as_str().unwrap_or(""),
+                "title": t["title"].as_str().unwrap_or("New conversation"),
+                "updated_at": t["updated_at"].as_str().unwrap_or(""),
+                "count": t["messages"].as_array().map(|a| a.len()).unwrap_or(0),
+            })
+        })
+        .collect()
 }
 
 fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> Value {
