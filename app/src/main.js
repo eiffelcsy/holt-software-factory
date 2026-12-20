@@ -124,10 +124,14 @@ const PRESETS = [
   { name: 'gemini', label: 'Gemini', detail: 'Gemini CLI · subscription', adapter: 'holt-agent-gemini', account: 'gemini-subscription' },
 ];
 
-const VIEW_ORDER = ['factory', 'next', 'runs', 'usage', 'direction', 'workflow', 'models', 'routing'];
+const VIEW_ORDER = ['assistant', 'factory', 'next', 'runs', 'usage', 'direction', 'workflow', 'models', 'routing'];
 
 const state = {
   view: 'factory',
+  assistantMessages: [],
+  assistantModel: '',
+  assistantSending: false,
+  assistantLoaded: false,
   tab: 'live',
   inspect: 'overview',
   selected: '',
@@ -411,6 +415,7 @@ function renderNav() {
   const needCount = projectNeeds().length + pendingApprovalIdeas().length;
   const sections = [
     ['main-nav', [
+      ['assistant', 'Chat', 'spark', ''],
       ['factory', 'Factory', 'factory', ''],
       ['next', 'Next', 'next', needCount ? `<span class="navcount amber">${needCount}</span>` : ''],
       ['runs', 'Runs', 'runs', `<span class="navcount ${activeWorkers ? 'blue' : ''}">${isPaused() ? '—' : activeWorkers}</span>`],
@@ -2265,6 +2270,140 @@ function renderRouting() {
       </div>`;
 }
 
+function renderAssistant() {
+  if (!state.assistantLoaded && typeof window !== 'undefined' && window.__TAURI__) {
+    state.assistantLoaded = true;
+    api('assistant_history', { project: state.project || '' }).then(res => {
+      state.assistantMessages = Array.isArray(res?.messages) ? res.messages : [];
+      if (state.view === 'assistant') render(true);
+    }).catch(() => {});
+  }
+  const models = enabledAgents();
+  if (!state.assistantModel && models.length) {
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('holt.assistant.model') : '';
+      state.assistantModel = saved && models.includes(saved) ? saved : models[0];
+    } catch {
+      state.assistantModel = models[0];
+    }
+  }
+  const msgs = state.assistantMessages || [];
+  const chips = [
+    'Give me a status overview across all projects',
+    'Unlock all token limits and set max parallel runs to 8',
+    'Start the dev server for the active project',
+    'Set build route to my fastest enabled model',
+    'Set main area blur to 14px and panel blur to 18px',
+  ];
+  const bodyHtml = msgs.length
+    ? msgs.map(m => {
+        if (m.role === 'owner') {
+          return `<div class="cmd-msg cmd-owner"><div class="cmd-msg-body">${esc(m.text || '')}</div></div>`;
+        }
+        const receipts = Array.isArray(m.actions) ? m.actions : [];
+        const recHtml = receipts.length
+          ? `<div class="cmd-receipts">${receipts.map(r => `<div class="cmd-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span class="mono">${r.ok ? '✓' : '✗'}</span><span class="mono">${esc(r.type || 'action')}</span><span class="quiet">${esc(r.summary || '')}</span></div>`).join('')}</div>`
+          : '';
+        return `<div class="cmd-msg cmd-assistant">
+          <div class="cmd-msg-meta"><span class="mono">${esc(modelDisplayName(m.agent || 'holt'))}</span>${m.at ? `<span class="muted mono">${fmtTime(m.at)}</span>` : ''}</div>
+          <div class="cmd-msg-body md-body">${renderMarkdown(m.text || '')}</div>
+          ${recHtml}
+        </div>`;
+      }).join('') + (state.assistantSending ? `<div class="cmd-msg cmd-assistant"><div class="cmd-msg-meta"><span class="mono">${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cmd-msg-body muted mono" style="font-size:11px">Thinking & executing controls…</div></div>` : '')
+    : `<div class="cmd-empty">
+        <div class="cmd-empty-mark">${mark}</div>
+        <h2>Holt Command</h2>
+        <p class="quiet">Cross-project control center. Ask about any project, tweak settings/limits, switch models or routing, start dev servers, edit features, or change appearance.</p>
+        <div class="cmd-chips">${chips.map(c => `<button type="button" class="cmd-chip" data-action="assistant-chip" data-prompt="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      </div>`;
+
+  return `<section class="panel cmd-shell">
+    <div class="cmd-head">
+      <div class="flex" style="gap:10px;align-items:center">
+        <strong style="font-size:13.5px;font-weight:550">Command</strong>
+        <span class="mono muted" style="font-size:10px">${state.project ? `active: ${esc(state.project)}` : 'all projects'}</span>
+      </div>
+      <div class="flex" style="gap:8px;align-items:center">
+        <select id="assistant-model-select" aria-label="Command model" ${models.length ? '' : 'disabled'}>
+          ${models.length ? models.map(m => `<option value="${esc(m)}" ${m === state.assistantModel ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('') : '<option value="">No models enabled</option>'}
+        </select>
+        ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
+      </div>
+    </div>
+    <div class="cmd-stream" id="cmd-stream">${bodyHtml}</div>
+    <form class="cmd-composer" id="assistant-form">
+      <textarea id="assistant-input" rows="2" placeholder="Tell Holt what to change, build, inspect, or run across any project… (Enter to send)" ${state.assistantSending ? 'disabled' : ''}></textarea>
+      <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${state.assistantSending ? 'Working…' : 'Send'}</button>
+    </form>
+  </section>`;
+}
+
+function applyAssistantUiActions(uiActions = []) {
+  for (const ua of uiActions) {
+    if (!ua || typeof ua !== 'object') continue;
+    if (ua.type === 'switch_view' && ua.view && VIEW_ORDER.includes(ua.view)) {
+      state.view = ua.view;
+    } else if (ua.type === 'switch_project' && ua.project) {
+      state.project = ua.project;
+      resetProjectScopedState?.();
+    } else if (ua.type === 'set_appearance') {
+      const cur = loadAppearance();
+      const next = {
+        ...cur,
+        ...(ua.preset ? { preset: ua.preset } : {}),
+        ...(typeof ua.panelBlur === 'number' ? { panelBlur: ua.panelBlur } : {}),
+        ...(typeof ua.mainBlur === 'number' ? { mainBlur: ua.mainBlur } : {}),
+        ...(typeof ua.tint === 'number' ? { tint: ua.tint } : {}),
+      };
+      saveAppearance(next);
+      applyAppearance(next);
+    } else if (ua.type === 'open_modal' && ua.modal) {
+      const trigger = document.querySelector(`[data-action="${ua.modal}"]`);
+      trigger?.click();
+    }
+  }
+}
+
+async function sendAssistantMessage(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text || state.assistantSending) return;
+  state.assistantSending = true;
+  state.assistantMessages = [...(state.assistantMessages || []), { id: Date.now(), role: 'owner', text, at: new Date().toISOString() }];
+  render(true);
+  const streamEl = $('#cmd-stream');
+  if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+  try {
+    const res = await api('assistant_ask', {
+      question: text,
+      project: state.project || '',
+      agent: state.assistantModel || '',
+    });
+    if (Array.isArray(res?.messages)) {
+      state.assistantMessages = res.messages;
+    } else if (res?.message) {
+      state.assistantMessages = [...state.assistantMessages, res.message];
+    }
+    if (Array.isArray(res?.ui_actions) && res.ui_actions.length) {
+      applyAssistantUiActions(res.ui_actions);
+    }
+    await refresh(true, true);
+  } catch (err) {
+    state.assistantMessages = [...state.assistantMessages, {
+      id: Date.now() + 1,
+      role: 'assistant',
+      agent: state.assistantModel || 'holt',
+      text: `Error: ${err?.message || err}`,
+      actions: [],
+      at: new Date().toISOString(),
+    }];
+  } finally {
+    state.assistantSending = false;
+    render(true);
+    const s2 = $('#cmd-stream');
+    if (s2) s2.scrollTop = s2.scrollHeight;
+  }
+}
+
 function render(force = false) {
   renderNav();
   const main = $('#main');
@@ -2275,6 +2414,7 @@ function render(force = false) {
     return;
   }
   const pages = {
+    assistant: renderAssistant,
     factory: renderFactory,
     next: renderNext,
     runs: renderRuns,
@@ -3214,6 +3354,13 @@ async function handleAction(el) {
     await openDeployModal();
   } else if (a === 'toggle-routing-demo') {
     state.routingDemo = !state.routingDemo;
+    render(true);
+  } else if (a === 'assistant-chip') {
+    await sendAssistantMessage(d.prompt || '');
+  } else if (a === 'assistant-clear') {
+    await api('assistant_clear', {});
+    state.assistantMessages = [];
+    toast('Cleared command chat history.');
     render(true);
   } else if (a === 'select-routing-stage') {
     state.routingStage = d.stage || 'build';
@@ -4772,6 +4919,25 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
   });
   hsObserver.observe(document.body, { childList: true, subtree: true });
   applyAppearance();
+  document.addEventListener('submit', e => {
+    if (e.target?.id === 'assistant-form') {
+      e.preventDefault();
+      const input = $('#assistant-input');
+      if (input) sendAssistantMessage(input.value);
+    }
+  });
+  document.addEventListener('change', e => {
+    if (e.target?.id === 'assistant-model-select') {
+      state.assistantModel = e.target.value;
+      try { localStorage.setItem('holt.assistant.model', state.assistantModel); } catch {}
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.target?.id === 'assistant-input' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendAssistantMessage(e.target.value);
+    }
+  });
 
   // Universal API Voice Dictation mic button for every <textarea> chatbox.
   let activeVoiceSession = null;

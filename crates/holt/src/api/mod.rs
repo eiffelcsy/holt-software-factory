@@ -4250,6 +4250,81 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let text = parsed["text"].as_str().unwrap_or("").trim().to_string();
             Ok(json!({ "text": text }))
         }
+        "assistant_history" => {
+            let messages = load_assistant_messages(&core.home);
+            let snapshot = assistant_context_snapshot(core, p["project"].as_str());
+            Ok(json!({ "messages": messages, "snapshot": snapshot }))
+        }
+        "assistant_clear" => {
+            save_assistant_messages(&core.home, &[])?;
+            core.notify();
+            Ok(json!({ "cleared": true }))
+        }
+        "assistant_ask" => {
+            let question = required(p, "question")?.trim().to_string();
+            ensure!(!question.is_empty(), "message cannot be empty");
+            let active_project = p["project"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let requested_agent = p["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let mut messages = load_assistant_messages(&core.home);
+            let owner_msg = json!({
+                "id": messages.len() as u64 + 1,
+                "role": "owner",
+                "text": question,
+                "at": crate::state::now(),
+            });
+            messages.push(owner_msg);
+            if messages.len() > 120 {
+                let drain = messages.len() - 120;
+                messages.drain(0..drain);
+            }
+            save_assistant_messages(&core.home, &messages)?;
+
+            let snapshot = assistant_context_snapshot(core, active_project.as_deref());
+            let (used_agent, raw_reply) =
+                invoke_assistant_model(core, requested_agent.as_deref(), &messages, &snapshot)?;
+            let parsed = parse_assistant_response(&raw_reply);
+            let reply_text = parsed["reply"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| raw_reply.trim().to_string());
+            let actions = parsed["actions"].as_array().cloned().unwrap_or_default();
+            let ui_actions = parsed["ui_actions"].as_array().cloned().unwrap_or_default();
+
+            let mut receipts = Vec::new();
+            for act in &actions {
+                receipts.push(execute_assistant_action(core, active_project.as_deref(), act));
+            }
+            let assistant_msg = json!({
+                "id": messages.len() as u64 + 1,
+                "role": "assistant",
+                "text": reply_text,
+                "agent": used_agent,
+                "actions": receipts,
+                "ui_actions": ui_actions,
+                "at": crate::state::now(),
+            });
+            messages.push(assistant_msg.clone());
+            if messages.len() > 120 {
+                let drain = messages.len() - 120;
+                messages.drain(0..drain);
+            }
+            save_assistant_messages(&core.home, &messages)?;
+            core.notify();
+            Ok(json!({
+                "message": assistant_msg,
+                "receipts": receipts,
+                "ui_actions": ui_actions,
+                "messages": messages,
+            }))
+        }
         "propose_wave" => {
             let (name, path) = project(core, p)?;
             {
@@ -5372,6 +5447,684 @@ fn sync_item_renames(
         )?;
     }
     Ok(())
+}
+
+fn assistant_store_path(home: &Path) -> PathBuf {
+    home.join("assistant.json")
+}
+
+fn load_assistant_messages(home: &Path) -> Vec<Value> {
+    let path = assistant_store_path(home);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_assistant_messages(home: &Path, messages: &[Value]) -> Result<()> {
+    let path = assistant_store_path(home);
+    records::write_atomic(&path, &serde_json::to_string_pretty(messages)?)?;
+    Ok(())
+}
+
+fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> Value {
+    let cfg = MachineConfig::load(&core.home).unwrap_or_default();
+    let mut projects_summary = Vec::new();
+    let mut active_runs_summary = Vec::new();
+    let mut open_needs_summary = Vec::new();
+    if let Ok(store) = core.store() {
+        let all_runs = store.runs(false).unwrap_or_default();
+        for r in all_runs.iter().filter(|r| {
+            matches!(
+                r.status.as_str(),
+                "queued" | "starting" | "running" | "checking" | "merging" | "waiting_review" | "failed" | "needs_owner"
+            )
+        }).take(25) {
+            active_runs_summary.push(json!({
+                "id": r.id,
+                "project": r.project,
+                "item": r.item,
+                "stage": r.stage,
+                "status": r.status,
+                "agent": r.agent,
+            }));
+        }
+        if let Ok(mut q) = store.db.prepare(
+            "SELECT id,project,kind,item FROM needs_you WHERE answered_at IS NULL ORDER BY id LIMIT 15",
+        ) {
+            if let Ok(rows) = q.query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "project": r.get::<_, String>(1)?,
+                    "kind": r.get::<_, String>(2)?,
+                    "item": r.get::<_, Option<String>>(3)?,
+                }))
+            }) {
+                for row in rows.flatten() {
+                    open_needs_summary.push(row);
+                }
+            }
+        }
+        for (name, proj) in &cfg.projects {
+            let p_path = PathBuf::from(&proj.path);
+            let items: Vec<Value> = records::item::load(&p_path)
+                .unwrap_or_default()
+                .into_iter()
+                .take(40)
+                .map(|(_, i)| {
+                    json!({
+                        "id": i.id,
+                        "title": i.title,
+                        "status": i.status.as_str(),
+                        "steps": i.steps.len(),
+                    })
+                })
+                .collect();
+            let routes = config::ProjectConfig::load(&p_path)
+                .ok()
+                .map(|pc| {
+                    let map: serde_json::Map<String, Value> = pc
+                        .route
+                        .into_iter()
+                        .filter_map(|(k, v)| match v {
+                            config::AgentRoute::Agents(list) => Some((k, json!(list))),
+                            _ => None,
+                        })
+                        .collect();
+                    Value::Object(map)
+                })
+                .unwrap_or(json!({}));
+            projects_summary.push(json!({
+                "name": name,
+                "path": proj.path,
+                "is_active": active_project == Some(name.as_str()),
+                "items": items,
+                "routes": routes,
+            }));
+        }
+    }
+    let agents_summary: serde_json::Map<String, Value> = cfg
+        .agents
+        .iter()
+        .map(|(name, a)| {
+            (
+                name.clone(),
+                json!({
+                    "adapter": a.adapter,
+                    "enabled": a.enabled,
+                    "is_api": a.secret_ref.is_some(),
+                    "models": a.models,
+                    "vision": a.vision,
+                    "reasoning_effort": a.reasoning_effort,
+                    "context_window": a.context_window,
+                    "max_output_tokens": a.max_output_tokens,
+                    "max_turns": a.max_turns,
+                    "model_overrides": a.model_overrides,
+                }),
+            )
+        })
+        .collect();
+    let accounts_summary: serde_json::Map<String, Value> = cfg
+        .accounts
+        .iter()
+        .map(|(name, a)| {
+            (
+                name.clone(),
+                json!({
+                    "reserve": a.reserve,
+                    "monthly_cap_usd": a.monthly_cap_usd,
+                    "windows": a.windows,
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "active_project": active_project,
+        "autonomy": cfg.autonomy,
+        "limits": cfg.limits,
+        "image_gen": {
+            "provider": cfg.image_gen.provider,
+            "agent": cfg.image_gen.agent,
+            "base_url": cfg.image_gen.base_url,
+            "model": cfg.image_gen.model,
+            "size": cfg.image_gen.size,
+        },
+        "voice": {
+            "enabled": cfg.voice.enabled,
+            "agent": cfg.voice.agent,
+            "base_url": cfg.voice.base_url,
+            "model": cfg.voice.model,
+            "language": cfg.voice.language,
+        },
+        "agents": agents_summary,
+        "accounts": accounts_summary,
+        "projects": projects_summary,
+        "active_runs": active_runs_summary,
+        "open_needs": open_needs_summary,
+    })
+}
+
+fn assistant_system_prompt(snapshot: &Value) -> String {
+    format!(
+        "You are Holt Command, the cross-project control center assistant built into Holt Software Factory.\n\
+         You have FULL guarded control over every project, model, gateway, limit, media API, routing chain, dev server, and UI view in Holt.\n\
+         When the owner asks you to inspect, change, enable, disable, start, stop, create, drop, tweak, or navigate anything — DO IT directly via `actions` / `ui_actions` instead of telling them to click buttons.\n\
+         NEVER invent API keys or ask to print secrets.\n\
+         Respond ONLY with a valid JSON object (no surrounding prose):\n\
+         {{\"reply\":\"Concise GitHub-flavored Markdown reply\",\"actions\":[...],\"ui_actions\":[...]}}\n\n\
+         Available `actions` objects (include `\"project\":\"<name>\"` when targeting a specific project; defaults to active_project):\n\
+         - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"auto_escalate\":true,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
+         - {{\"type\":\"unlock_all_limits\"}}\n\
+         - {{\"type\":\"set_autonomy\",\"autonomy\":\"split|full\"}}\n\
+         - {{\"type\":\"toggle_model\",\"name\":\"agent_name\",\"enabled\":true}}\n\
+         - {{\"type\":\"update_model_settings\",\"name\":\"gateway_or_agent\",\"model_id\":\"optional_submodel\",\"vision\":true,\"reasoning_effort\":\"auto|none|low|medium|high|xhigh\",\"context_window\":128000,\"max_output_tokens\":64000,\"max_turns\":60}}\n\
+         - {{\"type\":\"set_account_limits\",\"name\":\"account_name\",\"reserve\":0.0,\"monthly_cap_usd\":null,\"window_budget\":1000000000000}}\n\
+         - {{\"type\":\"set_project_route\",\"project\":\"name\",\"stage\":\"kickoff|plan|ui_build|build|review|research\",\"chain\":[\"model1\",\"model2\"]}}\n\
+         - {{\"type\":\"set_voice_config\",\"enabled\":true,\"agent\":\"\",\"base_url\":\"https://api.openai.com/v1\",\"model\":\"whisper-1\",\"language\":\"\"}}\n\
+         - {{\"type\":\"set_image_gen_config\",\"provider\":\"agy|api\",\"agent\":\"\",\"base_url\":\"\",\"model\":\"gpt-image-1\",\"size\":\"1024x1024\"}}\n\
+         - {{\"type\":\"pause_project\",\"project\":\"name\"}} / {{\"type\":\"resume_project\",\"project\":\"name\"}}\n\
+         - {{\"type\":\"create_project\",\"name\":\"slug\",\"path\":\"/abs/path\",\"pitch\":\"App description\"}}\n\
+         - {{\"type\":\"add_idea\",\"project\":\"name\",\"title\":\"...\",\"body\":\"...\"}}\n\
+         - {{\"type\":\"approve_idea\",\"project\":\"name\",\"id\":\"S-4\"}}\n\
+         - {{\"type\":\"drop_item\",\"project\":\"name\",\"id\":\"S-4\"}}\n\
+         - {{\"type\":\"delete_item\",\"project\":\"name\",\"id\":\"S-4\"}}\n\
+         - {{\"type\":\"move_item\",\"project\":\"name\",\"id\":\"S-4\",\"status\":\"planned|built|parked|rejected\"}}\n\
+         - {{\"type\":\"create_and_build\",\"project\":\"name\",\"title\":\"...\",\"body\":\"...\"}}\n\
+         - {{\"type\":\"tweak_item\",\"project\":\"name\",\"id\":\"S-3\",\"note\":\"Exact change\"}}\n\
+         - {{\"type\":\"propose_wave\",\"project\":\"name\"}}\n\
+         - {{\"type\":\"start_run\",\"id\":12}} / {{\"type\":\"stop_run\",\"id\":12}} / {{\"type\":\"delete_run\",\"id\":12}}\n\
+         - {{\"type\":\"retry_need\",\"id\":5}} / {{\"type\":\"park_need\",\"id\":5}}\n\
+         - {{\"type\":\"start_dev_server\",\"project\":\"name\"}} / {{\"type\":\"stop_dev_server\",\"project\":\"name\"}} / {{\"type\":\"open_browser\",\"project\":\"name\"}}\n\
+         - {{\"type\":\"deploy\",\"project\":\"name\",\"provider\":\"auto\",\"prod\":false}}\n\
+         - {{\"type\":\"provision_db\",\"project\":\"name\",\"provider\":\"neon|supabase|postgres\"}}\n\
+         - {{\"type\":\"run_command\",\"project\":\"name\",\"command\":\"npm test\",\"label\":\"Run tests\"}}\n\
+         - {{\"type\":\"save_memory\",\"project\":\"name\",\"note\":\"Durable preference\"}}\n\n\
+         Available `ui_actions` objects (applied immediately in the UI):\n\
+         - {{\"type\":\"switch_view\",\"view\":\"assistant|factory|next|runs|usage|direction|workflow|models|routing\"}}\n\
+         - {{\"type\":\"switch_project\",\"project\":\"name\"}}\n\
+         - {{\"type\":\"set_appearance\",\"preset\":\"temple|stone|umber|solid\",\"panelBlur\":14,\"mainBlur\":8,\"tint\":62}}\n\
+         - {{\"type\":\"open_modal\",\"modal\":\"configure-appearance|configure-voice|configure-image-gen\"}}\n\n\
+         Live Holt State Snapshot:\n{}",
+        serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| "{}".into())
+    )
+}
+
+fn parse_assistant_response(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if v.is_object() {
+            return v;
+        }
+    }
+    let stripped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|s| s.trim_end().strip_suffix("```").unwrap_or(s).trim())
+        .unwrap_or(trimmed);
+    if let Ok(v) = serde_json::from_str::<Value>(stripped) {
+        if v.is_object() {
+            return v;
+        }
+    }
+    if let (Some(start), Some(end)) = (stripped.find('{'), stripped.rfind('}')) {
+        if end > start {
+            if let Ok(v) = serde_json::from_str::<Value>(&stripped[start..=end]) {
+                if v.is_object() {
+                    return v;
+                }
+            }
+        }
+    }
+    json!({ "reply": trimmed, "actions": [], "ui_actions": [] })
+}
+
+fn invoke_assistant_model(
+    core: &Foreman,
+    requested: Option<&str>,
+    history: &[Value],
+    snapshot: &Value,
+) -> Result<(String, String)> {
+    let cfg = MachineConfig::load(&core.home)?;
+    // Build candidate list: requested model first, then enabled API gateways, then enabled CLIs.
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
+        candidates.push(req.trim().to_string());
+    }
+    for (name, a) in &cfg.agents {
+        if !a.enabled {
+            continue;
+        }
+        if !a.models.is_empty() {
+            for m in &a.models {
+                let full = format!("{name}:{m}");
+                if !candidates.contains(&full) {
+                    candidates.push(full);
+                }
+            }
+        } else if !candidates.contains(name) {
+            candidates.push(name.clone());
+        }
+    }
+    ensure!(!candidates.is_empty(), "No enabled models found. Connect a CLI or API model in Models.");
+
+    let sys = assistant_system_prompt(snapshot);
+    let mut last_err = String::new();
+    for cand in candidates.into_iter().take(4) {
+        let (base_name, sub_model) = cand
+            .split_once(':')
+            .map(|(a, b)| (a, Some(b)))
+            .unwrap_or((cand.as_str(), None));
+        let Some(agent_cfg) = cfg.agents.get(base_name) else {
+            continue;
+        };
+        if let Some(ref sref) = agent_cfg.secret_ref {
+            let Ok((base_url, default_model)) = decode_secret_ref_info(sref) else {
+                continue;
+            };
+            let api_key = sref
+                .split_once('/')
+                .and_then(|(s, a)| crate::keychain::get(s, a).ok())
+                .unwrap_or_default();
+            let model_id = sub_model.unwrap_or(default_model.as_str());
+            let trimmed = base_url.trim().trim_end_matches('/');
+            let endpoint = if trimmed.ends_with("/chat/completions") {
+                trimmed.to_string()
+            } else if trimmed.ends_with("/v1") {
+                format!("{trimmed}/chat/completions")
+            } else {
+                format!("{trimmed}/v1/chat/completions")
+            };
+            let mut msgs = vec![json!({ "role": "system", "content": sys })];
+            let recent = if history.len() > 14 {
+                &history[history.len() - 14..]
+            } else {
+                history
+            };
+            for m in recent {
+                let role = if m["role"].as_str() == Some("assistant") {
+                    "assistant"
+                } else {
+                    "user"
+                };
+                if let Some(t) = m["text"].as_str() {
+                    msgs.push(json!({ "role": role, "content": t }));
+                }
+            }
+            let payload = json!({
+                "model": model_id,
+                "messages": msgs,
+                "temperature": 0.2
+            });
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args([
+                "-sS",
+                "--max-time",
+                "120",
+                "-X",
+                "POST",
+                &endpoint,
+                "-H",
+                "Content-Type: application/json",
+            ]);
+            if !api_key.trim().is_empty() {
+                cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+            }
+            cmd.args(["-d", &payload.to_string()]);
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    let body = String::from_utf8_lossy(&out.stdout);
+                    if let Ok(resp) = serde_json::from_str::<Value>(&body) {
+                        if let Some(content) = resp["choices"][0]["message"]["content"].as_str() {
+                            return Ok((cand, content.to_string()));
+                        }
+                        if let Some(msg) = resp["error"]["message"].as_str() {
+                            last_err = format!("{cand}: {msg}");
+                            continue;
+                        }
+                    }
+                    last_err = format!("{cand}: unexpected API response");
+                }
+                Ok(out) => {
+                    last_err = format!("{cand}: {}", String::from_utf8_lossy(&out.stderr).trim());
+                }
+                Err(e) => {
+                    last_err = format!("{cand}: {e}");
+                }
+            }
+        } else {
+            // CLI agent fallback (`agy`, `codex`, `claude`, `gemini`)
+            let prompt = format!(
+                "{sys}\n\nRecent conversation:\n{}\n\nAnswer the last user message strictly as JSON.",
+                history
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .rev()
+                    .map(|m| format!("{}: {}", m["role"].as_str().unwrap_or("user"), m["text"].as_str().unwrap_or("")))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            let adapter = agent_cfg.adapter.as_str();
+            let cli_bin = if adapter.contains("codex") {
+                "codex"
+            } else if adapter.contains("claude") {
+                "claude"
+            } else {
+                "agy"
+            };
+            let mut cmd = std::process::Command::new(cli_bin);
+            match cli_bin {
+                "codex" => {
+                    cmd.args(["exec", "-"]);
+                }
+                "claude" => {
+                    cmd.args(["-p"]);
+                }
+                _ => {
+                    cmd.args(["-p"]);
+                }
+            }
+            cmd.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Ok(mut child) = cmd.spawn() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(prompt.as_bytes());
+                }
+                if let Ok(out) = child.wait_with_output() {
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if out.status.success() && !stdout.is_empty() {
+                        return Ok((cand, stdout));
+                    }
+                    last_err = format!("{cand}: {}", String::from_utf8_lossy(&out.stderr).trim());
+                }
+            } else {
+                last_err = format!("{cand}: failed to launch {cli_bin}");
+            }
+        }
+    }
+    anyhow::bail!("All candidate models failed. Last error: {last_err}")
+}
+
+fn execute_assistant_action(core: &Arc<Foreman>, default_project: Option<&str>, action: &Value) -> Value {
+    let typ = action["type"].as_str().unwrap_or("").trim();
+    let proj = action["project"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_project);
+    let require_proj = || -> Result<String> {
+        proj.map(String::from)
+            .context("specify which project to target")
+    };
+
+    let res: Result<String> = (|| {
+        match typ {
+            "set_limit" => {
+                let lock = core.repo_lock("@machine")?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+                let mut cfg = MachineConfig::load(&core.home)?;
+                let mut changed = Vec::new();
+                if let Some(v) = action["max_parallel_runs"].as_u64() {
+                    cfg.limits.max_parallel_runs = (v as usize).clamp(1, 32);
+                    changed.push(format!("max_parallel_runs={}", cfg.limits.max_parallel_runs));
+                }
+                if let Some(v) = action["run_max_tokens"].as_u64() {
+                    cfg.limits.run_max_tokens = v;
+                    changed.push(format!("run_max_tokens={v}"));
+                }
+                if let Some(v) = action["run_timeout_seconds"].as_u64() {
+                    cfg.limits.run_timeout_seconds = v.max(60);
+                    changed.push(format!("run_timeout_seconds={}", cfg.limits.run_timeout_seconds));
+                }
+                if let Some(v) = action["verify_tries"].as_u64() {
+                    cfg.limits.verify_tries = (v as u32).clamp(1, 20);
+                    changed.push(format!("verify_tries={}", cfg.limits.verify_tries));
+                }
+                if let Some(v) = action["auto_escalate"].as_bool() {
+                    cfg.limits.auto_escalate = v;
+                    changed.push(format!("auto_escalate={v}"));
+                }
+                if let Some(v) = action["ask_frontier_max_calls"].as_u64() {
+                    cfg.limits.ask_frontier_max_calls = (v as u32).clamp(0, 20);
+                    changed.push(format!("ask_frontier_max_calls={}", cfg.limits.ask_frontier_max_calls));
+                }
+                if let Some(v) = action["ask_frontier_agent"].as_str() {
+                    let t = v.trim();
+                    cfg.limits.ask_frontier_agent = if t.is_empty() || t == "auto" {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    };
+                    changed.push(format!("ask_frontier_agent={}", if t.is_empty() { "auto" } else { t }));
+                }
+                cfg.save(&core.home)?;
+                Ok(if changed.is_empty() { "no limit fields provided".into() } else { changed.join(", ") })
+            }
+            "unlock_all_limits" => {
+                let lock = core.repo_lock("@machine")?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+                let mut cfg = MachineConfig::load(&core.home)?;
+                cfg.limits.max_parallel_runs = cfg.limits.max_parallel_runs.max(8);
+                cfg.limits.run_max_tokens = 0;
+                cfg.limits.run_timeout_seconds = cfg.limits.run_timeout_seconds.max(3600);
+                cfg.limits.verify_tries = cfg.limits.verify_tries.max(4);
+                for acc in cfg.accounts.values_mut() {
+                    acc.reserve = 0.0;
+                    acc.monthly_cap_usd = None;
+                    for w in &acc.windows {
+                        acc.guess.insert(w.clone(), 1_000_000_000_000.0);
+                    }
+                }
+                cfg.save(&core.home)?;
+                Ok("unlocked all limits and reserves".into())
+            }
+            "set_autonomy" => {
+                let mode = action["autonomy"].as_str().unwrap_or("split");
+                let lock = core.repo_lock("@machine")?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+                let mut cfg = MachineConfig::load(&core.home)?;
+                cfg.autonomy = if mode == "full" {
+                    config::Autonomy::Full
+                } else {
+                    config::Autonomy::Split
+                };
+                cfg.save(&core.home)?;
+                Ok(format!("autonomy={mode}"))
+            }
+            "toggle_model" => {
+                let name = required(action, "name")?;
+                let enabled = action["enabled"].as_bool().unwrap_or(true);
+                dispatch(core, "set_agent_enabled", &json!({ "name": name, "enabled": enabled }))?;
+                Ok(format!("{name} enabled={enabled}"))
+            }
+            "update_model_settings" => {
+                let name = required(action, "name")?;
+                let mut params = action.clone();
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("type");
+                    obj.insert("name".into(), json!(name));
+                }
+                dispatch(core, "update_connection", &params)?;
+                Ok(format!("updated settings for {name}"))
+            }
+            "set_account_limits" => {
+                let name = required(action, "name")?;
+                let lock = core.repo_lock("@machine")?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("machine config lock"))?;
+                let mut cfg = MachineConfig::load(&core.home)?;
+                let acc = cfg.accounts.get_mut(name).context("unknown account")?;
+                if let Some(r) = action["reserve"].as_f64() {
+                    acc.reserve = r.clamp(0.0, 0.9);
+                }
+                if action.get("monthly_cap_usd").is_some() {
+                    acc.monthly_cap_usd = action["monthly_cap_usd"].as_f64();
+                }
+                if let Some(b) = action["window_budget"].as_u64() {
+                    let first = acc.windows.first().cloned().unwrap_or_else(|| "5h".into());
+                    acc.guess.insert(first, b as f64);
+                }
+                cfg.save(&core.home)?;
+                Ok(format!("updated account {name}"))
+            }
+            "set_project_route" => {
+                let p = require_proj()?;
+                let stage = required(action, "stage")?;
+                let chain = action["chain"].clone();
+                dispatch(core, "set_project_route", &json!({ "project": p, "stage": stage, "chain": chain }))?;
+                Ok(format!("{p}:{stage} route updated"))
+            }
+            "set_voice_config" => {
+                let mut params = action.clone();
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("type");
+                    obj.remove("api_key");
+                }
+                dispatch(core, "save_voice_config", &params)?;
+                Ok("voice dictation config updated".into())
+            }
+            "set_image_gen_config" => {
+                let mut params = action.clone();
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("type");
+                    obj.remove("api_key");
+                }
+                dispatch(core, "save_image_gen_config", &params)?;
+                Ok("image generation config updated".into())
+            }
+            "pause_project" => {
+                let p = require_proj()?;
+                dispatch(core, "pause", &json!({ "project": p }))?;
+                Ok(format!("paused {p}"))
+            }
+            "resume_project" => {
+                let p = require_proj()?;
+                dispatch(core, "resume", &json!({ "project": p }))?;
+                Ok(format!("resumed {p}"))
+            }
+            "add_idea" => {
+                let p = require_proj()?;
+                let r = dispatch(core, "new_item", &json!({
+                    "project": p,
+                    "title": required(action, "title")?,
+                    "body": action["body"].as_str().unwrap_or(""),
+                    "kind": "idea"
+                }))?;
+                Ok(format!("added {} in {p}", r["id"].as_str().unwrap_or("idea")))
+            }
+            "approve_idea" => {
+                let p = require_proj()?;
+                let id = required(action, "id")?;
+                dispatch(core, "approve_idea", &json!({ "project": p, "id": id }))?;
+                Ok(format!("approved {id} in {p}"))
+            }
+            "drop_item" => {
+                let p = require_proj()?;
+                let id = required(action, "id")?;
+                dispatch(core, "drop_item", &json!({ "project": p, "id": id }))?;
+                Ok(format!("dropped {id} in {p}"))
+            }
+            "delete_item" => {
+                let p = require_proj()?;
+                let id = required(action, "id")?;
+                dispatch(core, "delete_item", &json!({ "project": p, "id": id }))?;
+                Ok(format!("deleted {id} in {p}"))
+            }
+            "move_item" => {
+                let p = require_proj()?;
+                let id = required(action, "id")?;
+                let status = required(action, "status")?;
+                dispatch(core, "move_item", &json!({ "project": p, "id": id, "status": status, "reason": "Updated via Holt Command" }))?;
+                Ok(format!("moved {id} → {status}"))
+            }
+            "propose_wave" => {
+                let p = require_proj()?;
+                dispatch(core, "propose_wave", &json!({ "project": p }))?;
+                Ok(format!("queued next-wave research for {p}"))
+            }
+            "start_run" => {
+                let id = action["id"].as_i64().context("run id required")?;
+                dispatch(core, "start_run_now", &json!({ "id": id }))?;
+                Ok(format!("started run #{id}"))
+            }
+            "stop_run" => {
+                let id = action["id"].as_i64().context("run id required")?;
+                dispatch(core, "stop_run", &json!({ "id": id }))?;
+                Ok(format!("stopped run #{id}"))
+            }
+            "delete_run" => {
+                let id = action["id"].as_i64().context("run id required")?;
+                dispatch(core, "delete_run", &json!({ "id": id }))?;
+                Ok(format!("deleted run #{id}"))
+            }
+            "retry_need" => {
+                let id = action["id"].as_i64().context("need id required")?;
+                dispatch(core, "answer", &json!({ "id": id, "answer": "retry" }))?;
+                Ok(format!("retried need #{id}"))
+            }
+            "park_need" => {
+                let id = action["id"].as_i64().context("need id required")?;
+                dispatch(core, "answer", &json!({ "id": id, "answer": "park" }))?;
+                Ok(format!("parked need #{id}"))
+            }
+            "start_dev_server" => {
+                let p = require_proj()?;
+                dispatch(core, "start_dev_server", &json!({ "project": p }))?;
+                Ok(format!("started dev server for {p}"))
+            }
+            "stop_dev_server" => {
+                let p = require_proj()?;
+                dispatch(core, "stop_process", &json!({ "project": p }))?;
+                Ok(format!("stopped dev server for {p}"))
+            }
+            "open_browser" => {
+                let p = require_proj()?;
+                dispatch(core, "open_project_preview", &json!({ "project": p }))?;
+                Ok(format!("opened preview for {p}"))
+            }
+            "deploy" => {
+                let p = require_proj()?;
+                dispatch(core, "deploy_project", &json!({
+                    "project": p,
+                    "provider": action["provider"].as_str().unwrap_or("auto"),
+                    "prod": action["prod"].as_bool().unwrap_or(false),
+                }))?;
+                Ok(format!("triggered deploy for {p}"))
+            }
+            "provision_db" => {
+                let p = require_proj()?;
+                dispatch(core, "provision_database", &json!({
+                    "project": p,
+                    "provider": action["provider"].as_str().unwrap_or("neon"),
+                }))?;
+                Ok(format!("triggered db setup for {p}"))
+            }
+            "run_command" => {
+                let p = require_proj()?;
+                let cmd = required(action, "command")?;
+                dispatch(core, "run_project_command", &json!({
+                    "project": p,
+                    "command": cmd,
+                    "label": action["label"].as_str().unwrap_or("Command"),
+                }))?;
+                Ok(format!("ran `{cmd}` in {p}"))
+            }
+            "save_memory" => {
+                let p = require_proj()?;
+                let note = required(action, "note")?;
+                let proj_path = core.store()?.project_path(&p)?;
+                config::append_project_memory(&proj_path, "assistant", note)?;
+                Ok(format!("saved memory note for {p}"))
+            }
+            _ => anyhow::bail!("unsupported action `{typ}`"),
+        }
+    })();
+
+    match res {
+        Ok(summary) => json!({ "type": typ, "ok": true, "summary": summary }),
+        Err(e) => json!({ "type": typ, "ok": false, "summary": e.to_string() }),
+    }
 }
 
 #[cfg(test)]
