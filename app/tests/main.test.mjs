@@ -95,6 +95,11 @@ async function mountApp() {
     run_diff: { run: { id: 10 }, diff: '+const safe = "<script>x</script>";' },
     approve_review: true,
     set_agent_enabled: true,
+    get_appearance: { preset: 'temple', panel_blur: 14, main_blur: 8, tint: 62, tone: 'warm', active_wallpaper: null, wallpapers: [] },
+    check_update: { update_available: false, current: '0.2.0' },
+    doctor: { checks: [{ label: 'Git', status: 'ok', detail: '2.45' }], summary: { ok: 1, warn: 0, err: 0 }, home_mb: 1.2 },
+    health_scan: { stale_worktrees: ['demo/old-wt'], stale_diagnostics: 2, reclaimable_mb: 4.5, home_mb: 12.0 },
+    cleanup_health: { removed_worktrees: 1, removed_files: 2, freed_mb: 4.5 },
   };
 
   const context = vm.createContext({
@@ -194,4 +199,32 @@ test('Propose next wave, Models toggle, Usage clock, and Routing views render cl
   await hooks.handleAction({ dataset: { view: 'routing' } });
   assert.match(node('#main').innerHTML, /Model performance scoreboard/);
   assert.match(node('#main').innerHTML, /Live routing decision log/);
+});
+
+test('Settings view renders all sections, System Doctor & Cleanup, and Stalled card', async () => {
+  const { node, hooks, calls } = await mountApp();
+  await hooks.handleAction({ dataset: { view: 'settings' } });
+  const settingsHtml = node('#main').innerHTML;
+  assert.match(settingsHtml, /Appearance/);
+  assert.match(settingsHtml, /Voice Dictation/);
+  assert.match(settingsHtml, /Image Generation/);
+  assert.match(settingsHtml, /System Doctor &amp; Backup/);
+  assert.match(settingsHtml, /Updates/);
+
+  await hooks.handleAction({ dataset: { action: 'open-doctor' } });
+  assert.match(node('#modal').innerHTML, /Disk &amp; Worktree Cleanup/);
+  assert.match(node('#modal').innerHTML, /1 stale worktree\(s\)/);
+  await hooks.handleAction({ dataset: { action: 'cleanup-health' } });
+  assert.ok(calls.some(([, a]) => a.method === 'cleanup_health'));
+
+  hooks.state.needs.push({
+    id: 99,
+    project: 'demo',
+    kind: 'stalled',
+    item: 'D-1',
+    payload: { run: 10, stage: 'build', agent: 'codex', idle_seconds: 615, reason: 'No worker activity for 10m 15s' },
+  });
+  await hooks.handleAction({ dataset: { view: 'next' } });
+  assert.match(node('#main').innerHTML, /idle watchdog/);
+  assert.match(node('#main').innerHTML, /Keep waiting/);
 });

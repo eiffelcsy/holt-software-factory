@@ -11,7 +11,7 @@ use crate::{
     state::now,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
     fs::{File, OpenOptions},
@@ -276,6 +276,13 @@ fn price(p: &Value) -> Result<Option<crate::config::Price>> {
             v => Ok(Some(v.as_f64().context("price must be a number")?)),
         }
     };
+    let cached_input = read("price_cached_input")?;
+    if let Some(ci) = cached_input {
+        ensure!(
+            ci.is_finite() && ci >= 0.,
+            "cached input price must be zero or more"
+        );
+    }
     match (read("price_input")?, read("price_output")?) {
         (None, None) => Ok(None),
         (Some(input), Some(output)) => {
@@ -283,7 +290,11 @@ fn price(p: &Value) -> Result<Option<crate::config::Price>> {
                 [input, output].iter().all(|v| v.is_finite() && *v >= 0.),
                 "prices must be zero or more"
             );
-            Ok(Some(crate::config::Price { input, output }))
+            Ok(Some(crate::config::Price {
+                input,
+                output,
+                cached_input,
+            }))
         }
         _ => anyhow::bail!("enter both the input and the output price"),
     }
@@ -726,6 +737,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let parsed_price = if p.get("price").is_some()
                 || p.get("price_input").is_some()
                 || p.get("price_output").is_some()
+                || p.get("price_cached_input").is_some()
             {
                 Some(price(p)?)
             } else {
@@ -4263,10 +4275,130 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "daemon_version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
+        "get_appearance" => Ok(get_appearance_payload(&core.home)?),
+        "save_appearance" => {
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if let Some(preset) = p["preset"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                cfg.appearance.preset = preset.to_string();
+            }
+            if let Some(pb) = p["panel_blur"].as_u64() {
+                cfg.appearance.panel_blur = (pb as u32).min(40);
+            }
+            if let Some(mb) = p["main_blur"].as_u64() {
+                cfg.appearance.main_blur = (mb as u32).min(40);
+            }
+            if let Some(tint) = p["tint"].as_u64() {
+                cfg.appearance.tint = (tint as u32).clamp(15, 95);
+            }
+            if let Some(tone) = p["tone"].as_str().map(str::trim) {
+                if matches!(tone, "warm" | "cool") {
+                    cfg.appearance.tone = tone.to_string();
+                }
+            }
+            if let Some(aw) = p.get("active_wallpaper") {
+                cfg.appearance.active_wallpaper = aw
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains(".."))
+                    .map(String::from);
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(get_appearance_payload(&core.home)?)
+        }
+        "upload_wallpaper" => {
+            let raw_name = required(p, "filename")?.trim();
+            let data_b64 = required(p, "data_b64")?;
+            let bytes = decode_base64_simple(data_b64).context("invalid wallpaper base64")?;
+            ensure!(
+                !bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024,
+                "wallpaper image must be under 8 MB"
+            );
+            let ext = Path::new(raw_name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .filter(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp"))
+                .unwrap_or_else(|| "jpg".into());
+            let stem: String = Path::new(raw_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("wallpaper")
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let stem = stem.trim_matches('-');
+            let safe_stem = if stem.is_empty() { "wallpaper" } else { stem };
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let final_name = format!("{safe_stem}-{ts}.{ext}");
+            let dir = core.home.join("wallpapers");
+            std::fs::create_dir_all(&dir)?;
+            records::write_atomic(&dir.join(&final_name), "")?;
+            std::fs::write(dir.join(&final_name), &bytes)?;
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            cfg.appearance.preset = "custom".into();
+            cfg.appearance.active_wallpaper = Some(final_name.clone());
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(get_appearance_payload(&core.home)?)
+        }
+        "delete_wallpaper" => {
+            let name = required(p, "name")?.trim();
+            ensure!(
+                !name.is_empty() && !name.contains('/') && !name.contains(".."),
+                "invalid wallpaper filename"
+            );
+            let target = core.home.join("wallpapers").join(name);
+            if target.exists() {
+                std::fs::remove_file(&target)?;
+            }
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if cfg.appearance.active_wallpaper.as_deref() == Some(name) {
+                let remaining = list_wallpapers(&core.home);
+                if let Some(first) = remaining.into_iter().next() {
+                    cfg.appearance.active_wallpaper = Some(first);
+                } else {
+                    cfg.appearance.active_wallpaper = None;
+                    if cfg.appearance.preset == "custom" {
+                        cfg.appearance.preset = "temple".into();
+                    }
+                }
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(get_appearance_payload(&core.home)?)
+        }
+        "health_scan" => Ok(run_health_scan(core)?),
+        "cleanup_health" => Ok(run_cleanup_health(core)?),
         "doctor" => Ok(run_system_doctor(core)),
         "diagnostics_export" => {
             let report = build_diagnostics_bundle(core)?;
@@ -5403,6 +5535,35 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 .context("release version required")?;
             foreman::release::approve(core, &name, &payload, item.as_deref(), version)?;
         }
+        "stalled" => {
+            ensure!(
+                matches!(answer, "retry" | "stop" | "dismiss"),
+                "choose retry, stop or dismiss"
+            );
+            if let Some(run_id) = payload["run"].as_i64() {
+                if answer == "stop" || answer == "retry" {
+                    let pid: Option<u32> = core
+                        .store()?
+                        .db
+                        .query_row("SELECT pid FROM run WHERE id=?1", [run_id], |r| r.get(0))
+                        .optional()?
+                        .flatten();
+                    if let Some(pid) = pid {
+                        foreman::recovery::stop(pid, None);
+                    }
+                    if answer == "stop" {
+                        core.change(run_id, "cancelled", "stopped stalled run by owner")?;
+                    } else {
+                        core.store()?.db.execute(
+                            "UPDATE run SET tries=0,pid=NULL,process_token=NULL WHERE id=?1",
+                            [run_id],
+                        )?;
+                        core.change(run_id, "queued", "retrying stalled run by owner")?;
+                    }
+                    core.notify();
+                }
+            }
+        }
         _ => anyhow::bail!("unsupported answer kind {kind}"),
     }
     if answer == "park" || (kind == "failed" && answer == "take") {
@@ -5872,7 +6033,7 @@ fn sync_item_renames(
             params![project, old_id, new_id],
         )?;
         store.db.execute(
-            "UPDATE runs SET item=?3 WHERE project=?1 AND item=?2",
+            "UPDATE run SET item=?3 WHERE project=?1 AND item=?2",
             params![project, old_id, new_id],
         )?;
     }
@@ -6754,26 +6915,56 @@ fn check_git_commits_behind(repo: &Path) -> Option<(u64, String, String)> {
 }
 
 fn trigger_self_update(home: &Path) -> Result<Value> {
-    let repo = locate_holt_repo()
-        .context("local Holt repo not found; run scripts/update-app.sh from your clone")?;
+    if let Some(repo) = locate_holt_repo() {
+        let log_path = home.join("update.log");
+        let script = repo.join("scripts/update-app.sh");
+        let cmd = format!(
+            "nohup bash '{}' > '{}' 2>&1 &",
+            script.display(),
+            log_path.display()
+        );
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .current_dir(&repo)
+            .status()
+            .context("failed to start update script")?;
+        ensure!(status.success(), "update script could not be launched");
+        return Ok(json!({
+            "started": true,
+            "mode": "git_rebuild",
+            "repo": repo.display().to_string(),
+            "log": log_path.display().to_string(),
+        }));
+    }
+    // Binary-only macOS install without a local git clone: download the GitHub Release zip and swap Holt.app.
+    let info = check_github_update();
+    let dl_url = info["download_url"]
+        .as_str()
+        .filter(|u| u.ends_with(".zip"))
+        .context("local Holt repo not found and no prebuilt .zip asset on the latest release")?;
     let log_path = home.join("update.log");
-    let script = repo.join("scripts/update-app.sh");
+    let script = format!(
+        "set -eu; tmp=$(mktemp -d /tmp/holt-upd.XXXXXX); curl -sSL '{dl_url}' -o \"$tmp/Holt.zip\"; ditto -xk \"$tmp/Holt.zip\" \"$tmp/ext\"; app=$(find \"$tmp/ext\" -maxdepth 3 -name 'Holt.app' | head -n 1); test -n \"$app\"; rm -rf /Applications/Holt.app; cp -R \"$app\" /Applications/Holt.app; rm -rf \"$tmp\"; (pkill -x Holt || true); sleep 1; open -a /Applications/Holt.app; launchctl kickstart -k \"gui/$(id -u)/dev.holt.foreman\" >/dev/null 2>&1 || true"
+    );
     let cmd = format!(
-        "nohup bash '{}' > '{}' 2>&1 &",
-        script.display(),
+        "nohup sh -c {} > '{}' 2>&1 &",
+        shell_quote(&script),
         log_path.display()
     );
     let status = std::process::Command::new("sh")
         .args(["-c", &cmd])
-        .current_dir(&repo)
         .status()
-        .context("failed to start update script")?;
-    ensure!(status.success(), "update script could not be launched");
+        .context("failed to launch zip self-updater")?;
+    ensure!(status.success(), "zip self-updater could not be launched");
     Ok(json!({
         "started": true,
-        "repo": repo.display().to_string(),
+        "mode": "release_zip",
         "log": log_path.display().to_string(),
     }))
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
 fn check_github_update() -> Value {
@@ -7021,6 +7212,7 @@ fn export_sanitized_settings(cfg: &MachineConfig) -> Value {
             "model": cfg.voice.model,
             "language": cfg.voice.language,
         },
+        "appearance": cfg.appearance,
     })
 }
 
@@ -7083,6 +7275,12 @@ fn import_sanitized_settings(cfg: &mut MachineConfig, payload: &Value) -> Result
             cfg.voice.language = v.as_str().filter(|s| !s.is_empty()).map(String::from);
         }
         applied.push("voice".into());
+    }
+    if let Some(app) = payload.get("appearance") {
+        if let Ok(parsed) = serde_json::from_value::<config::AppearanceConfig>(app.clone()) {
+            cfg.appearance = parsed;
+            applied.push("appearance".into());
+        }
     }
     if let Some(agents) = payload.get("agents").and_then(Value::as_object) {
         let mut updated_any = false;
@@ -7164,6 +7362,238 @@ fn build_diagnostics_bundle(core: &Foreman) -> Result<Value> {
         "settings": settings,
         "recent_runs": recent_runs,
         "recent_events": recent_events,
+    }))
+}
+
+fn encode_base64_simple(bytes: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TBL[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TBL[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TBL[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn list_wallpapers(home: &Path) -> Vec<String> {
+    let dir = home.join("wallpapers");
+    let mut files = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let valid_ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .is_some_and(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp"));
+            if valid_ext {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    files.push(name.to_string());
+                }
+            }
+        }
+    }
+    files.sort();
+    files.reverse();
+    files
+}
+
+fn get_appearance_payload(home: &Path) -> Result<Value> {
+    let cfg = MachineConfig::load(home)?;
+    let app = &cfg.appearance;
+    let wallpapers = list_wallpapers(home);
+    let mut active_name = app.active_wallpaper.clone();
+    let wallpaper_data_url = active_name.as_deref().and_then(|name| {
+        if name.contains('/') || name.contains("..") {
+            return None;
+        }
+        let path = home.join("wallpapers").join(name);
+        let bytes = std::fs::read(&path).ok()?;
+        let mime = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            _ => "image/jpeg",
+        };
+        Some(format!(
+            "data:{mime};base64,{}",
+            encode_base64_simple(&bytes)
+        ))
+    });
+    if wallpaper_data_url.is_none() {
+        active_name = None;
+    }
+    Ok(json!({
+        "preset": app.preset,
+        "panel_blur": app.panel_blur,
+        "main_blur": app.main_blur,
+        "tint": app.tint,
+        "tone": app.tone,
+        "active_wallpaper": active_name,
+        "wallpapers": wallpapers,
+        "wallpaper_data_url": wallpaper_data_url,
+    }))
+}
+
+struct StaleHealth {
+    worktrees: Vec<(String, PathBuf, u64)>,
+    files: Vec<(PathBuf, u64)>,
+    home_bytes: u64,
+}
+
+fn collect_stale_health(core: &Foreman) -> Result<StaleHealth> {
+    let mut active_wt = std::collections::HashSet::new();
+    if let Ok(store) = core.store() {
+        if let Ok(mut q) = store.db.prepare(
+            "SELECT project, branch FROM run WHERE status = 'running' AND branch IS NOT NULL",
+        ) {
+            if let Ok(rows) =
+                q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            {
+                for row in rows.flatten() {
+                    active_wt.insert((row.0, row.1.replace('/', "-")));
+                }
+            }
+        }
+    }
+    let mut stale_worktrees = Vec::new();
+    let wt_root = core.home.join("worktrees");
+    if let Ok(proj_dirs) = std::fs::read_dir(&wt_root) {
+        for p_entry in proj_dirs.flatten() {
+            let p_path = p_entry.path();
+            if !p_path.is_dir() {
+                continue;
+            }
+            let Some(proj_name) = p_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(String::from)
+            else {
+                continue;
+            };
+            if let Ok(wt_dirs) = std::fs::read_dir(&p_path) {
+                for w_entry in wt_dirs.flatten() {
+                    let w_path = w_entry.path();
+                    if !w_path.is_dir() {
+                        continue;
+                    }
+                    let Some(wt_name) = w_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(String::from)
+                    else {
+                        continue;
+                    };
+                    if !active_wt.contains(&(proj_name.clone(), wt_name.clone())) {
+                        let bytes = dir_size_bytes(&w_path);
+                        stale_worktrees.push((format!("{proj_name}/{wt_name}"), w_path, bytes));
+                    }
+                }
+            }
+        }
+    }
+    stale_worktrees.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut stale_files = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&core.home) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let is_diag = name.starts_with("diagnostics-") && name.ends_with(".json");
+            let is_upd_log = name == "update.log";
+            if is_diag || is_upd_log {
+                let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                stale_files.push((p, bytes));
+            }
+        }
+    }
+    let home_bytes = dir_size_bytes(&core.home);
+    Ok(StaleHealth {
+        worktrees: stale_worktrees,
+        files: stale_files,
+        home_bytes,
+    })
+}
+
+fn run_health_scan(core: &Foreman) -> Result<Value> {
+    let stale = collect_stale_health(core)?;
+    let reclaim_bytes: u64 = stale
+        .worktrees
+        .iter()
+        .map(|(_, _, b)| *b)
+        .sum::<u64>()
+        .saturating_add(stale.files.iter().map(|(_, b)| *b).sum::<u64>());
+    let wt_labels: Vec<String> = stale.worktrees.into_iter().map(|(l, _, _)| l).collect();
+    let to_mb = |b: u64| ((b as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0;
+    Ok(json!({
+        "stale_worktrees": wt_labels,
+        "stale_diagnostics": stale.files.len(),
+        "reclaimable_mb": to_mb(reclaim_bytes),
+        "home_mb": to_mb(stale.home_bytes),
+    }))
+}
+
+fn run_cleanup_health(core: &Foreman) -> Result<Value> {
+    let stale = collect_stale_health(core)?;
+    let stale_worktrees = stale.worktrees;
+    let stale_files = stale.files;
+    let mut removed_worktrees = 0usize;
+    let mut removed_files = 0usize;
+    let mut freed_bytes = 0u64;
+
+    for (_, path, bytes) in stale_worktrees {
+        if std::fs::remove_dir_all(&path).is_ok() {
+            removed_worktrees += 1;
+            freed_bytes = freed_bytes.saturating_add(bytes);
+        }
+    }
+    if let Ok(store) = core.store() {
+        if let Ok(mut q) = store.db.prepare("SELECT path FROM project") {
+            if let Ok(rows) = q.query_map([], |r| r.get::<_, String>(0)) {
+                for p in rows.flatten() {
+                    let repo = PathBuf::from(p);
+                    if repo.exists() {
+                        let _ = git::git(&repo, &["worktree", "prune"]);
+                    }
+                }
+            }
+        }
+    }
+    for (path, bytes) in stale_files {
+        if std::fs::remove_file(&path).is_ok() {
+            removed_files += 1;
+            freed_bytes = freed_bytes.saturating_add(bytes);
+        }
+    }
+    let freed_mb = ((freed_bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0;
+    Ok(json!({
+        "removed_worktrees": removed_worktrees,
+        "removed_files": removed_files,
+        "freed_mb": freed_mb,
     }))
 }
 
@@ -7424,5 +7854,275 @@ mod assistant_and_media_tests {
         assert!(is_newer_version("0.1.0", "0.2.0"));
         assert!(!is_newer_version("0.1.0", "v0.1.0"));
         assert!(!is_newer_version("0.2.0", "v0.1.9"));
+    }
+
+    #[test]
+    fn price_cost_with_cache_handles_cached_and_fallback_rates() {
+        let with_cache = config::Price {
+            input: 3.0,
+            output: 15.0,
+            cached_input: Some(0.3),
+        };
+        let c1 = with_cache.cost_with_cache(1_000_000, 100_000, 500_000);
+        assert!((c1 - 3.15).abs() < 1e-6);
+
+        let without_cache = config::Price {
+            input: 3.0,
+            output: 15.0,
+            cached_input: None,
+        };
+        let c2 = without_cache.cost_with_cache(1_000_000, 100_000, 500_000);
+        assert!((c2 - 4.50).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transcribe_audio_hits_local_mock_endpoint() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let header_end = loop {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break buf.len();
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let hdr_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let content_len = hdr_str
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let body = r#"{"text":"hello from mock"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        dispatch(
+            &core,
+            "save_voice_config",
+            &json!({
+                "enabled": true,
+                "base_url": format!("http://127.0.0.1:{}/v1", addr.port()),
+                "model": "whisper-1",
+                "language": "en"
+            }),
+        )
+        .unwrap();
+        let audio_b64 = encode_base64_simple(b"RIFFmockwebm");
+        let res = dispatch(
+            &core,
+            "transcribe_audio",
+            &json!({ "audio_b64": audio_b64, "filename": "clip.webm" }),
+        )
+        .unwrap();
+        assert_eq!(res["text"], "hello from mock");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn drop_item_rpc_resolves_needs_you_and_compacts_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/items")).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/rules")).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "holt-test"])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "holt@example.com"])
+            .current_dir(&repo)
+            .status();
+        std::fs::write(repo.join(".factory/config.yaml"), "id_prefix: DM\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(&repo)
+            .status();
+
+        let id1 = records::item::new(&repo, "One".into(), Kind::Idea, "test".into()).unwrap();
+        let id2 = records::item::new(&repo, "Two".into(), Kind::Idea, "test".into()).unwrap();
+        let id3 = records::item::new(&repo, "Three".into(), Kind::Idea, "test".into()).unwrap();
+        assert_eq!(
+            (id1.as_str(), id2.as_str(), id3.as_str()),
+            ("DM-1", "DM-2", "DM-3")
+        );
+
+        let core = Foreman::open(&home).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path,paused) VALUES(?1,?2,0)",
+                params!["demo", repo.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        core.store()
+            .unwrap()
+            .ask(
+                "demo",
+                "failed",
+                Some("DM-2"),
+                Some(1),
+                &json!({"reason":"drop me"}),
+            )
+            .unwrap();
+        core.store()
+            .unwrap()
+            .ask(
+                "demo",
+                "failed",
+                Some("DM-3"),
+                Some(1),
+                &json!({"reason":"shift me"}),
+            )
+            .unwrap();
+        core.store().unwrap().enqueue("demo", "DM-3", 1).unwrap();
+
+        let res = dispatch(
+            &core,
+            "drop_item",
+            &json!({ "project": "demo", "id": "DM-2" }),
+        )
+        .unwrap();
+        assert_eq!(res["dropped"], "DM-2");
+        assert_eq!(res["renames"]["DM-3"], "DM-2");
+        assert!(!repo.join(".factory/items/DM-3.md").exists());
+        assert!(repo.join(".factory/items/DM-2.md").exists());
+
+        let store = core.store().unwrap();
+        let unanswered_d3: i64 = store
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM needs_you WHERE project='demo' AND item='DM-3' AND answered_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unanswered_d3, 0);
+        let shifted_ny: i64 = store
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM needs_you WHERE project='demo' AND item='DM-2' AND answered_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(shifted_ny, 1);
+        let shifted_run_item: String = store
+            .db
+            .query_row(
+                "SELECT item FROM run WHERE project='demo' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(shifted_run_item, "DM-2");
+    }
+
+    #[test]
+    fn appearance_and_wallpaper_library_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+
+        let saved = dispatch(
+            &core,
+            "save_appearance",
+            &json!({
+                "preset": "temple",
+                "panel_blur": 20,
+                "main_blur": 8,
+                "tint": 60,
+                "tone": "cool"
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["tone"], "cool");
+        assert_eq!(saved["panel_blur"], 20);
+        assert_eq!(saved["main_blur"], 8);
+
+        let b64 = encode_base64_simple(b"\x89PNG\r\n\x1a\nfake");
+        let up = dispatch(
+            &core,
+            "upload_wallpaper",
+            &json!({ "filename": "Stone.png", "data_b64": b64 }),
+        )
+        .unwrap();
+        assert_eq!(up["preset"], "custom");
+        let active = up["active_wallpaper"].as_str().unwrap().to_string();
+        assert!(active.starts_with("stone-") && active.ends_with(".png"));
+        assert!(up["wallpaper_data_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert_eq!(up["wallpapers"].as_array().unwrap().len(), 1);
+
+        let del = dispatch(&core, "delete_wallpaper", &json!({ "name": active })).unwrap();
+        assert!(del["active_wallpaper"].is_null());
+        assert_eq!(del["preset"], "temple");
+        assert!(del["wallpapers"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn health_scan_and_cleanup_remove_stale_worktrees_and_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+        let stale_wt = dir.path().join("worktrees/demo/feat-old");
+        std::fs::create_dir_all(&stale_wt).unwrap();
+        std::fs::write(stale_wt.join("artifact.bin"), vec![1u8; 4096]).unwrap();
+        let diag = dir.path().join("diagnostics-999.json");
+        std::fs::write(&diag, "{}").unwrap();
+        let ulog = dir.path().join("update.log");
+        std::fs::write(&ulog, "ok").unwrap();
+
+        let scan = dispatch(&core, "health_scan", &json!({})).unwrap();
+        assert_eq!(
+            scan["stale_worktrees"].as_array().unwrap(),
+            &vec![json!("demo/feat-old")]
+        );
+        assert!(scan["stale_diagnostics"].as_u64().unwrap() >= 2);
+
+        let cleaned = dispatch(&core, "cleanup_health", &json!({})).unwrap();
+        assert_eq!(cleaned["removed_worktrees"], 1);
+        assert!(cleaned["removed_files"].as_u64().unwrap() >= 2);
+        assert!(!stale_wt.exists());
+        assert!(!diag.exists());
+        assert!(!ulog.exists());
     }
 }

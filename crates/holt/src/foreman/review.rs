@@ -254,9 +254,9 @@ fn follow(core: &Foreman, r: &Run, payload: &Value) -> Result<i64> {
 }
 /// The diff of each earlier step of this item as it merged, so the last step's review sees the whole item.
 fn merged_steps_diff(core: &Foreman, r: &Run, repo: &std::path::Path) -> Result<String> {
-    let ranges: Vec<(String, String)> = {
+    let ranges: Vec<(Option<String>, String)> = {
         let store = core.store()?;
-        let mut q = store.db.prepare("SELECT merge_base,merge_head FROM run WHERE id IN (SELECT max(id) FROM run WHERE project=?1 AND item=?2 AND stage='build' AND status='merged' AND step<?3 AND merge_base IS NOT NULL AND merge_head IS NOT NULL GROUP BY step) ORDER BY step")?;
+        let mut q = store.db.prepare("SELECT merge_base,merge_head FROM run WHERE id IN (SELECT max(id) FROM run WHERE project=?1 AND item=?2 AND stage='build' AND status='merged' AND step<?3 AND merge_head IS NOT NULL GROUP BY step) ORDER BY step")?;
         let rows = q
             .query_map(params![r.project, r.item, r.step], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -264,15 +264,14 @@ fn merged_steps_diff(core: &Foreman, r: &Run, repo: &std::path::Path) -> Result<
             .collect::<rusqlite::Result<_>>()?;
         rows
     };
-    // shortcut: a step merged before merge_base was recorded, or whose commits were pruned, is left out.
     Ok(ranges
         .iter()
         .filter_map(|(base, head)| {
-            git::git(
-                repo,
-                &["diff", &format!("{base}..{head}"), "--", ".", ":!.factory"],
-            )
-            .ok()
+            let range = match base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(b) => format!("{b}..{head}"),
+                None => format!("{head}^..{head}"),
+            };
+            git::git(repo, &["diff", &range, "--", ".", ":!.factory"]).ok()
         })
         .collect())
 }

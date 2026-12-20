@@ -384,7 +384,7 @@ fn run_agent(
                                 .as_deref()
                                 .and_then(|name| machine.agents.get(name))
                                 .and_then(|agent| agent.price)
-                                .map(|price| price.cost(input, output))
+                                .map(|price| price.cost_with_cache(input, output, cache_read))
                                 .or(cost_usd)
                                 .or_else(|| (unit == "usd").then_some(reported).flatten());
                             let units = if dollars {

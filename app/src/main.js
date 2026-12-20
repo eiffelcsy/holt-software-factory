@@ -1,11 +1,52 @@
 'use strict';
 
 const invoke = (...args) => window.__TAURI__.core.invoke(...args);
-const api = (method, params = {}) => invoke('api', { method, params });
+const KEYCHAIN_ERR_RE = /keychain.*(locked|denied|interaction|failed|auth)|seckeychain|user interaction is not allowed|errsecauthfailed|-25293|-25308/i;
+let keychainHelpShownAt = 0;
+function showKeychainHelpModal(detail) {
+  if (typeof document === 'undefined' || !$('#modal')) return;
+  showModal('macOS Keychain Unlock Needed', `
+    <p style="font-size:12.5px;line-height:1.65;margin-bottom:12px">Holt stores API keys in the macOS Keychain, which reported a lock or permission error.</p>
+    <div class="panel pad" style="margin-bottom:14px;font-size:12px;line-height:1.65">
+      <strong>How to resolve:</strong>
+      <ol style="margin:6px 0 0 18px;padding:0">
+        <li>Open <strong>Keychain Access</strong> via Spotlight and make sure the <strong>login</strong> keychain is unlocked.</li>
+        <li>If macOS prompts for permission, enter your Mac password and choose <strong>Always Allow</strong>.</li>
+        <li>Then retry your action or re-save the key in <strong>Models &rarr; Configure</strong>.</li>
+      </ol>
+    </div>
+    <pre class="mono muted" style="font-size:11px;white-space:pre-wrap;padding:8px;border:1px solid var(--rule);border-radius:4px">${esc(detail)}</pre>
+  `, '<button type="button" class="primary small" data-action="close-modal">Got it</button>');
+}
+const api = async (method, params = {}) => {
+  try {
+    return await invoke('api', { method, params });
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (KEYCHAIN_ERR_RE.test(msg) && Date.now() - keychainHelpShownAt > 8000) {
+      keychainHelpShownAt = Date.now();
+      setTimeout(() => showKeychainHelpModal(msg), 0);
+    }
+    throw err;
+  }
+};
 const $ = s => document.querySelector(s);
 
 const APPEARANCE_KEY = 'holt.appearance.v1';
-const DEFAULT_APPEARANCE = { preset: 'temple', customUrl: '', panelBlur: 14, mainBlur: 8, tint: 62 };
+const DEFAULT_APPEARANCE = { preset: 'temple', customUrl: '', panelBlur: 14, mainBlur: 8, tint: 62, tone: 'warm', activeWallpaper: null, wallpapers: [] };
+function fromBackendAppearance(res) {
+  if (!res || typeof res !== 'object') return {};
+  return {
+    preset: res.preset || 'temple',
+    panelBlur: Number(res.panel_blur ?? 14),
+    mainBlur: Number(res.main_blur ?? 8),
+    tint: Number(res.tint ?? 62),
+    tone: res.tone === 'cool' ? 'cool' : 'warm',
+    activeWallpaper: res.active_wallpaper || null,
+    wallpapers: Array.isArray(res.wallpapers) ? res.wallpapers : [],
+    ...(res.wallpaper_data_url ? { customUrl: res.wallpaper_data_url } : res.active_wallpaper ? {} : { customUrl: '' }),
+  };
+}
 function loadAppearance() {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(APPEARANCE_KEY) : null;
@@ -19,14 +60,37 @@ function saveAppearance(cfg) {
     if (typeof localStorage !== 'undefined') localStorage.setItem(APPEARANCE_KEY, JSON.stringify(cfg));
   } catch {}
 }
+function persistAppearanceToBackend(cfg) {
+  return api('save_appearance', {
+    preset: cfg.preset,
+    panel_blur: Number(cfg.panelBlur ?? 14),
+    main_blur: Number(cfg.mainBlur ?? 8),
+    tint: Number(cfg.tint ?? 62),
+    tone: cfg.tone === 'cool' ? 'cool' : 'warm',
+    active_wallpaper: cfg.activeWallpaper || '',
+  }).catch(() => null);
+}
+async function hydrateAppearanceFromBackend() {
+  try {
+    const res = await api('get_appearance', {});
+    if (res && res.preset) {
+      const merged = { ...loadAppearance(), ...fromBackendAppearance(res) };
+      saveAppearance(merged);
+      applyAppearance(merged);
+      if (state.view === 'settings') render(true);
+    }
+  } catch {}
+}
 function getAppearanceLabel() {
   const ap = loadAppearance();
   const names = { temple: 'Greek Temple', stone: 'Aged Stone', umber: 'Dark Umber', solid: 'Solid Dark', custom: 'Custom image' };
-  return `${names[ap.preset] || 'Greek Temple'} · ${ap.panelBlur}px`;
+  const toneLabel = ap.tone === 'cool' ? ' · Cool' : '';
+  return `${names[ap.preset] || 'Greek Temple'}${toneLabel} · ${ap.panelBlur}px`;
 }
 function applyAppearance(cfg = loadAppearance()) {
   if (typeof document === 'undefined' || !document.body || !document.documentElement) return;
   const root = document.documentElement;
+  document.body.classList.toggle('tone-cool', cfg.tone === 'cool');
   if (cfg.preset === 'solid') {
     document.body.classList.remove('has-wallpaper');
     root.style.removeProperty('--holt-wallpaper');
@@ -173,6 +237,9 @@ const state = {
   cmdPaletteQuery: '',
   memoryDraft: null,
   globalMemoryDraft: null,
+  updateChecked: false,
+  updateInfo: null,
+  onboardingPrompted: false,
   sidePreview: {},
   railOpen: true,
   inspectorOpen: true,
@@ -348,6 +415,22 @@ async function refresh(doRender = true, forceRender = false) {
     state.usage = usage || [];
     state.pending = Number(pending || 0);
     state.config = config || { agents: {}, accounts: {}, limits: { max_parallel_runs: 8 } };
+    if (!state.updateChecked) {
+      state.updateChecked = true;
+      api('check_update', {}).then(res => {
+        if (res) {
+          state.updateInfo = res;
+          renderNav();
+          if (state.view === 'settings') render(true);
+        }
+      }).catch(() => {});
+    }
+    const enabledModelsCount = Object.values(state.config?.agents || {}).filter(a => a?.enabled).length;
+    if (!state.onboardingPrompted && enabledModelsCount === 0 && typeof document !== 'undefined' && !$('#modal')?.open && typeof localStorage !== 'undefined' && !localStorage.getItem('holt.onboarded')) {
+      state.onboardingPrompted = true;
+      localStorage.setItem('holt.onboarded', '1');
+      setTimeout(() => showOnboardingModal(), 50);
+    }
     const targetProject = state.project;
     if (targetProject) {
       const [items, telemetry, routes, answers] = await Promise.all([
@@ -430,7 +513,7 @@ function renderNav() {
     ['resource-nav', [
       ['models', 'Models', 'models', ''],
       ['routing', 'Routing', 'route', ''],
-      ['settings', 'Settings', 'settings', ''],
+      ['settings', 'Settings', 'settings', state.updateInfo?.update_available ? '<span class="navcount amber">1</span>' : ''],
     ]],
   ];
   for (const [id, entries] of sections) {
@@ -1244,6 +1327,16 @@ function renderNext() {
         ${p.stage === 'review' && p.run ? `<button type="button" class="small" data-action="retry-review" data-id="${p.run}">Retry review</button>` : `<button type="button" class="${diag ? 'ghost' : 'small'} small" data-action="diagnose" data-need="${n.id}" ${diagnosing ? 'disabled' : ''}>${diagnosing ? 'Diagnosing…' : diag ? 'Re-diagnose' : 'Diagnose'}</button>`}
         <button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="retry">Retry</button>
         <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="park">Park</button>
+      </div></article>`;
+    }
+    if (n.kind === 'stalled') {
+      const refRun = projectRuns().find(r => r.id === p.run);
+      const msg = p.reason || `No worker activity for ${Math.round(Number(p.idle_seconds || 0) / 60)}m.`;
+      return `<article class="decision" style="border-left:2px solid var(--amber)"><span class="eyebrow inline amber">${icon('clock')} Stalled run · ${esc(p.stage || refRun?.stage || 'build')}${p.agent ? ` · ${esc(p.agent)}` : ''}</span><h2><button type="button" class="textbtn" data-action="open-feature-modal" data-id="${esc(n.item || '')}">${esc(n.item || 'Task')}</button> — idle watchdog</h2><p>${esc(msg)}</p><div class="actions">
+        ${p.run ? `<button type="button" class="small subtle" data-action="open-run" data-id="${p.run}">Inspect live log</button>` : ''}
+        <button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="retry">Retry</button>
+        <button type="button" class="small danger" data-action="answer-need" data-need="${n.id}" data-answer="stop">Stop run</button>
+        <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="dismiss">Keep waiting</button>
       </div></article>`;
     }
     return `<article class="decision"><span class="eyebrow inline">${icon('spark')} ${esc(n.kind)}</span><h2>${esc(n.item || n.kind)}</h2><p>${esc(p.reason || p.version || JSON.stringify(p).slice(0, 180))}</p><div class="actions"><button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="approve">Approve</button><button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="reject">Dismiss</button></div></article>`;
@@ -3101,6 +3194,7 @@ function openProviderModal() {
       </div>
       <div class="split">
         <label class="field"><span>Input price ($ / 1M tokens)</span><input name="price_input" placeholder="optional"></label>
+        <label class="field"><span>Cached input ($ / 1M)</span><input name="price_cached_input" placeholder="optional"></label>
         <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" placeholder="optional"></label>
       </div>
       ${state.project
@@ -3157,6 +3251,7 @@ async function openModelSettingsModal(name) {
         <label class="field"><span>API key <span class="muted">(${info?.has_key ? 'leave blank to keep saved Keychain key' : 'optional for localhost'})</span></span><input name="api_key" type="password" autocomplete="new-password" placeholder="${info?.has_key ? '•••••••• (saved in Keychain)' : 'Enter API key'}"></label>
         <div class="split">
           <label class="field"><span>Input price ($ / 1M tokens)</span><input name="price_input" type="number" step="any" min="0" value="${a.price?.input ?? ''}" placeholder="optional"></label>
+          <label class="field"><span>Cached input ($ / 1M)</span><input name="price_cached_input" type="number" step="any" min="0" value="${a.price?.cached_input ?? ''}" placeholder="optional"></label>
           <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" type="number" step="any" min="0" value="${a.price?.output ?? ''}" placeholder="optional"></label>
         </div>
         <div class="flex" style="gap:8px;align-items:center">
@@ -3878,25 +3973,52 @@ async function handleAction(el) {
     toast('Dismissed idea batch.');
     await refresh(true, true);
   } else if (a === 'configure-appearance') {
-    const ap = loadAppearance();
+    const remoteAp = await api('get_appearance', {}).catch(() => null);
+    const ap = { ...loadAppearance(), ...fromBackendAppearance(remoteAp) };
+    saveAppearance(ap);
+    applyAppearance(ap);
     const presets = [
       ['temple', 'Greek Temple', 'url(assets/temple-bg.jpg)'],
       ['stone', 'Aged Stone', 'linear-gradient(160deg,#1b1713 0%,#2b241d 55%,#16120e 100%)'],
       ['umber', 'Dark Umber', 'linear-gradient(160deg,#18100b 0%,#2f1f14 55%,#130d09 100%)'],
       ['solid', 'Solid Dark', 'linear-gradient(160deg,#1c1b1a,#242322)'],
     ];
+    const renderSavedWallpapers = (curAp) => {
+      const list = Array.isArray(curAp.wallpapers) ? curAp.wallpapers : [];
+      if (!list.length) return '';
+      return `<div style="margin-bottom:14px">
+        <div class="between" style="margin-bottom:6px"><span style="font-size:11px;color:var(--quiet)">Saved wallpapers (${list.length})</span><span class="mono muted" style="font-size:10px">~/.holt/wallpapers</span></div>
+        <div class="stack" style="gap:4px">
+          ${list.map(wp => {
+            const active = curAp.preset === 'custom' && curAp.activeWallpaper === wp;
+            return `<div class="between" style="padding:6px 10px;border:1px solid ${active ? 'var(--ink)' : 'var(--rule)'};border-radius:4px;background:var(--panel)">
+              <button type="button" class="textbtn mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px" data-ap-select-wp="${esc(wp)}">${active ? '✓ ' : ''}${esc(wp)}</button>
+              <button type="button" class="small ghost" data-ap-del-wp="${esc(wp)}">Delete</button>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+    };
     showModal('Appearance', `
-      <p class="quiet" style="font-size:12px;margin-bottom:14px">Customize the smoked-stone translucent background and blur while keeping Holt's sharp rectangular layout. Changes preview live.</p>
-      <div class="app-swatch-grid" style="margin-bottom:16px">
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Customize the smoked-stone translucent background, warm/cool tone, and saved wallpapers while keeping Holt's sharp rectangular layout. Changes save automatically.</p>
+      <div class="app-swatch-grid" style="margin-bottom:14px">
         ${presets.map(([id, label, bg]) => `<button type="button" class="app-swatch ${ap.preset === id ? 'active' : ''}" data-ap-preset="${id}"><span class="app-swatch-thumb" style="background-image:${bg}"></span><span>${esc(label)}</span></button>`).join('')}
       </div>
-      <div class="between" style="margin-bottom:16px;padding:10px 12px;border:1px solid var(--rule);border-radius:4px">
-        <span style="font-size:12px" class="quiet">${ap.preset === 'custom' ? 'Custom wallpaper active' : 'Upload your own background image'}</span>
+      <div class="between" style="margin-bottom:12px;padding:8px 12px;border:1px solid var(--rule);border-radius:4px">
+        <span style="font-size:12px" class="quiet">Glass tone</span>
+        <div class="flex" style="gap:6px">
+          <button type="button" class="small ${ap.tone !== 'cool' ? 'primary' : 'subtle'}" data-ap-tone="warm">Warm bronze</button>
+          <button type="button" class="small ${ap.tone === 'cool' ? 'primary' : 'subtle'}" data-ap-tone="cool">Cool stone</button>
+        </div>
+      </div>
+      <div class="between" style="margin-bottom:12px;padding:10px 12px;border:1px solid var(--rule);border-radius:4px">
+        <span style="font-size:12px" class="quiet">${ap.preset === 'custom' ? `Active: ${esc(ap.activeWallpaper || 'Custom image')}` : 'Upload your own background image'}</span>
         <label class="small subtle" style="display:inline-flex;align-items:center;padding:4px 10px;border:1px solid var(--line);border-radius:4px;cursor:pointer;font-size:11px">
           Upload image
           <input type="file" id="ap-upload" accept="image/*" style="display:none">
         </label>
       </div>
+      <div id="ap-wp-library">${renderSavedWallpapers(ap)}</div>
       <div class="stack" style="gap:12px">
         <label class="field"><span class="between"><span>Panel &amp; sidebar blur</span><strong class="mono" id="ap-pblur-val">${ap.panelBlur}px</strong></span><input id="ap-pblur" type="range" min="0" max="28" value="${ap.panelBlur}"></label>
         <label class="field"><span class="between"><span>Right main area blur</span><strong class="mono" id="ap-mblur-val">${ap.mainBlur}px</strong></span><input id="ap-mblur" type="range" min="0" max="28" value="${ap.mainBlur}"></label>
@@ -3904,16 +4026,56 @@ async function handleAction(el) {
       </div>
     `, `<button type="button" class="small ghost" data-action="reset-appearance">Reset</button><button type="button" class="primary small" data-action="close-modal">Done</button>`);
     const m = $('#modal');
-    const syncUi = (next) => {
+    let saveTimer = null;
+    const wireWpEvents = () => {
+      m.querySelectorAll('[data-ap-select-wp]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const wp = btn.dataset.apSelectWp;
+          const res = await api('save_appearance', { preset: 'custom', active_wallpaper: wp }).catch(() => null);
+          const next = res ? { ...loadAppearance(), ...fromBackendAppearance(res) } : { ...loadAppearance(), preset: 'custom', activeWallpaper: wp };
+          syncUi(next, false);
+        });
+      });
+      m.querySelectorAll('[data-ap-del-wp]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const wp = btn.dataset.apDelWp;
+          const res = await api('delete_wallpaper', { name: wp }).catch(() => null);
+          if (res) {
+            const next = { ...loadAppearance(), ...fromBackendAppearance(res) };
+            syncUi(next, false);
+            toast(`Deleted ${wp}.`);
+          }
+        });
+      });
+    };
+    const syncUi = (next, pushBackend = true) => {
       saveAppearance(next);
       applyAppearance(next);
       m.querySelectorAll('[data-ap-preset]').forEach(el => el.classList.toggle('active', el.dataset.apPreset === next.preset));
+      m.querySelectorAll('[data-ap-tone]').forEach(el => {
+        const isOn = el.dataset.apTone === (next.tone || 'warm');
+        el.classList.toggle('primary', isOn);
+        el.classList.toggle('subtle', !isOn);
+      });
       const pv = m.querySelector('#ap-pblur-val'); if (pv) pv.textContent = `${next.panelBlur}px`;
       const mv = m.querySelector('#ap-mblur-val'); if (mv) mv.textContent = `${next.mainBlur}px`;
       const tv = m.querySelector('#ap-tint-val'); if (tv) tv.textContent = `${next.tint}%`;
+      const lib = m.querySelector('#ap-wp-library');
+      if (lib) {
+        lib.innerHTML = renderSavedWallpapers(next);
+        wireWpEvents();
+      }
+      if (pushBackend) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => { persistAppearanceToBackend(next); }, 120);
+      }
     };
+    wireWpEvents();
     m.querySelectorAll('[data-ap-preset]').forEach(el => {
       el.addEventListener('click', () => syncUi({ ...loadAppearance(), preset: el.dataset.apPreset }));
+    });
+    m.querySelectorAll('[data-ap-tone]').forEach(el => {
+      el.addEventListener('click', () => syncUi({ ...loadAppearance(), tone: el.dataset.apTone }));
     });
     m.querySelector('#ap-pblur')?.addEventListener('input', e => syncUi({ ...loadAppearance(), panelBlur: Number(e.target.value) }));
     m.querySelector('#ap-mblur')?.addEventListener('input', e => syncUi({ ...loadAppearance(), mainBlur: Number(e.target.value) }));
@@ -3924,19 +4086,27 @@ async function handleAction(el) {
       const reader = new FileReader();
       reader.onload = () => {
         const img = new Image();
-        img.onload = () => {
+        img.onload = async () => {
           const max = 1600;
           const scale = Math.min(1, max / Math.max(img.width, img.height));
           const c = document.createElement('canvas');
           c.width = Math.max(1, Math.round(img.width * scale));
           c.height = Math.max(1, Math.round(img.height * scale));
           c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-          const dataUrl = c.toDataURL('image/jpeg', 0.8);
+          const dataUrl = c.toDataURL('image/jpeg', 0.85);
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
           try {
-            syncUi({ ...loadAppearance(), preset: 'custom', customUrl: dataUrl });
-            toast('Custom background applied.');
+            const up = await api('upload_wallpaper', { filename: file.name || 'wallpaper.jpg', data_b64: b64 });
+            const next = { ...loadAppearance(), ...fromBackendAppearance(up) };
+            syncUi(next, false);
+            toast('Wallpaper saved to ~/.holt/wallpapers.');
           } catch {
-            toast('Image too large to save locally — try a smaller wallpaper.', true);
+            try {
+              syncUi({ ...loadAppearance(), preset: 'custom', customUrl: dataUrl }, false);
+              toast('Custom background applied locally.');
+            } catch {
+              toast('Image too large — try a smaller wallpaper.', true);
+            }
           }
         };
         img.src = String(reader.result || '');
@@ -3966,15 +4136,41 @@ async function handleAction(el) {
       if (typeof window !== 'undefined') window.open(url, '_blank');
     });
   } else if (a === 'open-doctor') {
-    const res = await api('doctor', {});
-    const checks = Array.isArray(res?.checks) ? res.checks : [];
+    const micCheckPromise = (async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator?.permissions?.query) {
+          const p = await navigator.permissions.query({ name: 'microphone' });
+          if (p?.state === 'granted') return { label: 'Microphone (Voice API)', status: 'ok', detail: 'Permission granted' };
+          if (p?.state === 'denied') return { label: 'Microphone (Voice API)', status: 'warn', detail: 'Blocked in WebView/macOS Privacy — enable under System Settings -> Microphone' };
+          return { label: 'Microphone (Voice API)', status: 'ok', detail: 'Will prompt when dictation mic is clicked' };
+        }
+      } catch {}
+      return null;
+    })();
+    const [res, hscan, micRow] = await Promise.all([
+      api('doctor', {}),
+      api('health_scan', {}).catch(() => null),
+      micCheckPromise,
+    ]);
+    const checks = [...(Array.isArray(res?.checks) ? res.checks : [])];
+    if (micRow) checks.push(micRow);
     const sum = res?.summary || { ok: 0, warn: 0, err: 0 };
+    const wtCount = Array.isArray(hscan?.stale_worktrees) ? hscan.stale_worktrees.length : 0;
+    const diagCount = Number(hscan?.stale_diagnostics || 0);
+    const reclaimMb = Number(hscan?.reclaimable_mb || 0);
+    const cleanupBlock = hscan ? `<div class="between" style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--rule);border-radius:4px;gap:12px">
+      <div>
+        <strong style="font-size:12px">Disk &amp; Worktree Cleanup</strong>
+        <div class="mono muted" style="font-size:10.5px;margin-top:2px">${wtCount} stale worktree(s) · ${diagCount} old diagnostics/logs · ${reclaimMb} MB reclaimable</div>
+      </div>
+      <button type="button" class="small ${(wtCount + diagCount) > 0 ? 'primary' : 'subtle'}" data-action="cleanup-health" ${(wtCount + diagCount) === 0 ? 'disabled' : ''}>${(wtCount + diagCount) > 0 ? `Clean up ${reclaimMb} MB` : 'Clean'}</button>
+    </div>` : '';
     showModal('System Doctor & Backup', `
       <div class="between" style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--rule);border-radius:4px">
         <span class="mono" style="font-size:11px"><span class="green">${sum.ok} ok</span> · <span class="amber">${sum.warn} warn</span> · <span class="red">${sum.err} err</span></span>
-        <span class="mono muted" style="font-size:10.5px">State size: ${esc(String(res?.home_mb ?? 0))} MB</span>
+        <span class="mono muted" style="font-size:10.5px">State size: ${esc(String(hscan?.home_mb ?? res?.home_mb ?? 0))} MB</span>
       </div>
-      <div class="panel" style="margin-bottom:16px">
+      <div class="panel" style="margin-bottom:14px">
         ${checks.map(c => {
           const sym = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✗';
           const cls = c.status === 'ok' ? 'green' : c.status === 'warn' ? 'amber' : 'red';
@@ -3985,6 +4181,7 @@ async function handleAction(el) {
           </div>`;
         }).join('')}
       </div>
+      ${cleanupBlock}
       <div class="flex" style="gap:8px;flex-wrap:wrap">
         <button type="button" class="small subtle" data-action="export-diagnostics">Export diagnostics JSON</button>
         <button type="button" class="small subtle" data-action="export-settings">Export settings (no keys)</button>
@@ -4007,6 +4204,14 @@ async function handleAction(el) {
         toast(`Import failed: ${err?.message || err}`, true);
       }
     });
+  } else if (a === 'cleanup-health') {
+    const r = await api('cleanup_health', {});
+    toast(`Freed ${r?.freed_mb ?? 0} MB (${r?.removed_worktrees ?? 0} worktrees, ${r?.removed_files ?? 0} files).`);
+    await handleAction({ dataset: { action: 'open-doctor' } });
+  } else if (a === 'onboard-models') {
+    $('#modal')?.close();
+    state.view = 'models';
+    render(true);
   } else if (a === 'export-diagnostics') {
     const res = await api('diagnostics_export', {});
     toast(`Saved diagnostics to ${res?.path || '~/.holt/'}`);
@@ -4021,9 +4226,10 @@ async function handleAction(el) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast('Downloaded holt-settings.json (no API keys included).');
   } else if (a === 'reset-appearance') {
-    const def = { preset: 'temple', customUrl: '', panelBlur: 14, mainBlur: 8, tint: 62 };
+    const def = { ...DEFAULT_APPEARANCE };
     saveAppearance(def);
     applyAppearance(def);
+    persistAppearanceToBackend(def);
     $('#modal')?.close();
     toast('Appearance reset to Greek Temple Dusk.');
     render(true);
@@ -4562,6 +4768,7 @@ document.addEventListener('submit', async e => {
         context_window: data.context_window ? Number(data.context_window) : null,
         max_output_tokens: data.max_output_tokens ? Number(data.max_output_tokens) : null,
         price_input: data.price_input ? Number(data.price_input) : null,
+        price_cached_input: data.price_cached_input ? Number(data.price_cached_input) : null,
         price_output: data.price_output ? Number(data.price_output) : null,
         route: data.route,
         route_stage: data.route,
@@ -4596,8 +4803,9 @@ document.addEventListener('submit', async e => {
         if (modelId) payload.model = modelId;
         const apiKey = String(data.api_key || '').trim();
         if (apiKey) payload.api_key = apiKey;
-        if (data.price_input !== undefined || data.price_output !== undefined) {
+        if (data.price_input !== undefined || data.price_output !== undefined || data.price_cached_input !== undefined) {
           payload.price_input = data.price_input !== '' ? Number(data.price_input) : null;
+          payload.price_cached_input = data.price_cached_input !== '' ? Number(data.price_cached_input) : null;
           payload.price_output = data.price_output !== '' ? Number(data.price_output) : null;
         }
       }
@@ -4687,6 +4895,12 @@ document.addEventListener('submit', async e => {
 // Fallback light-dismiss for <dialog closedby="any"> on runtimes without native closedBy support.
 const modalEl = $('#modal');
 modalEl?.addEventListener('close', stopLiveFeed);
+modalEl?.addEventListener('cancel', e => {
+  if (activeHsClose) {
+    e.preventDefault();
+    activeHsClose();
+  }
+});
 if (modalEl && !('closedBy' in HTMLDialogElement.prototype)) {
   const outside = (e, d) => {
     const r = d.getBoundingClientRect();
@@ -4714,8 +4928,21 @@ window.addEventListener('keydown', e => {
   }
 });
 
+function showOnboardingModal() {
+  if (typeof document === 'undefined' || !$('#modal')) return;
+  showModal('Welcome to Holt', `
+    <p style="font-size:12.5px;line-height:1.65;margin-bottom:14px">Holt runs autonomous coding loops in isolated Git worktrees using your CLI subscriptions or custom OpenAI-compatible endpoints.</p>
+    <div class="panel" style="margin-bottom:14px">
+      <div class="model-row" style="padding:10px 14px"><span class="letter">1</span><div><strong>Connect a model</strong><small>Sign in with Codex / Antigravity / Claude CLI or add any custom API endpoint.</small></div><span></span><span></span><span></span></div>
+      <div class="model-row" style="padding:10px 14px"><span class="letter">2</span><div><strong>Add a Git project</strong><small>Point Holt at a repository or create a new project from the top project switcher.</small></div><span></span><span></span><span></span></div>
+      <div class="model-row" style="padding:10px 14px"><span class="letter">3</span><div><strong>Review &amp; ship</strong><small>Approve Direction, inspect diffs and live previews in Next, and merge cleanly to main.</small></div><span></span><span></span><span></span></div>
+    </div>
+  `, '<button type="button" class="small ghost" data-action="close-modal">Later</button><button type="button" class="primary small" data-action="onboard-models">Connect model</button>');
+}
+
 window.__TAURI__?.event?.listen?.('holt://refresh', () => { refresh(); });
 hydrate();
+hydrateAppearanceFromBackend();
 refresh();
 setInterval(() => {
   for (const el of document.querySelectorAll('[data-live-since]')) {
@@ -5125,6 +5352,8 @@ function enhanceSelect(sel) {
     const onKey = ev => {
       if (ev.key === 'Escape') {
         ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
         closeMenu();
         trigger.focus();
       } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {

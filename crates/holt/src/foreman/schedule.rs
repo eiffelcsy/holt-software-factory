@@ -10,6 +10,7 @@ use std::{sync::Arc, time::Duration};
 pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
     let machine = MachineConfig::load(&core.home)?;
     core.store()?.expire_owner_starts()?;
+    detect_stalled_runs(core, &machine)?;
     super::ideas::reconcile(core)?;
     super::review::reconcile(core)?;
     let passed: Vec<_> = core
@@ -601,6 +602,70 @@ fn project_ratio(store: &crate::state::Store, machine: &MachineConfig, name: &st
         ratio += (actual + reserved) / denominator;
     }
     Ok(ratio / share)
+}
+
+/// Flag active runs that have produced zero progress/events for longer than `threshold_secs`
+/// so the owner gets a non-destructive Retry / Stop / Keep waiting card in Next.
+fn detect_stalled_runs(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<()> {
+    let threshold_secs = machine.limits.run_timeout_seconds.clamp(300, 900) as i64;
+    let now_ts = jiff::Timestamp::now().as_second();
+    let store = core.store()?;
+    let active: Vec<_> = store
+        .runs(true)?
+        .into_iter()
+        .filter(|r| matches!(r.status.as_str(), "starting" | "running" | "checking"))
+        .collect();
+    for r in active {
+        let last_event: Option<String> = store
+            .db
+            .query_row("SELECT max(at) FROM event WHERE run=?1", [r.id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        let last_str = last_event.as_deref().or(r.started.as_deref());
+        let Some(last_ts) = last_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()) else {
+            continue;
+        };
+        let idle = now_ts - last_ts.as_second();
+        if idle <= threshold_secs {
+            continue;
+        }
+        // Avoid spamming if a stalled prompt was recently answered ("keep") or is already open.
+        let recent_prompt: Option<String> = store
+            .db
+            .query_row(
+                "SELECT max(created) FROM needs_you WHERE project=?1 AND kind='stalled' AND item IS ?2 AND step IS ?3",
+                params![r.project, r.item, r.step],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(prev_ts) = recent_prompt.and_then(|s| s.parse::<jiff::Timestamp>().ok()) {
+            if now_ts - prev_ts.as_second() < threshold_secs {
+                continue;
+            }
+        }
+        let payload = serde_json::json!({
+            "run": r.id,
+            "stage": r.stage,
+            "agent": r.agent,
+            "idle_seconds": idle,
+            "reason": format!(
+                "No worker activity for {}m {}s — retry, switch model, or stop this run.",
+                idle / 60,
+                idle % 60
+            ),
+        });
+        let item_opt = (!r.item.is_empty()).then_some(r.item.as_str());
+        store.ask(&r.project, "stalled", item_opt, Some(r.step), &payload)?;
+        let _ = store.event(
+            Some(&r.project),
+            "stalled_detected",
+            &format!("run #{} ({}) idle {}s", r.id, r.stage, idle),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -240,11 +240,15 @@ fn main() {
                 })
                 .build(app)?;
             show_main(app.handle());
-            // Auto-start the local foreman on first launch if it isn't running yet,
-            // so a freshly downloaded Holt.app opens online without manual setup.
+            // Auto-start or upgrade the local foreman on launch if it isn't running or its version
+            // differs from this Holt.app bundle, preventing stale-daemon `unknown method` errors.
             let boot_handle = app.handle().clone();
             std::thread::spawn(move || {
-                if holt::api::call("status", serde_json::json!({})).is_err() {
+                let needs_restart = match holt::api::call("daemon_version", serde_json::json!({})) {
+                    Ok(v) => v["version"].as_str() != Some(env!("CARGO_PKG_VERSION")),
+                    Err(_) => true,
+                };
+                if needs_restart {
                     let _ = install_and_start_foreman(&boot_handle);
                     let _ = boot_handle.emit("holt://refresh", ());
                 }

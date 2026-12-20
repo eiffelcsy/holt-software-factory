@@ -1816,6 +1816,30 @@ body.has-wallpaper {
   --lift: rgba(46, 36, 27, min(0.92, calc(var(--glass-alpha) + 0.16)));
   --base: rgba(20, 15, 11, var(--glass-alpha));
 }
+body.has-wallpaper.tone-cool,
+body.tone-cool {
+  --rule: rgba(168, 184, 206, 0.16);
+  --line: rgba(168, 184, 206, 0.27);
+  --muted: #8a95a6;
+  --quiet: #aeb8c7;
+  --ink: #e2e8f0;
+  --panel: rgba(19, 23, 30, var(--glass-alpha));
+  --lift: rgba(30, 37, 48, min(0.92, calc(var(--glass-alpha) + 0.16)));
+  --base: rgba(13, 16, 22, var(--glass-alpha));
+}
+body.has-wallpaper.tone-cool .sidebar {
+  background: rgba(14, 18, 24, min(0.94, calc(var(--glass-alpha) * 1.06)));
+}
+body.has-wallpaper.tone-cool .topbar {
+  background: rgba(16, 20, 27, min(0.94, calc(var(--glass-alpha) * 0.96)));
+}
+body.has-wallpaper.tone-cool .panel,
+body.has-wallpaper.tone-cool .terminal-drawer,
+body.has-wallpaper.tone-cool .term-drawer,
+body.has-wallpaper.tone-cool .bottom-bar,
+body.has-wallpaper.tone-cool .hs-menu {
+  background: rgba(19, 23, 30, var(--glass-alpha));
+}
 body.has-wallpaper::before {
   content: "";
   position: fixed;

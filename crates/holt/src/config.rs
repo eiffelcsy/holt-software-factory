@@ -541,6 +541,30 @@ pub struct VoiceConfig {
     pub secret_ref: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppearanceConfig {
+    pub preset: String,
+    pub panel_blur: u32,
+    pub main_blur: u32,
+    pub tint: u32,
+    pub tone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_wallpaper: Option<String>,
+}
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            preset: "temple".into(),
+            panel_blur: 14,
+            main_blur: 8,
+            tint: 62,
+            tone: "warm".into(),
+            active_wallpaper: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct MachineConfig {
@@ -562,6 +586,9 @@ pub struct MachineConfig {
     /// Voice dictation transcription API configuration (OpenAI/Groq/local Whisper-compatible).
     #[serde(default)]
     pub voice: VoiceConfig,
+    /// Smoked-stone appearance settings and active custom wallpaper filename.
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
 }
 /// Who may start which runs automatically (SPEC §7.9).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -637,11 +664,20 @@ pub struct Agent {
 pub struct Price {
     pub input: f64,
     pub output: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input: Option<f64>,
 }
 impl Price {
-    // shortcut: cached input is billed at the full input price, upgrade when a provider's cache discount matters.
     pub fn cost(&self, input: u64, output: u64) -> f64 {
-        (input as f64 * self.input + output as f64 * self.output) / 1_000_000.
+        self.cost_with_cache(input, output, 0)
+    }
+    /// Computes USD cost billing `cache_read` tokens at `cached_input` (falling back to `input` when unset).
+    pub fn cost_with_cache(&self, input: u64, output: u64, cache_read: u64) -> f64 {
+        let cached = cache_read.min(input);
+        let uncached = input.saturating_sub(cached);
+        let cache_rate = self.cached_input.unwrap_or(self.input);
+        (uncached as f64 * self.input + cached as f64 * cache_rate + output as f64 * self.output)
+            / 1_000_000.
     }
 }
 fn enabled() -> bool {
