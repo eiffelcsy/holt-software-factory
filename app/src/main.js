@@ -131,6 +131,7 @@ const state = {
   assistantMessages: [],
   assistantThreads: [],
   assistantThreadId: '',
+  assistantScope: 'all',
   assistantModel: '',
   assistantSending: false,
   assistantLoaded: false,
@@ -2291,78 +2292,107 @@ function renderAssistant() {
       state.assistantModel = models[0];
     }
   }
+  const projects = Object.keys(state.config?.projects || {});
+  const scopeVal = state.assistantScope || 'all';
+  const scopeLabel = scopeVal === 'all' ? 'all projects' : scopeVal;
   const threads = state.assistantThreads || [];
+  const activeThread = threads.find(t => t.id === state.assistantThreadId);
+  const activeTitle = activeThread?.title || 'New conversation';
   const msgs = state.assistantMessages || [];
-  const chips = [
-    'Give me a status overview across all projects',
-    'Unlock all token limits and set max parallel runs to 8',
-    'Start the dev server for the active project',
-    'Set build route to my fastest enabled model',
-    'Set main area blur to 14px and panel blur to 18px',
-  ];
+  const activeWorkers = (state.runs || []).filter(r => ['running', 'starting', 'checking'].includes(r.status)).length;
+
   const threadListHtml = threads.length
     ? threads.map(t => {
         const active = t.id === state.assistantThreadId;
-        return `<div class="cmd-thread-row ${active ? 'active' : ''}">
-          <button type="button" class="cmd-thread-btn" data-action="assistant-select-thread" data-thread="${esc(t.id)}" title="${esc(t.title || 'New conversation')}">
-            <span class="cmd-thread-title">${esc(t.title || 'New conversation')}</span>
-            <span class="mono muted" style="font-size:9.5px">${Number(t.count || 0)} msg</span>
+        return `<div class="cx-chat-row ${active ? 'active' : ''}">
+          <button type="button" class="cx-chat-btn" data-action="assistant-select-thread" data-thread="${esc(t.id)}" title="${esc(t.title || 'New conversation')}">
+            <span>${esc(t.title || 'New conversation')}</span>
           </button>
-          <button type="button" class="cmd-thread-del" data-action="assistant-delete-thread" data-thread="${esc(t.id)}" title="Delete conversation" aria-label="Delete conversation">×</button>
+          <button type="button" class="cx-chat-del" data-action="assistant-delete-thread" data-thread="${esc(t.id)}" title="Delete conversation" aria-label="Delete conversation">×</button>
         </div>`;
       }).join('')
-    : '<div class="muted mono" style="padding:10px 12px;font-size:10px">No conversations yet</div>';
+    : '<div class="muted mono" style="padding:8px 10px;font-size:10px">No conversations</div>';
 
   const bodyHtml = msgs.length
-    ? msgs.map(m => {
+    ? `<div class="cx-col">${msgs.map(m => {
         if (m.role === 'owner') {
-          return `<div class="cmd-msg cmd-owner"><div class="cmd-msg-body">${esc(m.text || '')}</div></div>`;
+          return `<div class="cx-msg-user">${esc(m.text || '')}</div>`;
         }
         const receipts = Array.isArray(m.actions) ? m.actions : [];
         const recHtml = receipts.length
-          ? `<div class="cmd-receipts">${receipts.map(r => `<div class="cmd-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span class="mono">${r.ok ? '✓' : '✗'}</span><span class="mono">${esc(r.type || 'action')}</span><span class="quiet">${esc(r.summary || '')}</span></div>`).join('')}</div>`
+          ? `<div class="cx-receipts">${receipts.map(r => `<div class="cx-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✗'}</span><strong>${esc(r.type || 'action')}</strong><span>${esc(r.summary || '')}</span></div>`).join('')}</div>`
           : '';
-        return `<div class="cmd-msg cmd-assistant">
-          <div class="cmd-msg-meta"><span class="mono">${esc(modelDisplayName(m.agent || 'holt'))}</span>${m.at ? `<span class="muted mono">${fmtTime(m.at)}</span>` : ''}</div>
-          <div class="cmd-msg-body md-body">${renderMarkdown(m.text || '')}</div>
+        return `<div class="cx-msg-ai">
+          <div class="cx-msg-meta"><span>${esc(modelDisplayName(m.agent || 'holt'))}</span>${m.at ? `<span>${fmtTime(m.at)}</span>` : ''}</div>
+          <div class="cx-msg-body md-body">${renderMarkdown(m.text || '')}</div>
           ${recHtml}
         </div>`;
-      }).join('') + (state.assistantSending ? `<div class="cmd-msg cmd-assistant"><div class="cmd-msg-meta"><span class="mono">${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cmd-msg-body muted mono" style="font-size:11px">Thinking & executing controls…</div></div>` : '')
-    : `<div class="cmd-empty">
-        <div class="cmd-empty-mark">${mark}</div>
+      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cx-msg-body muted mono" style="font-size:11.5px">Thinking & executing controls…</div></div>` : ''}</div>`
+    : `<div class="cx-empty">
+        <div class="cx-empty-logo">${mark}</div>
         <h2>Holt Command</h2>
-        <p class="quiet">Cross-project control center. Ask about any project, tweak settings/limits, switch models or routing, start dev servers, edit features, or change appearance.</p>
-        <div class="cmd-chips">${chips.map(c => `<button type="button" class="cmd-chip" data-action="assistant-chip" data-prompt="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+        <p class="quiet">Full control over every project, model, limit, route, and setting from one place.</p>
+        <div class="cx-quick-grid">
+          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Give me a status overview across all projects"><strong>Status overview</strong><small>Active runs, shipped features &amp; blockers</small></button>
+          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Unlock all token limits and raise output cap to 64k"><strong>Limits &amp; output tokens</strong><small>Adjust concurrency, timeouts &amp; model caps</small></button>
+          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Start the dev server for the active project"><strong>Start dev server</strong><small>Launch preview or deploy any project</small></button>
+          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Set main area blur to 14px and panel blur to 18px"><strong>Tweak appearance</strong><small>Adjust blur, tint, or switch views live</small></button>
+        </div>
       </div>`;
 
-  return `<section class="panel cmd-shell">
-    <aside class="cmd-threads">
-      <div class="cmd-threads-head">
-        <span class="eyebrow">Chats</span>
-        <button type="button" class="small subtle" data-action="assistant-new-thread" title="New conversation">+ New</button>
+  return `<div class="cx-window">
+    <aside class="cx-rail">
+      <div class="cx-rail-top">
+        <span class="cx-brand">${mark}<span>Command</span></span>
+        <button type="button" class="cx-back" data-view="factory" title="Return to Factory">← Factory</button>
       </div>
-      <div class="cmd-threads-list">${threadListHtml}</div>
+      <button type="button" class="cx-new-btn" data-action="assistant-new-thread">
+        <span>+ New chat</span>
+      </button>
+      <div class="cx-rail-label">Conversations</div>
+      <div class="cx-rail-list">${threadListHtml}</div>
+      <div class="cx-rail-foot">
+        <div>${projects.length} project${projects.length === 1 ? '' : 's'} · ${activeWorkers} active</div>
+        <div class="truncate">${esc(state.assistantModel ? modelDisplayName(state.assistantModel) : 'auto')}</div>
+      </div>
     </aside>
-    <div class="cmd-main">
-      <div class="cmd-head">
+    <div class="cx-canvas">
+      <header class="cx-head">
+        <span class="cx-head-title">${esc(activeTitle)}</span>
         <div class="flex" style="gap:10px;align-items:center">
-          <strong style="font-size:13.5px;font-weight:550">Command</strong>
-          <span class="mono muted" style="font-size:10px">${state.project ? `active: ${esc(state.project)}` : 'all projects'}</span>
-        </div>
-        <div class="flex" style="gap:8px;align-items:center">
-          <select id="assistant-model-select" aria-label="Command model" ${models.length ? '' : 'disabled'}>
-            ${models.length ? models.map(m => `<option value="${esc(m)}" ${m === state.assistantModel ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('') : '<option value="">No models enabled</option>'}
-          </select>
+          <span class="mono muted" style="font-size:10px">scope: ${esc(scopeLabel)}</span>
           ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
         </div>
+      </header>
+      <div class="cx-stream" id="cmd-stream">${bodyHtml}</div>
+      <div class="cx-composer-zone">
+        <form class="cx-composer-box" id="assistant-form">
+          <textarea id="assistant-input" data-no-auto-mic="1" rows="2" placeholder="Ask about any project, change settings, route models, start dev servers…" ${state.assistantSending ? 'disabled' : ''}></textarea>
+          <div class="cx-composer-bar">
+            <div class="flex" style="gap:6px;align-items:center">
+              <select id="assistant-scope-select" class="cx-mini-sel" aria-label="Project scope">
+                <option value="all" ${scopeVal === 'all' ? 'selected' : ''}>All projects</option>
+                ${projects.map(p => `<option value="${esc(p)}" ${scopeVal === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+              </select>
+              <select id="assistant-model-select" class="cx-mini-sel" aria-label="Command model" ${models.length ? '' : 'disabled'}>
+                ${models.length ? models.map(m => `<option value="${esc(m)}" ${m === state.assistantModel ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('') : '<option value="">No models enabled</option>'}
+              </select>
+            </div>
+            <div class="flex" style="gap:6px;align-items:center">
+              <button type="button" class="small subtle cx-mic-inline" data-action="assistant-mic" title="Dictate with Voice API" aria-label="Dictate with Voice API">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              </button>
+              <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${state.assistantSending ? 'Working…' : 'Send'}</button>
+            </div>
+          </div>
+        </form>
+        <div class="cx-hint-line">
+          <span>Enter to send · Shift+Enter for newline</span>
+          <span>Full guarded control · zero key exposure</span>
+        </div>
       </div>
-      <div class="cmd-stream" id="cmd-stream">${bodyHtml}</div>
-      <form class="cmd-composer" id="assistant-form">
-        <textarea id="assistant-input" rows="2" placeholder="Tell Holt what to change, build, inspect, or run across any project… (Enter to send)" ${state.assistantSending ? 'disabled' : ''}></textarea>
-        <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${state.assistantSending ? 'Working…' : 'Send'}</button>
-      </form>
     </div>
-  </section>`;
+  </div>`;
 }
 
 function applyAssistantUiActions(uiActions = []) {
@@ -2400,10 +2430,11 @@ async function sendAssistantMessage(rawText) {
   const streamEl = $('#cmd-stream');
   if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
   try {
+    const targetProject = state.assistantScope && state.assistantScope !== 'all' ? state.assistantScope : (state.project || '');
     const res = await api('assistant_ask', {
       thread_id: state.assistantThreadId || '',
       question: text,
-      project: state.project || '',
+      project: targetProject,
       agent: state.assistantModel || '',
     });
     if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
@@ -2435,6 +2466,9 @@ async function sendAssistantMessage(rawText) {
 }
 
 function render(force = false) {
+  if (typeof document !== 'undefined' && document.body?.classList) {
+    document.body.classList.toggle('mode-assistant', state.view === 'assistant');
+  }
   renderNav();
   const main = $('#main');
   if (!main) return;
@@ -3409,6 +3443,55 @@ async function handleAction(el) {
     state.assistantMessages = Array.isArray(res?.messages) ? res.messages : [];
     toast('Deleted conversation.');
     render(true);
+  } else if (a === 'assistant-mic') {
+    if (!state.config?.voice?.enabled) {
+      toast('Connect a Voice API in Models → Voice & Image APIs first.');
+      state.view = 'models';
+      render(true);
+      return;
+    }
+    const ta = $('#assistant-input');
+    const btn = $('.cx-mic-inline');
+    if (!ta || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('Microphone recording is not available in this WebView.', true);
+      return;
+    }
+    if (window.__cxVoiceRec) {
+      try { window.__cxVoiceRec.stop(); } catch {}
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimePref = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
+      const rec = mimePref ? new MediaRecorder(stream, { mimeType: mimePref }) : new MediaRecorder(stream);
+      const chunks = [];
+      window.__cxVoiceRec = rec;
+      btn?.classList.add('is-recording');
+      rec.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
+      rec.onstop = async () => {
+        window.__cxVoiceRec = null;
+        stream.getTracks().forEach(t => t.stop());
+        btn?.classList.remove('is-recording');
+        try {
+          const actualMime = rec.mimeType || mimePref || 'audio/webm';
+          const ext = actualMime.includes('mp4') ? 'm4a' : actualMime.includes('ogg') ? 'ogg' : 'webm';
+          const buf = new Uint8Array(await new Blob(chunks, { type: actualMime }).arrayBuffer());
+          let bin = '';
+          for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+          const res = await api('transcribe_audio', { audio_b64: btoa(bin), filename: `recording.${ext}`, mime: actualMime });
+          const txt = String(res?.text || '').trim();
+          if (txt) {
+            ta.value = ta.value ? `${ta.value.trimEnd()} ${txt}` : txt;
+            ta.focus();
+          }
+        } catch (err) {
+          toast(String(err?.message || err), true);
+        }
+      };
+      rec.start();
+    } catch (err) {
+      toast(`Microphone error: ${err?.message || err}`, true);
+    }
   } else if (a === 'assistant-clear') {
     const res = await api('assistant_clear', { thread_id: state.assistantThreadId || '' });
     if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
@@ -4983,6 +5066,9 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
     if (e.target?.id === 'assistant-model-select') {
       state.assistantModel = e.target.value;
       try { localStorage.setItem('holt.assistant.model', state.assistantModel); } catch {}
+    } else if (e.target?.id === 'assistant-scope-select') {
+      state.assistantScope = e.target.value || 'all';
+      render(true);
     }
   });
   document.addEventListener('keydown', e => {
@@ -5008,7 +5094,7 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
     stream?.getTracks?.().forEach(t => t.stop());
   };
   const enhanceTextareaWithMic = (ta) => {
-    if (!ta || ta.dataset.voiceEnhanced || ta.readOnly || ta.disabled) return;
+    if (!ta || ta.dataset.voiceEnhanced || ta.dataset.noAutoMic || ta.readOnly || ta.disabled) return;
     if (ta.closest('.voice-ta-wrap')) return;
     ta.dataset.voiceEnhanced = '1';
     const parent = ta.parentElement;
