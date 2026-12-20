@@ -189,23 +189,55 @@ pub fn call(method: &str, params: Value) -> Result<Value> {
     call_at(&config::home()?, method, params)
 }
 pub fn call_at(home: &Path, method: &str, params: Value) -> Result<Value> {
-    let mut stream = UnixStream::connect(home.join("holt.sock"))
-        .context("start the foreman: holt foreman install")?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
-    writeln!(
-        stream,
-        "{}",
-        json!({"id":1,"method":method,"params":params})
-    )?;
-    let mut text = String::new();
-    BufReader::new(stream).read_line(&mut text)?;
-    let response: Value = serde_json::from_str(&text)?;
-    ensure!(
-        response["ok"] == true,
-        "{}",
-        response["error"].as_str().unwrap_or("API error")
+    let can_retry = matches!(
+        method,
+        "ui_snapshot"
+            | "daemon_version"
+            | "doctor"
+            | "check_update"
+            | "assistant_history"
+            | "voice_status"
+            | "image_gen_status"
+            | "export_settings"
+            | "endpoint_info"
+            | "agents_status"
     );
-    Ok(response["result"].clone())
+    let max_attempts = if can_retry { 2 } else { 1 };
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..max_attempts {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let result: Result<Value> = (|| {
+            let mut stream = UnixStream::connect(home.join("holt.sock"))
+                .context("start the foreman: holt foreman install")?;
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
+            writeln!(
+                stream,
+                "{}",
+                json!({"id":1,"method":method,"params":params})
+            )?;
+            let mut text = String::new();
+            BufReader::new(stream).read_line(&mut text)?;
+            ensure!(
+                !text.trim().is_empty(),
+                "foreman closed connection before responding (restarting?); please retry"
+            );
+            let response: Value = serde_json::from_str(&text)
+                .with_context(|| format!("invalid daemon response for {method}"))?;
+            ensure!(
+                response["ok"] == true,
+                "{}",
+                response["error"].as_str().unwrap_or("API error")
+            );
+            Ok(response["result"].clone())
+        })();
+        match result {
+            Ok(v) => return Ok(v),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("API call failed for {method}")))
 }
 /// Both prices given → a price; both blank → none. Values are USD per million tokens.
 /// Every stage a connection can be allowed to run.
