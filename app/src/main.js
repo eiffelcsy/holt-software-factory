@@ -2342,8 +2342,8 @@ function renderAssistant() {
 
   return `<div class="cx-window">
     <aside class="cx-rail">
-      <div class="cx-rail-top">
-        <span class="cx-brand">${mark}<span>Command</span></span>
+      <div class="cx-rail-top" data-tauri-drag-region>
+        <span class="cx-brand" data-tauri-drag-region>${mark}<span data-tauri-drag-region>Command</span></span>
         <button type="button" class="cx-back" data-view="factory" title="Return to Factory">← Factory</button>
       </div>
       <button type="button" class="cx-new-btn" data-action="assistant-new-thread">
@@ -2357,8 +2357,8 @@ function renderAssistant() {
       </div>
     </aside>
     <div class="cx-canvas">
-      <header class="cx-head">
-        <span class="cx-head-title">${esc(activeTitle)}</span>
+      <header class="cx-head" data-tauri-drag-region>
+        <span class="cx-head-title" data-tauri-drag-region>${esc(activeTitle)}</span>
         <div class="flex" style="gap:10px;align-items:center">
           <span class="mono muted" style="font-size:10px">scope: ${esc(scopeLabel)}</span>
           ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
