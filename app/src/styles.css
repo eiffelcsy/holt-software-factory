@@ -2594,13 +2594,59 @@ body.mode-assistant .page {
   .cx-rail { display: none; }
 }
 
+.command-launch-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  text-align: left;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+  margin-bottom: 14px;
+  overflow: hidden;
+  min-width: 0;
+  color: var(--ink);
+  cursor: pointer;
+}
+.command-launch-btn:hover {
+  border-color: var(--line);
+  background: var(--lift);
+}
+.command-launch-icon {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  flex: none;
+  color: var(--ink);
+}
+.command-launch-icon .holt-mark {
+  width: 15px;
+  height: 15px;
+}
+.command-launch-btn strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.command-launch-btn small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+}
+
 .cx-rail {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: rgba(18, 14, 10, min(0.92, calc(var(--glass-alpha, 0.62) + 0.1)));
-  backdrop-filter: blur(calc(var(--glass-blur, 14px) + 4px)) saturate(112%);
-  -webkit-backdrop-filter: blur(calc(var(--glass-blur, 14px) + 4px)) saturate(112%);
+  background: rgba(20, 16, 12, min(0.94, calc(var(--glass-alpha, 0.62) * 1.06)));
+  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   border-right: 1px solid var(--rule);
   padding: 42px 16px 16px;
 }
@@ -2783,7 +2829,9 @@ body.mode-assistant .page {
   padding: 9px 13px;
   border: 1px solid var(--rule);
   border-radius: 4px;
-  background: rgba(24, 18, 13, 0.36);
+  background: var(--panel);
+  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   font-size: 12.5px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -2898,7 +2946,7 @@ body.mode-assistant .page {
   margin: 0;
   border: 1px solid var(--rule);
   border-radius: 6px;
-  background: rgba(28, 22, 17, calc(var(--glass-alpha, 0.62) * 0.72));
+  background: var(--panel);
   backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   transition: border-color 150ms var(--holt-ease);

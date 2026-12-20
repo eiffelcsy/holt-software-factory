@@ -418,7 +418,6 @@ function renderNav() {
   const needCount = projectNeeds().length + pendingApprovalIdeas().length;
   const sections = [
     ['main-nav', [
-      ['assistant', 'Command', 'holt', ''],
       ['factory', 'Factory', 'factory', ''],
       ['next', 'Next', 'next', needCount ? `<span class="navcount amber">${needCount}</span>` : ''],
       ['runs', 'Runs', 'runs', `<span class="navcount ${activeWorkers ? 'blue' : ''}">${isPaused() ? '—' : activeWorkers}</span>`],
