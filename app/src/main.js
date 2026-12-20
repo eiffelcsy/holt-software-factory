@@ -2410,7 +2410,7 @@ function renderAssistant() {
           </div>
         </form>
         <div class="cx-hint-line">
-          <span>Enter to send · Shift+Enter for newline</span>
+          <span>Enter to send · Shift+Enter for newline · ⌘⇧M to dictate</span>
           <span>Full guarded control · zero key exposure</span>
         </div>
       </div>
@@ -5210,6 +5210,20 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
     if (e.target?.id === 'assistant-input' && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendAssistantMessage(e.target.value);
+      return;
+    }
+    // ⌘⇧M (macOS) or Ctrl+Shift+M: toggle Voice Dictation on the active chatbox.
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      const active = document.activeElement;
+      const scopedMic = active?.closest?.('.voice-ta-wrap')?.querySelector?.('.voice-mic-btn');
+      const cxMic = $('.cx-mic-inline');
+      const btn = scopedMic || cxMic || document.querySelector('.voice-mic-btn');
+      if (btn) {
+        btn.click();
+      } else {
+        toast('Focus a chatbox first to start voice dictation.');
+      }
     }
   });
 
