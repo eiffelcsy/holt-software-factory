@@ -4231,8 +4231,36 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "daemon_version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup"],
         })),
+        "doctor" => Ok(run_system_doctor(core)),
+        "diagnostics_export" => {
+            let report = build_diagnostics_bundle(core)?;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let out_path = core.home.join(format!("diagnostics-{ts}.json"));
+            records::write_atomic(&out_path, &serde_json::to_string_pretty(&report)?)?;
+            Ok(json!({ "path": out_path.display().to_string(), "summary": report["summary"] }))
+        }
+        "export_settings" => {
+            let cfg = MachineConfig::load(&core.home)?;
+            let sanitized = export_sanitized_settings(&cfg);
+            Ok(sanitized)
+        }
+        "import_settings" => {
+            let payload = p.get("settings").unwrap_or(p);
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let applied = import_sanitized_settings(&mut cfg, payload)?;
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(json!({ "applied": applied }))
+        }
         "voice_status" => {
             let cfg = MachineConfig::load(&core.home)?;
             let v = &cfg.voice;
@@ -6627,6 +6655,315 @@ fn execute_assistant_action(
     }
 }
 
+fn which_exists(bin: &str) -> bool {
+    std::process::Command::new("sh")
+        .args(["-c", &format!("command -v {bin} >/dev/null 2>&1")])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(rd) = std::fs::read_dir(path) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            } else if let Ok(m) = entry.metadata() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+fn run_system_doctor(core: &Foreman) -> Value {
+    let cfg = MachineConfig::load(&core.home).unwrap_or_default();
+    let mut checks = Vec::new();
+
+    let git_ok = which_exists("git");
+    let git_name = std::process::Command::new("git")
+        .args(["config", "--global", "user.name"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let git_email = std::process::Command::new("git")
+        .args(["config", "--global", "user.email"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    checks.push(json!({
+        "id": "git",
+        "label": "Git & identity",
+        "status": if git_ok && !git_name.is_empty() && !git_email.is_empty() { "ok" } else if git_ok { "warn" } else { "err" },
+        "detail": if !git_ok {
+            "git not found on PATH".to_string()
+        } else if git_name.is_empty() || git_email.is_empty() {
+            "git installed, set user.name and user.email".to_string()
+        } else {
+            format!("{git_name} <{git_email}>")
+        },
+        "hint": if git_name.is_empty() || git_email.is_empty() {
+            Some("git config --global user.name \"You\" && git config --global user.email \"you@example.com\"")
+        } else {
+            None
+        }
+    }));
+
+    for (bin, label, required, hint) in [
+        (
+            "agy",
+            "Antigravity CLI (agy)",
+            false,
+            "Symlink agy into ~/.local/bin/agy or add its directory to PATH",
+        ),
+        ("codex", "Codex CLI", false, "npm i -g @openai/codex"),
+        (
+            "claude",
+            "Claude Code CLI",
+            false,
+            "npm i -g @anthropic-ai/claude-code",
+        ),
+        (
+            "gh",
+            "GitHub CLI (gh)",
+            false,
+            "brew install gh && gh auth login",
+        ),
+        ("ffmpeg", "ffmpeg (video QA)", false, "brew install ffmpeg"),
+        (
+            "curl",
+            "curl (API & media)",
+            true,
+            "Install curl for OpenAI-compatible API calls",
+        ),
+    ] {
+        let ok = which_exists(bin);
+        checks.push(json!({
+            "id": bin,
+            "label": label,
+            "status": if ok { "ok" } else if required { "err" } else { "warn" },
+            "detail": if ok { "found on PATH" } else { "not found" },
+            "hint": if ok { None } else { Some(hint) }
+        }));
+    }
+
+    let enabled_count = cfg.agents.values().filter(|a| a.enabled).count();
+    checks.push(json!({
+        "id": "models",
+        "label": "Enabled models",
+        "status": if enabled_count > 0 { "ok" } else { "err" },
+        "detail": format!("{enabled_count} enabled ({} connected)", cfg.agents.len()),
+        "hint": if enabled_count == 0 { Some("Enable a CLI preset or add an API gateway in Models") } else { None }
+    }));
+
+    let home_mb = (dir_size_bytes(&core.home) as f64) / (1024.0 * 1024.0);
+    checks.push(json!({
+        "id": "disk",
+        "label": "Holt state (~/.holt)",
+        "status": if home_mb < 500.0 { "ok" } else { "warn" },
+        "detail": format!("{home_mb:.1} MB · {} project(s)", cfg.projects.len()),
+        "hint": None::<&str>
+    }));
+
+    let ok_n = checks.iter().filter(|c| c["status"] == "ok").count();
+    let warn_n = checks.iter().filter(|c| c["status"] == "warn").count();
+    let err_n = checks.iter().filter(|c| c["status"] == "err").count();
+
+    json!({
+        "checks": checks,
+        "summary": { "ok": ok_n, "warn": warn_n, "err": err_n },
+        "home_mb": (home_mb * 10.0).round() / 10.0,
+    })
+}
+
+fn export_sanitized_settings(cfg: &MachineConfig) -> Value {
+    let mut agents_out = serde_json::Map::new();
+    for (name, a) in &cfg.agents {
+        agents_out.insert(
+            name.clone(),
+            json!({
+                "enabled": a.enabled,
+                "stages": a.stages,
+                "vision": a.vision,
+                "reasoning_effort": a.reasoning_effort,
+                "context_window": a.context_window,
+                "max_output_tokens": a.max_output_tokens,
+                "max_turns": a.max_turns,
+                "models": a.models,
+                "model_overrides": a.model_overrides,
+            }),
+        );
+    }
+    json!({
+        "schema": "holt-settings-v1",
+        "autonomy": cfg.autonomy,
+        "limits": cfg.limits,
+        "accounts": cfg.accounts,
+        "hidden_models": cfg.hidden_models,
+        "agents": agents_out,
+        "image_gen": {
+            "provider": cfg.image_gen.provider,
+            "agent": cfg.image_gen.agent,
+            "base_url": cfg.image_gen.base_url,
+            "model": cfg.image_gen.model,
+            "size": cfg.image_gen.size,
+        },
+        "voice": {
+            "enabled": cfg.voice.enabled,
+            "agent": cfg.voice.agent,
+            "base_url": cfg.voice.base_url,
+            "model": cfg.voice.model,
+            "language": cfg.voice.language,
+        },
+    })
+}
+
+fn import_sanitized_settings(cfg: &mut MachineConfig, payload: &Value) -> Result<Vec<String>> {
+    let mut applied = Vec::new();
+    if let Some(lim) = payload.get("limits") {
+        if let Ok(parsed) = serde_json::from_value::<config::Limits>(lim.clone()) {
+            cfg.limits = parsed;
+            applied.push("limits".into());
+        }
+    }
+    if let Some(aut) = payload.get("autonomy") {
+        if let Ok(parsed) = serde_json::from_value::<config::Autonomy>(aut.clone()) {
+            cfg.autonomy = parsed;
+            applied.push("autonomy".into());
+        }
+    }
+    if let Some(hm) = payload.get("hidden_models") {
+        if let Ok(parsed) =
+            serde_json::from_value::<std::collections::BTreeMap<String, Vec<String>>>(hm.clone())
+        {
+            cfg.hidden_models = parsed;
+            applied.push("hidden_models".into());
+        }
+    }
+    if let Some(ig) = payload.get("image_gen").and_then(Value::as_object) {
+        if let Some(p) = ig.get("provider").and_then(Value::as_str) {
+            if matches!(p, "agy" | "api") {
+                cfg.image_gen.provider = p.to_string();
+            }
+        }
+        if let Some(v) = ig.get("agent") {
+            cfg.image_gen.agent = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(v) = ig.get("base_url") {
+            cfg.image_gen.base_url = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(v) = ig.get("model") {
+            cfg.image_gen.model = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(v) = ig.get("size") {
+            cfg.image_gen.size = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        applied.push("image_gen".into());
+    }
+    if let Some(vc) = payload.get("voice").and_then(Value::as_object) {
+        if let Some(e) = vc.get("enabled").and_then(Value::as_bool) {
+            cfg.voice.enabled = e;
+        }
+        if let Some(v) = vc.get("agent") {
+            cfg.voice.agent = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(v) = vc.get("base_url") {
+            cfg.voice.base_url = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(v) = vc.get("model") {
+            cfg.voice.model = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(v) = vc.get("language") {
+            cfg.voice.language = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        }
+        applied.push("voice".into());
+    }
+    if let Some(agents) = payload.get("agents").and_then(Value::as_object) {
+        let mut updated_any = false;
+        for (name, val) in agents {
+            if let Some(a) = cfg.agents.get_mut(name) {
+                if let Some(en) = val.get("enabled").and_then(Value::as_bool) {
+                    a.enabled = en;
+                }
+                if let Some(v) = val.get("vision") {
+                    a.vision = v.as_bool();
+                }
+                if let Some(v) = val.get("reasoning_effort") {
+                    a.reasoning_effort = v.as_str().filter(|s| !s.is_empty()).map(String::from);
+                }
+                if let Some(v) = val.get("context_window") {
+                    a.context_window = v.as_u64();
+                }
+                if let Some(v) = val.get("max_output_tokens") {
+                    a.max_output_tokens = v.as_u64();
+                }
+                if let Some(v) = val.get("max_turns") {
+                    a.max_turns = v.as_u64();
+                }
+                updated_any = true;
+            }
+        }
+        if updated_any {
+            applied.push("agents".into());
+        }
+    }
+    Ok(applied)
+}
+
+fn build_diagnostics_bundle(core: &Foreman) -> Result<Value> {
+    let cfg = MachineConfig::load(&core.home).unwrap_or_default();
+    let doctor = run_system_doctor(core);
+    let settings = export_sanitized_settings(&cfg);
+    let mut recent_runs = Vec::new();
+    let mut recent_events = Vec::new();
+    if let Ok(store) = core.store() {
+        for r in store.runs(false).unwrap_or_default().into_iter().take(40) {
+            recent_runs.push(json!({
+                "id": r.id,
+                "project": r.project,
+                "item": r.item,
+                "stage": r.stage,
+                "agent": r.agent,
+                "status": r.status,
+                "started": r.started,
+                "ended": r.ended,
+            }));
+        }
+        if let Ok(mut q) = store
+            .db
+            .prepare("SELECT at,project,run,kind,detail FROM event ORDER BY id DESC LIMIT 60")
+        {
+            if let Ok(rows) = q.query_map([], |r| {
+                Ok(json!({
+                    "at": r.get::<_, String>(0)?,
+                    "project": r.get::<_, Option<String>>(1)?,
+                    "run": r.get::<_, Option<i64>>(2)?,
+                    "kind": r.get::<_, String>(3)?,
+                    "detail": r.get::<_, Option<String>>(4)?,
+                }))
+            }) {
+                for row in rows.flatten() {
+                    recent_events.push(row);
+                }
+            }
+        }
+    }
+    Ok(json!({
+        "generated_at": crate::state::now(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "summary": doctor["summary"],
+        "doctor": doctor,
+        "settings": settings,
+        "recent_runs": recent_runs,
+        "recent_events": recent_events,
+    }))
+}
+
 #[cfg(test)]
 mod custom_endpoint_tests {
     use super::custom_endpoint;
@@ -6825,5 +7162,56 @@ mod assistant_and_media_tests {
         assert_eq!(ig["provider"], "api");
         assert_eq!(ig["model"], "gpt-image-1");
         assert_eq!(ig["size"], "1536x1024");
+    }
+
+    #[test]
+    fn doctor_diagnostics_and_settings_backup_exclude_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+
+        let doc = dispatch(&core, "doctor", &json!({})).unwrap();
+        assert!(doc["checks"].as_array().unwrap().len() >= 8);
+        assert!(doc["summary"]["ok"].is_u64());
+
+        let diag = dispatch(&core, "diagnostics_export", &json!({})).unwrap();
+        let diag_path = std::path::PathBuf::from(diag["path"].as_str().unwrap());
+        assert!(diag_path.exists());
+        let diag_text = std::fs::read_to_string(&diag_path).unwrap();
+        assert!(!diag_text.contains("secret_ref"));
+
+        let exported = dispatch(&core, "export_settings", &json!({})).unwrap();
+        assert_eq!(exported["schema"], "holt-settings-v1");
+        assert!(!exported.to_string().contains("secret_ref"));
+
+        let imp = dispatch(
+            &core,
+            "import_settings",
+            &json!({
+                "settings": {
+                    "limits": {
+                        "max_parallel_runs": 12,
+                        "verify_tries": 5,
+                        "run_max_tokens": 0,
+                        "run_timeout_seconds": 1800,
+                        "auto_escalate": true,
+                        "ask_frontier_max_calls": 2
+                    },
+                    "voice": {
+                        "enabled": true,
+                        "base_url": "http://localhost:8000/v1",
+                        "model": "whisper-1"
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        let applied = imp["applied"].as_array().unwrap();
+        assert!(applied.iter().any(|x| x == "limits"));
+        assert!(applied.iter().any(|x| x == "voice"));
+
+        let cfg = MachineConfig::load(dir.path()).unwrap();
+        assert_eq!(cfg.limits.max_parallel_runs, 12);
+        assert_eq!(cfg.limits.ask_frontier_max_calls, 2);
+        assert!(cfg.voice.enabled);
     }
 }

@@ -1988,6 +1988,13 @@ function renderModels() {
             <span class="mono quiet">${esc(getAppearanceLabel())}</span>
             <span class="mono muted">UI</span>
             <div class="model-actions"><button type="button" class="small subtle" data-action="configure-appearance">Customize</button></div>
+          </div>
+          <div class="model-row">
+            <span class="letter">D</span>
+            <div><strong>System Doctor &amp; Backup</strong><small>Check git, CLIs, models &amp; disk health; export sanitized diagnostics or backup/restore settings (keys excluded).</small></div>
+            <span class="mono muted">Preflight</span>
+            <span class="mono muted">SYS</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="open-doctor">Run checks</button></div>
           </div>`;
         })()}
       </section>
@@ -3919,6 +3926,61 @@ async function handleAction(el) {
       };
       reader.readAsDataURL(file);
     });
+  } else if (a === 'open-doctor') {
+    const res = await api('doctor', {});
+    const checks = Array.isArray(res?.checks) ? res.checks : [];
+    const sum = res?.summary || { ok: 0, warn: 0, err: 0 };
+    showModal('System Doctor & Backup', `
+      <div class="between" style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--rule);border-radius:4px">
+        <span class="mono" style="font-size:11px"><span class="green">${sum.ok} ok</span> · <span class="amber">${sum.warn} warn</span> · <span class="red">${sum.err} err</span></span>
+        <span class="mono muted" style="font-size:10.5px">State size: ${esc(String(res?.home_mb ?? 0))} MB</span>
+      </div>
+      <div class="panel" style="margin-bottom:16px">
+        ${checks.map(c => {
+          const sym = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✗';
+          const cls = c.status === 'ok' ? 'green' : c.status === 'warn' ? 'amber' : 'red';
+          return `<div class="model-row" style="padding:10px 14px">
+            <span class="mono ${cls}" style="width:18px;text-align:center;font-weight:700">${sym}</span>
+            <div><strong>${esc(c.label)}</strong><small>${esc(c.detail || '')}${c.hint ? ` — <code>${esc(c.hint)}</code>` : ''}</small></div>
+            <span></span><span></span><span></span>
+          </div>`;
+        }).join('')}
+      </div>
+      <div class="flex" style="gap:8px;flex-wrap:wrap">
+        <button type="button" class="small subtle" data-action="export-diagnostics">Export diagnostics JSON</button>
+        <button type="button" class="small subtle" data-action="export-settings">Export settings (no keys)</button>
+        <label class="small subtle" style="display:inline-flex;align-items:center;padding:4px 10px;border:1px solid var(--line);border-radius:4px;cursor:pointer;font-size:11px">
+          Import settings
+          <input type="file" id="import-settings-file" accept=".json,application/json" style="display:none">
+        </label>
+      </div>
+    `, `<button type="button" class="small ghost" data-action="open-doctor">Re-run</button><button type="button" class="primary small" data-action="close-modal">Done</button>`);
+    $('#import-settings-file')?.addEventListener('change', async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const r = await api('import_settings', { settings: parsed });
+        toast(`Imported settings: ${(r?.applied || []).join(', ') || 'none'}`);
+        $('#modal')?.close();
+        await refresh(true, true);
+      } catch (err) {
+        toast(`Import failed: ${err?.message || err}`, true);
+      }
+    });
+  } else if (a === 'export-diagnostics') {
+    const res = await api('diagnostics_export', {});
+    toast(`Saved diagnostics to ${res?.path || '~/.holt/'}`);
+  } else if (a === 'export-settings') {
+    const data = await api('export_settings', {});
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'holt-settings.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Downloaded holt-settings.json (no API keys included).');
   } else if (a === 'reset-appearance') {
     const def = { preset: 'temple', customUrl: '', panelBlur: 14, mainBlur: 8, tint: 62 };
     saveAppearance(def);
