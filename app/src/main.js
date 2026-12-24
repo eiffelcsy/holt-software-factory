@@ -2586,15 +2586,16 @@ function applyAssistantUiActions(uiActions = []) {
       const next = {
         ...cur,
         ...(ua.preset ? { preset: ua.preset } : {}),
+        ...(ua.tone === 'warm' || ua.tone === 'cool' ? { tone: ua.tone } : {}),
         ...(typeof ua.panelBlur === 'number' ? { panelBlur: ua.panelBlur } : {}),
         ...(typeof ua.mainBlur === 'number' ? { mainBlur: ua.mainBlur } : {}),
         ...(typeof ua.tint === 'number' ? { tint: ua.tint } : {}),
       };
       saveAppearance(next);
       applyAppearance(next);
+      persistAppearanceToBackend(next);
     } else if (ua.type === 'open_modal' && ua.modal) {
-      const trigger = document.querySelector(`[data-action="${ua.modal}"]`);
-      trigger?.click();
+      handleAction({ dataset: { action: ua.modal } });
     }
   }
 }

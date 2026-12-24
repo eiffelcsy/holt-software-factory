@@ -683,13 +683,23 @@ pub fn execute(
              - {{\"type\":\"move_item\",\"item\":\"M-1\",\"status\":\"planned|built|parked|rejected\"}} — change an item's status\n\
              - {{\"type\":\"delete_item\",\"item\":\"M-4\"}} — permanently delete an unwanted feature/idea and cancel its runs\n\
              - {{\"type\":\"start_run\",\"run_id\":95}} — force-start a queued run immediately\n\
+             - {{\"type\":\"retry_run\",\"run_id\":95,\"note\":\"optional guidance\"}} — safely restart a failed, stalled, needs_owner, or cancelled run (validates item & clears stale branch refs automatically)\n\
              - {{\"type\":\"stop_run\",\"run_id\":106}} — stop an active or stuck run\n\
              - {{\"type\":\"delete_run\",\"run_id\":106}} — delete a failed/cancelled/duplicate run record\n\
-             - {{\"type\":\"retry_need\",\"need_id\":22}} — retry a failed Needs-you card\n\
+             - {{\"type\":\"retry_need\",\"need_id\":22}} — retry a failed/stalled/conflict Needs-you card atomically\n\
              - {{\"type\":\"park_need\",\"need_id\":22}} — park/dismiss a failed Needs-you card\n\
              - {{\"type\":\"revamp_app\",\"request\":\"Full revamp instructions\"}} — regenerate blueprint, UI spec, and revamp phases\n\
              - {{\"type\":\"propose_wave\"}} — trigger the 4-lens next-wave critic\n\
              - {{\"type\":\"pause_project\"}} / {{\"type\":\"resume_project\"}} — pause or resume autonomous work\n\
+             - {{\"type\":\"update_direction\",\"content\":\"Full markdown for .factory/direction.md\",\"approve\":true}} — edit and optionally approve the project Direction\n\
+             - {{\"type\":\"update_brief\",\"content\":\"Full markdown for .factory/brief.md\"}} — update the project brief\n\
+             - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"daily_spend_cap_usd\":null,\"circuit_breaker_failures\":3,\"auto_escalate\":true,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}} — edit machine limits, daily spend cap, and circuit breaker\n\
+             - {{\"type\":\"unlock_all_limits\"}} — remove token/reserve/cap bottlenecks across all accounts\n\
+             - {{\"type\":\"set_autonomy\",\"autonomy\":\"split|full\"}} — switch Split vs Full autonomy mode\n\
+             - {{\"type\":\"set_safety\",\"block_destructive_commands\":true,\"sandbox_workers\":false,\"extra_blocked_patterns\":[]}} — configure worker guardrails & macOS sandbox-exec\n\
+             - {{\"type\":\"set_notifications\",\"enabled\":true,\"on_needs_you\":true,\"on_stalled\":true,\"on_failed\":true,\"on_merged\":false,\"quiet_start_hour\":22,\"quiet_end_hour\":8}} — configure desktop alerts & Quiet Hours\n\
+             - {{\"type\":\"update_model_settings\",\"name\":\"agent_name\",\"model_id\":\"optional\",\"vision\":true,\"reasoning_effort\":\"auto|none|low|medium|high|xhigh\",\"context_window\":128000,\"max_output_tokens\":64000,\"max_turns\":60}} — tune per-model or gateway limits\n\
+             - {{\"type\":\"cleanup_health\"}} — prune stale worktrees, old diagnostics/logs, and compact SQLite\n\
              - {{\"type\":\"start_dev_server\"}} — start the project's local dev server\n\
              - {{\"type\":\"open_browser\"}} — start the project's dev server (if needed) and open it in the user's browser\n\
              - {{\"type\":\"browser_test\",\"viewport\":\"1280,800\",\"actions\":[{{\"type\":\"click\",\"selector\":\"#btn-new\"}},{{\"type\":\"type\",\"selector\":\"#f-title\",\"text\":\"Hi\"}},{{\"type\":\"reload\"}},{{\"type\":\"assert_text\",\"contains\":\"Hi\"}}]}} — interactive headless Chrome computer-use test (click/type/press/drag/reload/wait/assert_exists/assert_text/assert_count/assert_no_overflow/eval/screenshot + checks JS console errors, failed HTTP requests, and horizontal overflow)\n\
@@ -1956,6 +1966,25 @@ fn execute_one_copilot_action(
             core.notify();
             Ok(format!("Stopped run #{run_id}"))
         }
+        "retry_run" | "restart_run" => {
+            let run_id = act["run_id"]
+                .as_i64()
+                .or_else(|| act["id"].as_i64())
+                .context("run_id required")?;
+            let note = act["note"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            super::owner::requeue(
+                core,
+                run_id,
+                note.unwrap_or("Copilot retry"),
+                "copilot retry",
+                note,
+            )?;
+            core.notify();
+            Ok(format!("Restarted run #{run_id}"))
+        }
         "retry_need" | "park_need" => {
             let need_id = act["need_id"]
                 .as_i64()
@@ -1975,18 +2004,32 @@ fn execute_one_copilot_action(
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let (_nkind, item, step, payload_str) = row.context("open need not found")?;
+            let (nkind, item, step, payload_str) = row.context("open need not found")?;
             let payload: Value = serde_json::from_str(&payload_str).unwrap_or(Value::Null);
-            store.db.execute(
-                "UPDATE needs_you SET answered_at=?2, answer=?3 WHERE id=?1",
-                params![need_id, crate::state::now(), choice],
-            )?;
             drop(store);
+            // Execute the retry/requeue FIRST so a failed retry never closes the open need card.
             if choice == "retry" {
-                if let Some(run_id) = payload["run"].as_i64() {
-                    super::owner::requeue(core, run_id, "Copilot retry", "copilot retry", None)?;
+                if nkind == "circuit_breaker" {
+                    core.store()?.db.execute(
+                        "UPDATE project SET paused=0,paused_until=NULL WHERE name=?1",
+                        [project],
+                    )?;
+                } else if let Some(run_id) = payload["run"].as_i64() {
+                    let retry_note = (nkind == "conflict").then(|| {
+                        let target = payload["target"].as_str().unwrap_or("main");
+                        format!("Rebase onto `{target}`, resolve all merge conflicts cleanly, re-run checks, and finish.")
+                    });
+                    super::owner::requeue(
+                        core,
+                        run_id,
+                        "Copilot retry",
+                        "copilot retry",
+                        retry_note.as_deref(),
+                    )?;
                 } else if let Some(it) = item.as_deref() {
                     let _ = enqueue_owner(core, project, it, "plan", &json!({}));
+                } else {
+                    anyhow::bail!("need #{need_id} has no linked run or item to retry");
                 }
             } else if let (Some(it), Some(_)) = (item.as_deref(), step) {
                 let lock = core.repo_lock(project)?;
@@ -2008,6 +2051,10 @@ fn execute_one_copilot_action(
                     }
                 }
             }
+            core.store()?.db.execute(
+                "UPDATE needs_you SET answered_at=?2, answer=?3 WHERE id=?1",
+                params![need_id, crate::state::now(), choice],
+            )?;
             core.notify();
             Ok(format!("Resolved need #{need_id} ({choice})"))
         }
@@ -2594,6 +2641,272 @@ fn execute_one_copilot_action(
             );
             core.notify();
             Ok("Updated project workflow settings".into())
+        }
+        "update_direction" => {
+            let content = act["content"]
+                .as_str()
+                .or_else(|| act["text"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("direction content required")?;
+            let approve = act["approve"].as_bool().unwrap_or(true);
+            let lock = core.repo_lock(project)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            super::owner::clean_main(repo)?;
+            records::write_atomic(&repo.join(".factory/direction.md"), content)?;
+            if approve {
+                core.store()?.db.execute(
+                    "UPDATE project SET approved_direction=?2 WHERE name=?1",
+                    params![project, content],
+                )?;
+            }
+            let _ = super::run::commit(
+                repo,
+                "Copilot: update direction.md",
+                &[".factory/direction.md"],
+            );
+            core.notify();
+            Ok(if approve {
+                "Updated & approved .factory/direction.md".into()
+            } else {
+                "Updated .factory/direction.md (draft)".into()
+            })
+        }
+        "update_brief" => {
+            let content = act["content"]
+                .as_str()
+                .or_else(|| act["text"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("brief content required")?;
+            let lock = core.repo_lock(project)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            super::owner::clean_main(repo)?;
+            records::write_atomic(&repo.join(".factory/brief.md"), content)?;
+            let _ = super::run::commit(repo, "Copilot: update brief.md", &[".factory/brief.md"]);
+            core.notify();
+            Ok("Updated .factory/brief.md".into())
+        }
+        "set_limit" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let mut changed = Vec::new();
+            if let Some(v) = act["max_parallel_runs"].as_u64() {
+                cfg.limits.max_parallel_runs = (v as usize).clamp(1, 32);
+                changed.push(format!(
+                    "max_parallel_runs={}",
+                    cfg.limits.max_parallel_runs
+                ));
+            }
+            if let Some(v) = act["run_max_tokens"].as_u64() {
+                cfg.limits.run_max_tokens = v;
+                changed.push(format!("run_max_tokens={v}"));
+            }
+            if let Some(v) = act["run_timeout_seconds"].as_u64() {
+                cfg.limits.run_timeout_seconds = v.max(60);
+                changed.push(format!(
+                    "run_timeout_seconds={}",
+                    cfg.limits.run_timeout_seconds
+                ));
+            }
+            if let Some(v) = act["verify_tries"].as_u64() {
+                cfg.limits.verify_tries = (v as u32).clamp(1, 20);
+                changed.push(format!("verify_tries={}", cfg.limits.verify_tries));
+            }
+            if act.get("daily_spend_cap_usd").is_some() {
+                cfg.limits.daily_spend_cap_usd = act["daily_spend_cap_usd"]
+                    .as_f64()
+                    .filter(|&n| n.is_finite() && n > 0.0);
+                changed.push(format!(
+                    "daily_spend_cap_usd={:?}",
+                    cfg.limits.daily_spend_cap_usd
+                ));
+            }
+            if let Some(v) = act["circuit_breaker_failures"].as_u64() {
+                cfg.limits.circuit_breaker_failures = (v as u32).min(20);
+                changed.push(format!(
+                    "circuit_breaker_failures={}",
+                    cfg.limits.circuit_breaker_failures
+                ));
+            }
+            if let Some(v) = act["auto_escalate"].as_bool() {
+                cfg.limits.auto_escalate = v;
+                changed.push(format!("auto_escalate={v}"));
+            }
+            if let Some(v) = act["ask_frontier_max_calls"].as_u64() {
+                cfg.limits.ask_frontier_max_calls = (v as u32).clamp(0, 20);
+                changed.push(format!(
+                    "ask_frontier_max_calls={}",
+                    cfg.limits.ask_frontier_max_calls
+                ));
+            }
+            if let Some(v) = act["ask_frontier_agent"].as_str() {
+                let t = v.trim();
+                cfg.limits.ask_frontier_agent =
+                    (!t.is_empty() && t != "auto").then(|| t.to_string());
+                changed.push(format!(
+                    "ask_frontier_agent={}",
+                    if t.is_empty() { "auto" } else { t }
+                ));
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(if changed.is_empty() {
+                "No limit fields provided".into()
+            } else {
+                format!("Updated limits: {}", changed.join(", "))
+            })
+        }
+        "unlock_all_limits" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            cfg.limits.max_parallel_runs = cfg.limits.max_parallel_runs.max(8);
+            cfg.limits.run_max_tokens = 0;
+            cfg.limits.run_timeout_seconds = cfg.limits.run_timeout_seconds.max(3600);
+            cfg.limits.verify_tries = cfg.limits.verify_tries.max(4);
+            for acc in cfg.accounts.values_mut() {
+                acc.reserve = 0.0;
+                acc.monthly_cap_usd = None;
+                for w in &acc.windows {
+                    acc.guess.insert(w.clone(), 1_000_000_000_000.0);
+                }
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok("Unlocked all limits and account reserves".into())
+        }
+        "set_autonomy" => {
+            let mode = act["autonomy"].as_str().unwrap_or("split");
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            cfg.autonomy = if mode == "full" {
+                crate::config::Autonomy::Full
+            } else {
+                crate::config::Autonomy::Split
+            };
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(format!("Set autonomy to {mode}"))
+        }
+        "set_safety" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if let Some(b) = act["block_destructive_commands"].as_bool() {
+                cfg.safety.block_destructive_commands = b;
+            }
+            if let Some(b) = act["sandbox_workers"].as_bool() {
+                cfg.safety.sandbox_workers = b;
+            }
+            if let Some(arr) = act["extra_blocked_patterns"].as_array() {
+                cfg.safety.extra_blocked_patterns = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok("Updated safety & guardrail settings".into())
+        }
+        "set_notifications" => {
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if let Some(b) = act["enabled"].as_bool() {
+                cfg.notifications.enabled = b;
+            }
+            if let Some(b) = act["on_needs_you"].as_bool() {
+                cfg.notifications.on_needs_you = b;
+            }
+            if let Some(b) = act["on_stalled"].as_bool() {
+                cfg.notifications.on_stalled = b;
+            }
+            if let Some(b) = act["on_failed"].as_bool() {
+                cfg.notifications.on_failed = b;
+            }
+            if let Some(b) = act["on_merged"].as_bool() {
+                cfg.notifications.on_merged = b;
+            }
+            if act.get("quiet_start_hour").is_some() {
+                cfg.notifications.quiet_start_hour =
+                    act["quiet_start_hour"].as_u64().map(|n| (n as u8) % 24);
+            }
+            if act.get("quiet_end_hour").is_some() {
+                cfg.notifications.quiet_end_hour =
+                    act["quiet_end_hour"].as_u64().map(|n| (n as u8) % 24);
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok("Updated notification settings".into())
+        }
+        "update_model_settings" => {
+            let name = act["name"]
+                .as_str()
+                .or_else(|| act["agent"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("agent name required")?;
+            let lock = core.repo_lock("@machine")?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            let agent = cfg.agents.get_mut(name).context("unknown model/agent")?;
+            let model_id = act["model_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(mid) = model_id {
+                let ovr = agent.model_overrides.entry(mid.to_string()).or_default();
+                if let Some(v) = act["vision"].as_bool() {
+                    ovr.vision = Some(v);
+                }
+                if let Some(e) = act["reasoning_effort"].as_str() {
+                    ovr.reasoning_effort = (e != "auto" && !e.is_empty()).then(|| e.to_string());
+                }
+                if let Some(c) = act["context_window"].as_u64() {
+                    ovr.context_window = (c > 0).then_some(c);
+                }
+                if let Some(m) = act["max_output_tokens"].as_u64() {
+                    ovr.max_output_tokens = (m > 0).then_some(m);
+                }
+                if let Some(t) = act["max_turns"].as_u64() {
+                    ovr.max_turns = (t > 0).then_some(t);
+                }
+            } else {
+                if let Some(v) = act["vision"].as_bool() {
+                    agent.vision = Some(v);
+                }
+                if let Some(e) = act["reasoning_effort"].as_str() {
+                    agent.reasoning_effort = (e != "auto" && !e.is_empty()).then(|| e.to_string());
+                }
+                if let Some(c) = act["context_window"].as_u64() {
+                    agent.context_window = (c > 0).then_some(c);
+                }
+                if let Some(m) = act["max_output_tokens"].as_u64() {
+                    agent.max_output_tokens = (m > 0).then_some(m);
+                }
+                if let Some(t) = act["max_turns"].as_u64() {
+                    agent.max_turns = (t > 0).then_some(t);
+                }
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(format!("Updated settings for `{name}`"))
+        }
+        "cleanup_health" => {
+            let store = core.store()?;
+            let (rot, pru) = super::schedule::rotate_logs_and_prune_db(&core.home, &store, 30)?;
+            let _ = store
+                .db
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+            Ok(format!(
+                "Rotated {rot} log(s) and pruned {pru} old event(s)"
+            ))
         }
         "redo_kickoff" => {
             let pitch = act["pitch"]

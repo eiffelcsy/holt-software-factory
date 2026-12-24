@@ -6364,24 +6364,61 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
             })
             .take(25)
         {
+            let recent_events: Vec<String> = if matches!(
+                r.status.as_str(),
+                "failed" | "needs_owner" | "waiting_review"
+            ) {
+                store
+                    .db
+                    .prepare("SELECT kind, detail FROM event WHERE run=?1 ORDER BY id DESC LIMIT 5")
+                    .ok()
+                    .and_then(|mut q| {
+                        q.query_map([r.id], |row| {
+                            Ok(format!(
+                                "{}: {}",
+                                row.get::<_, String>(0)?,
+                                row.get::<_, Option<String>>(1)?.unwrap_or_default()
+                            ))
+                        })
+                        .ok()
+                        .map(|rows| {
+                            rows.flatten()
+                                .map(|s| s.chars().take(240).collect())
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             active_runs_summary.push(json!({
                 "id": r.id,
                 "project": r.project,
                 "item": r.item,
+                "step": r.step,
                 "stage": r.stage,
                 "status": r.status,
                 "agent": r.agent,
+                "branch": r.branch,
+                "tries": r.tries,
+                "summary": r.summary.as_deref().map(|s| s.chars().take(240).collect::<String>()),
+                "recent_events": recent_events,
             }));
         }
         if let Ok(mut q) = store.db.prepare(
-            "SELECT id,project,kind,item FROM needs_you WHERE answered_at IS NULL ORDER BY id LIMIT 15",
+            "SELECT id,project,kind,item,step,payload FROM needs_you WHERE answered_at IS NULL ORDER BY id LIMIT 20",
         ) {
             if let Ok(rows) = q.query_map([], |r| {
+                let raw_payload: String = r.get(5)?;
+                let payload_val: Value =
+                    serde_json::from_str(&raw_payload).unwrap_or(Value::Null);
                 Ok(json!({
                     "id": r.get::<_, i64>(0)?,
                     "project": r.get::<_, String>(1)?,
                     "kind": r.get::<_, String>(2)?,
                     "item": r.get::<_, Option<String>>(3)?,
+                    "step": r.get::<_, Option<u32>>(4)?,
+                    "payload": payload_val,
                 }))
             }) {
                 for row in rows.flatten() {
@@ -6391,6 +6428,13 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
         }
         for (name, proj) in &cfg.projects {
             let p_path = PathBuf::from(&proj.path);
+            let is_active = active_project == Some(name.as_str());
+            let paused: bool = store
+                .db
+                .query_row("SELECT paused FROM project WHERE name=?1", [name], |r| {
+                    r.get::<_, i64>(0).map(|v| v != 0)
+                })
+                .unwrap_or(false);
             let items: Vec<Value> = records::item::load(&p_path)
                 .unwrap_or_default()
                 .into_iter()
@@ -6404,27 +6448,52 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
                     })
                 })
                 .collect();
-            let routes = config::ProjectConfig::load(&p_path)
-                .ok()
+            let pcfg = config::ProjectConfig::load(&p_path).ok();
+            let routes = pcfg
+                .as_ref()
                 .map(|pc| {
                     let map: serde_json::Map<String, Value> = pc
                         .route
-                        .into_iter()
+                        .iter()
                         .filter_map(|(k, v)| match v {
-                            config::AgentRoute::Agents(list) => Some((k, json!(list))),
+                            config::AgentRoute::Agents(list) => Some((k.clone(), json!(list))),
                             _ => None,
                         })
                         .collect();
                     Value::Object(map)
                 })
                 .unwrap_or(json!({}));
-            projects_summary.push(json!({
+            let workflow = pcfg.as_ref().map(|pc| {
+                json!({
+                    "profile": pc.workflow.profile,
+                    "default_recipe": pc.workflow.default_recipe,
+                    "review_failure_policy": pc.workflow.review_failure_policy,
+                    "target_branch": config::target_branch(&p_path),
+                })
+            });
+            let mut proj_json = json!({
                 "name": name,
                 "path": proj.path,
-                "is_active": active_project == Some(name.as_str()),
+                "paused": paused,
+                "is_active": is_active,
                 "items": items,
                 "routes": routes,
-            }));
+                "workflow": workflow,
+            });
+            if is_active {
+                if let Some(obj) = proj_json.as_object_mut() {
+                    if let Ok(d) = std::fs::read_to_string(p_path.join(".factory/direction.md")) {
+                        obj.insert("direction_excerpt".into(), json!(head(&d, 2500)));
+                    }
+                    if let Ok(b) = std::fs::read_to_string(p_path.join(".factory/brief.md")) {
+                        obj.insert("brief_excerpt".into(), json!(head(&b, 1800)));
+                    }
+                    if let Ok(m) = std::fs::read_to_string(p_path.join(".factory/memory.md")) {
+                        obj.insert("memory_excerpt".into(), json!(head(&m, 1200)));
+                    }
+                }
+            }
+            projects_summary.push(proj_json);
         }
     }
     let agents_summary: serde_json::Map<String, Value> = cfg
@@ -6480,6 +6549,10 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
             "model": cfg.voice.model,
             "language": cfg.voice.language,
         },
+        "appearance": cfg.appearance,
+        "safety": cfg.safety,
+        "notifications": cfg.notifications,
+        "health": run_health_scan(core).unwrap_or_else(|_| json!({})),
         "agents": agents_summary,
         "accounts": accounts_summary,
         "projects": projects_summary,
@@ -6497,17 +6570,25 @@ fn assistant_system_prompt(snapshot: &Value) -> String {
          Respond ONLY with a valid JSON object (no surrounding prose):\n\
          {{\"reply\":\"Concise GitHub-flavored Markdown reply\",\"actions\":[...],\"ui_actions\":[...]}}\n\n\
          Available `actions` objects (include `\"project\":\"<name>\"` when targeting a specific project; defaults to active_project):\n\
-         - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"auto_escalate\":true,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
+         - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"daily_spend_cap_usd\":null,\"circuit_breaker_failures\":3,\"auto_escalate\":true,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
          - {{\"type\":\"unlock_all_limits\"}}\n\
          - {{\"type\":\"set_autonomy\",\"autonomy\":\"split|full\"}}\n\
+         - {{\"type\":\"set_safety\",\"block_destructive_commands\":true,\"sandbox_workers\":false,\"extra_blocked_patterns\":[]}}\n\
+         - {{\"type\":\"set_notifications\",\"enabled\":true,\"on_needs_you\":true,\"on_stalled\":true,\"on_failed\":true,\"on_merged\":false,\"quiet_start_hour\":22,\"quiet_end_hour\":8}}\n\
          - {{\"type\":\"toggle_model\",\"name\":\"agent_name\",\"enabled\":true}}\n\
+         - {{\"type\":\"add_custom_model\",\"name\":\"my-endpoint\",\"base_url\":\"http://localhost:11434/v1\",\"model\":\"llama3:8b\",\"enabled_models\":[\"llama3:8b\"]}}\n\
+         - {{\"type\":\"remove_custom_model\",\"name\":\"my-endpoint\"}}\n\
          - {{\"type\":\"update_model_settings\",\"name\":\"gateway_or_agent\",\"model_id\":\"optional_submodel\",\"vision\":true,\"reasoning_effort\":\"auto|none|low|medium|high|xhigh\",\"context_window\":128000,\"max_output_tokens\":64000,\"max_turns\":60}}\n\
          - {{\"type\":\"set_account_limits\",\"name\":\"account_name\",\"reserve\":0.0,\"monthly_cap_usd\":null,\"window_budget\":1000000000000}}\n\
          - {{\"type\":\"set_project_route\",\"project\":\"name\",\"stage\":\"kickoff|plan|ui_build|build|review|research\",\"chain\":[\"model1\",\"model2\"]}}\n\
+         - {{\"type\":\"set_project_workflow\",\"project\":\"name\",\"profile\":\"auto|web|rust|node|python\",\"default_recipe\":\"fast|thorough|bug\",\"review_failure_policy\":\"retry_keep_code|retry_fresh\"}}\n\
+         - {{\"type\":\"update_direction\",\"project\":\"name\",\"content\":\"Full markdown for .factory/direction.md\",\"approve\":true}}\n\
+         - {{\"type\":\"update_brief\",\"project\":\"name\",\"content\":\"Full markdown for .factory/brief.md\"}}\n\
          - {{\"type\":\"set_voice_config\",\"enabled\":true,\"agent\":\"\",\"base_url\":\"https://api.openai.com/v1\",\"model\":\"whisper-1\",\"language\":\"\"}}\n\
          - {{\"type\":\"set_image_gen_config\",\"provider\":\"agy|api\",\"agent\":\"\",\"base_url\":\"\",\"model\":\"gpt-image-1\",\"size\":\"1024x1024\"}}\n\
          - {{\"type\":\"pause_project\",\"project\":\"name\"}} / {{\"type\":\"resume_project\",\"project\":\"name\"}}\n\
-         - {{\"type\":\"create_project\",\"name\":\"slug\",\"path\":\"/abs/path\",\"pitch\":\"App description\"}}\n\
+         - {{\"type\":\"create_project\",\"name\":\"slug\",\"path\":\"~/Documents/slug\",\"pitch\":\"App description\",\"kickoff_model\":\"\",\"ui_build_model\":\"\",\"build_model\":\"\"}}\n\
+         - {{\"type\":\"remove_project\",\"project\":\"name\",\"delete_files\":false}}\n\
          - {{\"type\":\"add_idea\",\"project\":\"name\",\"title\":\"...\",\"body\":\"...\"}}\n\
          - {{\"type\":\"approve_idea\",\"project\":\"name\",\"id\":\"S-4\"}}\n\
          - {{\"type\":\"drop_item\",\"project\":\"name\",\"id\":\"S-4\"}}\n\
@@ -6515,19 +6596,25 @@ fn assistant_system_prompt(snapshot: &Value) -> String {
          - {{\"type\":\"move_item\",\"project\":\"name\",\"id\":\"S-4\",\"status\":\"planned|built|parked|rejected\"}}\n\
          - {{\"type\":\"create_and_build\",\"project\":\"name\",\"title\":\"...\",\"body\":\"...\"}}\n\
          - {{\"type\":\"tweak_item\",\"project\":\"name\",\"id\":\"S-3\",\"note\":\"Exact change\"}}\n\
+         - {{\"type\":\"complete_step\",\"project\":\"name\",\"item\":\"S-3\",\"step\":1}}\n\
+         - {{\"type\":\"unblock_item\",\"project\":\"name\",\"item\":\"S-3\"}}\n\
          - {{\"type\":\"propose_wave\",\"project\":\"name\"}}\n\
-         - {{\"type\":\"start_run\",\"id\":12}} / {{\"type\":\"stop_run\",\"id\":12}} / {{\"type\":\"delete_run\",\"id\":12}}\n\
+         - {{\"type\":\"redo_kickoff\",\"project\":\"name\",\"pitch\":\"Updated app pitch\"}}\n\
+         - {{\"type\":\"start_run\",\"id\":12}} / {{\"type\":\"retry_run\",\"id\":12,\"note\":\"optional\"}} / {{\"type\":\"stop_run\",\"id\":12}} / {{\"type\":\"delete_run\",\"id\":12}}\n\
+         - {{\"type\":\"get_run_log\",\"id\":12}} — inspect recent events, work log, and diff stat for troubleshooting a run\n\
          - {{\"type\":\"retry_need\",\"id\":5}} / {{\"type\":\"park_need\",\"id\":5}}\n\
+         - {{\"type\":\"health_scan\"}} / {{\"type\":\"cleanup_health\"}} / {{\"type\":\"run_doctor\"}} / {{\"type\":\"check_update\"}} / {{\"type\":\"apply_update\"}}\n\
+         - {{\"type\":\"set_target_branch\",\"project\":\"name\",\"branch\":\"feat/my-branch\"}} / {{\"type\":\"git_push\",\"project\":\"name\"}} / {{\"type\":\"create_pr\",\"project\":\"name\",\"title\":\"...\",\"body\":\"auto\"}}\n\
          - {{\"type\":\"start_dev_server\",\"project\":\"name\"}} / {{\"type\":\"stop_dev_server\",\"project\":\"name\"}} / {{\"type\":\"open_browser\",\"project\":\"name\"}}\n\
          - {{\"type\":\"deploy\",\"project\":\"name\",\"provider\":\"auto\",\"prod\":false}}\n\
          - {{\"type\":\"provision_db\",\"project\":\"name\",\"provider\":\"neon|supabase|postgres\"}}\n\
          - {{\"type\":\"run_command\",\"project\":\"name\",\"command\":\"npm test\",\"label\":\"Run tests\"}}\n\
          - {{\"type\":\"save_memory\",\"project\":\"name\",\"note\":\"Durable preference\"}}\n\n\
          Available `ui_actions` objects (applied immediately in the UI):\n\
-         - {{\"type\":\"switch_view\",\"view\":\"assistant|factory|next|runs|usage|direction|workflow|models|routing\"}}\n\
+         - {{\"type\":\"switch_view\",\"view\":\"assistant|factory|next|runs|usage|direction|workflow|models|routing|settings\"}}\n\
          - {{\"type\":\"switch_project\",\"project\":\"name\"}}\n\
-         - {{\"type\":\"set_appearance\",\"preset\":\"temple|stone|umber|solid\",\"panelBlur\":14,\"mainBlur\":8,\"tint\":62}}\n\
-         - {{\"type\":\"open_modal\",\"modal\":\"configure-appearance|configure-voice|configure-image-gen\"}}\n\n\
+         - {{\"type\":\"set_appearance\",\"preset\":\"temple|stone|umber|solid\",\"tone\":\"warm|cool\",\"panelBlur\":14,\"mainBlur\":8,\"tint\":62}}\n\
+         - {{\"type\":\"open_modal\",\"modal\":\"configure-appearance|configure-voice|configure-image-gen|configure-safety|configure-budget|configure-notifications|open-doctor\"}}\n\n\\
          Live Holt State Snapshot:\n{}",
         serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| "{}".into())
     )
@@ -6791,6 +6878,26 @@ fn execute_assistant_action(
                     cfg.limits.ask_frontier_max_calls
                 ));
             }
+            if let Some(v) = action["daily_spend_cap_usd"].as_f64() {
+                cfg.limits.daily_spend_cap_usd = (v.is_finite() && v > 0.0).then_some(v);
+                changed.push(format!(
+                    "daily_spend_cap_usd={:?}",
+                    cfg.limits.daily_spend_cap_usd
+                ));
+            } else if action
+                .get("daily_spend_cap_usd")
+                .is_some_and(Value::is_null)
+            {
+                cfg.limits.daily_spend_cap_usd = None;
+                changed.push("daily_spend_cap_usd=none".into());
+            }
+            if let Some(v) = action["circuit_breaker_failures"].as_u64() {
+                cfg.limits.circuit_breaker_failures = (v as u32).min(20);
+                changed.push(format!(
+                    "circuit_breaker_failures={}",
+                    cfg.limits.circuit_breaker_failures
+                ));
+            }
             if let Some(v) = action["ask_frontier_agent"].as_str() {
                 let t = v.trim();
                 cfg.limits.ask_frontier_agent = if t.is_empty() || t == "auto" {
@@ -6846,7 +6953,10 @@ fn execute_assistant_action(
             Ok(format!("autonomy={mode}"))
         }
         "toggle_model" => {
-            let name = required(action, "name")?;
+            let name = action["name"]
+                .as_str()
+                .or_else(|| action["agent"].as_str())
+                .context("model name required")?;
             let enabled = action["enabled"].as_bool().unwrap_or(true);
             dispatch(
                 core,
@@ -6855,8 +6965,33 @@ fn execute_assistant_action(
             )?;
             Ok(format!("{name} enabled={enabled}"))
         }
+        "add_custom_model" => {
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+                if !obj.contains_key("base_url") {
+                    anyhow::bail!("base_url required for add_custom_model");
+                }
+            }
+            let r = dispatch(core, "add_custom_model", &params)?;
+            Ok(format!(
+                "connected custom model `{}`",
+                r["name"].as_str().unwrap_or("endpoint")
+            ))
+        }
+        "remove_custom_model" | "remove_connection" => {
+            let name = action["name"]
+                .as_str()
+                .or_else(|| action["agent"].as_str())
+                .context("connection name required")?;
+            dispatch(core, "remove_custom_model", &json!({ "name": name }))?;
+            Ok(format!("removed connection `{name}`"))
+        }
         "update_model_settings" => {
-            let name = required(action, "name")?;
+            let name = action["name"]
+                .as_str()
+                .or_else(|| action["agent"].as_str())
+                .context("model/agent name required")?;
             let mut params = action.clone();
             if let Some(obj) = params.as_object_mut() {
                 obj.remove("type");
@@ -6864,6 +6999,281 @@ fn execute_assistant_action(
             }
             dispatch(core, "update_connection", &params)?;
             Ok(format!("updated settings for {name}"))
+        }
+        "set_safety" => {
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+            }
+            dispatch(core, "save_safety_config", &params)?;
+            Ok("safety & guardrail settings updated".into())
+        }
+        "set_notifications" => {
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+            }
+            dispatch(core, "save_notifications_config", &params)?;
+            Ok("notification settings updated".into())
+        }
+        "set_project_workflow" | "set_workflow" => {
+            let p = require_proj()?;
+            let mut params = action.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+                obj.insert("project".into(), json!(p));
+                if let Some(r) = obj.remove("recipe") {
+                    obj.entry("default_recipe".to_string()).or_insert(r);
+                }
+            }
+            dispatch(core, "set_project_workflow", &params)?;
+            Ok(format!("updated workflow for {p}"))
+        }
+        "update_direction" => {
+            let p = require_proj()?;
+            let content = action["content"]
+                .as_str()
+                .or_else(|| action["text"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("direction content required")?;
+            let approve = action["approve"].as_bool().unwrap_or(true);
+            let proj_path = core.store()?.project_path(&p)?;
+            let lock = core.repo_lock(&p)?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&proj_path)?;
+            records::write_atomic(&proj_path.join(".factory/direction.md"), content)?;
+            if approve {
+                core.store()?.db.execute(
+                    "UPDATE project SET approved_direction=?2 WHERE name=?1",
+                    params![p, content],
+                )?;
+            }
+            let _ = foreman::run::commit(
+                &proj_path,
+                "Command: update direction.md",
+                &[".factory/direction.md"],
+            );
+            core.notify();
+            Ok(if approve {
+                format!("updated & approved direction for {p}")
+            } else {
+                format!("updated draft direction for {p}")
+            })
+        }
+        "update_brief" => {
+            let p = require_proj()?;
+            let content = action["content"]
+                .as_str()
+                .or_else(|| action["text"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("brief content required")?;
+            let proj_path = core.store()?.project_path(&p)?;
+            let lock = core.repo_lock(&p)?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&proj_path)?;
+            records::write_atomic(&proj_path.join(".factory/brief.md"), content)?;
+            let _ = foreman::run::commit(
+                &proj_path,
+                "Command: update brief.md",
+                &[".factory/brief.md"],
+            );
+            core.notify();
+            Ok(format!("updated brief for {p}"))
+        }
+        "create_project" => {
+            let raw_name = required(action, "name")?.trim();
+            let slug: String = raw_name
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let path = action["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("~/Documents/{slug}"));
+            let r = dispatch(
+                core,
+                "bootstrap_new_project",
+                &json!({
+                    "name": slug,
+                    "path": path,
+                    "pitch": action["pitch"].as_str().unwrap_or(raw_name),
+                    "kickoff_model": action["kickoff_model"].as_str().unwrap_or(""),
+                    "ui_build_model": action["ui_build_model"].as_str().unwrap_or(""),
+                    "build_model": action["build_model"].as_str().unwrap_or(""),
+                }),
+            )?;
+            Ok(format!(
+                "created project `{}`",
+                r["name"].as_str().unwrap_or(&slug)
+            ))
+        }
+        "remove_project" | "delete_project" => {
+            let p = require_proj()?;
+            let delete_files = action["delete_files"].as_bool().unwrap_or(false);
+            dispatch(
+                core,
+                "remove_project",
+                &json!({ "project": p, "delete_files": delete_files }),
+            )?;
+            Ok(format!("removed project `{p}`"))
+        }
+        "create_and_build" => {
+            let p = require_proj()?;
+            let title = required(action, "title")?;
+            let body = action["body"].as_str().unwrap_or("");
+            let r = dispatch(
+                core,
+                "new_item",
+                &json!({ "project": p, "title": title, "body": body, "kind": "idea" }),
+            )?;
+            let id = r["id"].as_str().context("new item id missing")?.to_string();
+            dispatch(core, "approve_idea", &json!({ "project": p, "id": id }))?;
+            Ok(format!("created & started building {id} in {p}"))
+        }
+        "tweak_item" => {
+            let p = require_proj()?;
+            let id = action["id"]
+                .as_str()
+                .or_else(|| action["item"].as_str())
+                .context("item id required")?;
+            let note = action["note"]
+                .as_str()
+                .or_else(|| action["text"].as_str())
+                .context("tweak note required")?;
+            dispatch(
+                core,
+                "tweak_item",
+                &json!({ "project": p, "id": id, "note": note }),
+            )?;
+            Ok(format!("queued tweak on {id} in {p}"))
+        }
+        "retry_run" | "restart_run" => {
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["run_id"].as_i64())
+                .context("run id required")?;
+            let note = action["note"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            foreman::owner::requeue(
+                core,
+                id,
+                note.unwrap_or("Command retry"),
+                "command retry",
+                note,
+            )?;
+            core.notify();
+            Ok(format!("restarted run #{id}"))
+        }
+        "get_run_log" => {
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["run_id"].as_i64())
+                .context("run id required")?;
+            let info = dispatch(core, "run_log", &json!({ "id": id }))?;
+            let events: Vec<String> = info["events"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .rev()
+                        .take(10)
+                        .rev()
+                        .map(|e| {
+                            format!(
+                                "[{}] {}: {}",
+                                e["at"].as_str().unwrap_or(""),
+                                e["kind"].as_str().unwrap_or(""),
+                                e["detail"].as_str().unwrap_or("")
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let diff_stat = info["diff_stat"].as_str().unwrap_or("").trim();
+            Ok(format!(
+                "run #{} ({}) status={}\n{}{}",
+                id,
+                info["run"]["stage"].as_str().unwrap_or(""),
+                info["run"]["status"].as_str().unwrap_or(""),
+                events.join("\n"),
+                if diff_stat.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nDiff:\n{diff_stat}")
+                }
+            ))
+        }
+        "health_scan" => {
+            let h = run_health_scan(core)?;
+            Ok(format!(
+                "home={} MB, stale_worktrees={}, stale_diagnostics={}, reclaimable={} MB",
+                h["home_mb"],
+                h["stale_worktrees"]
+                    .as_array()
+                    .map(|a| a.len())
+                    .unwrap_or(0),
+                h["stale_diagnostics"],
+                h["reclaimable_mb"]
+            ))
+        }
+        "cleanup_health" => {
+            let h = run_cleanup_health(core)?;
+            Ok(format!(
+                "freed {} MB ({} worktrees, {} files, {} logs rotated, {} events pruned)",
+                h["freed_mb"],
+                h["removed_worktrees"],
+                h["removed_files"],
+                h["rotated_logs"],
+                h["pruned_events"]
+            ))
+        }
+        "run_doctor" => {
+            let d = run_system_doctor(core);
+            Ok(format!(
+                "doctor: {} ok, {} warn, {} err",
+                d["summary"]["ok"], d["summary"]["warn"], d["summary"]["err"]
+            ))
+        }
+        "check_update" => {
+            let u = check_github_update();
+            Ok(format!(
+                "update_available={} current={} latest={}",
+                u["update_available"], u["current"], u["latest"]
+            ))
+        }
+        "apply_update" => {
+            let u = trigger_self_update(&core.home)?;
+            Ok(format!(
+                "started update ({})",
+                u["mode"].as_str().unwrap_or("ok")
+            ))
+        }
+        "redo_kickoff" => {
+            let p = require_proj()?;
+            let pitch = required(action, "pitch")?;
+            dispatch(core, "propose_wave", &json!({ "project": p })).ok();
+            let proj_path = core.store()?.project_path(&p)?;
+            let run_id = foreman::stage::enqueue_owner(
+                core,
+                &p,
+                "@kickoff",
+                "kickoff",
+                &json!({ "pitch": pitch, "redo": true }),
+            )?;
+            let _ = proj_path;
+            Ok(format!("restarted kickoff for {p} (run #{run_id})"))
         }
         "set_account_limits" => {
             let name = required(action, "name")?;
@@ -6886,10 +7296,14 @@ fn execute_assistant_action(
             cfg.save(&core.home)?;
             Ok(format!("updated account {name}"))
         }
-        "set_project_route" => {
+        "set_project_route" | "set_routing" => {
             let p = require_proj()?;
             let stage = required(action, "stage")?;
-            let chain = action["chain"].clone();
+            let chain = if !action["chain"].is_null() {
+                action["chain"].clone()
+            } else {
+                action["models"].clone()
+            };
             dispatch(
                 core,
                 "set_project_route",
@@ -6977,27 +7391,42 @@ fn execute_assistant_action(
             Ok(format!("queued next-wave research for {p}"))
         }
         "start_run" => {
-            let id = action["id"].as_i64().context("run id required")?;
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["run_id"].as_i64())
+                .context("run id required")?;
             dispatch(core, "start_run_now", &json!({ "id": id }))?;
             Ok(format!("started run #{id}"))
         }
         "stop_run" => {
-            let id = action["id"].as_i64().context("run id required")?;
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["run_id"].as_i64())
+                .context("run id required")?;
             dispatch(core, "stop_run", &json!({ "id": id }))?;
             Ok(format!("stopped run #{id}"))
         }
         "delete_run" => {
-            let id = action["id"].as_i64().context("run id required")?;
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["run_id"].as_i64())
+                .context("run id required")?;
             dispatch(core, "delete_run", &json!({ "id": id }))?;
             Ok(format!("deleted run #{id}"))
         }
         "retry_need" => {
-            let id = action["id"].as_i64().context("need id required")?;
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["need_id"].as_i64())
+                .context("need id required")?;
             dispatch(core, "answer", &json!({ "id": id, "answer": "retry" }))?;
             Ok(format!("retried need #{id}"))
         }
         "park_need" => {
-            let id = action["id"].as_i64().context("need id required")?;
+            let id = action["id"]
+                .as_i64()
+                .or_else(|| action["need_id"].as_i64())
+                .context("need id required")?;
             dispatch(core, "answer", &json!({ "id": id, "answer": "park" }))?;
             Ok(format!("parked need #{id}"))
         }
@@ -7850,9 +8279,11 @@ fn is_destructive_assistant_action(act: &Value) -> bool {
     matches!(
         act["type"].as_str().unwrap_or(""),
         "delete_project"
+            | "remove_project"
             | "drop_item"
             | "delete_item"
             | "remove_connection"
+            | "remove_custom_model"
             | "cleanup_health"
             | "stop_all_runs"
     )
@@ -8457,5 +8888,122 @@ mod assistant_and_media_tests {
             foreman::schedule::rotate_logs_and_prune_db(dir.path(), &core.store().unwrap(), 30)
                 .unwrap();
         assert!(pruned >= 1);
+    }
+
+    #[test]
+    fn command_chat_full_control_actions_and_safe_requeue() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/items")).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "holt-test"])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "holt@example.com"])
+            .current_dir(&repo)
+            .status();
+        std::fs::write(repo.join(".factory/config.yaml"), "id_prefix: T\n").unwrap();
+        std::fs::write(repo.join(".factory/direction.md"), "# Old\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status();
+
+        let core = Foreman::open(&home).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path,paused) VALUES(?1,?2,0)",
+                params!["demo", repo.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+
+        let r1 = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "set_limit", "daily_spend_cap_usd": 25.0, "circuit_breaker_failures": 5 }),
+        );
+        assert_eq!(r1["ok"], true);
+        let r2 = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "update_direction", "content": "# New Direction\nShip fast.", "approve": true }),
+        );
+        assert_eq!(r2["ok"], true, "{r2}");
+        let r3 = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "update_brief", "content": "# Brief\nSimple app." }),
+        );
+        assert_eq!(r3["ok"], true, "{r3}");
+        assert!(repo.join(".factory/brief.md").exists());
+
+        let r4 = execute_assistant_action(&core, Some("demo"), &json!({ "type": "health_scan" }));
+        assert_eq!(r4["ok"], true);
+        assert!(is_destructive_assistant_action(
+            &json!({ "type": "remove_project" })
+        ));
+        assert!(is_destructive_assistant_action(
+            &json!({ "type": "remove_custom_model" })
+        ));
+
+        let snap = assistant_context_snapshot(&core, Some("demo"));
+        let prompt = assistant_system_prompt(&snap);
+        assert!(prompt.contains("retry_run"));
+        assert!(prompt.contains("update_direction"));
+        assert!(prompt.contains("set_safety"));
+        assert!(prompt.contains("settings"));
+
+        // Safe requeue: missing item returns clear error when project has item records.
+        let _ = records::item::new(&repo, "Keep".into(), Kind::Idea, "test".into()).unwrap();
+        let run_id = core
+            .store()
+            .unwrap()
+            .enqueue("demo", "MISSING-99", 1)
+            .unwrap();
+        let err = foreman::owner::requeue(&core, run_id, "retry", "retry", None).unwrap_err();
+        assert!(err.to_string().contains("no longer exists"));
+
+        // Safe requeue: stale branch on synthetic item clears branch and requeues cleanly.
+        let syn_id = core
+            .store()
+            .unwrap()
+            .enqueue("demo", "@research", 0)
+            .unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET branch='holt/gone-branch', status='cancelled' WHERE id=?1",
+                [syn_id],
+            )
+            .unwrap();
+        foreman::owner::requeue(&core, syn_id, "retry", "retry", None).unwrap();
+        let (st, br): (String, Option<String>) = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT status, branch FROM run WHERE id=?1",
+                [syn_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(st, "queued");
+        assert!(br.is_none());
     }
 }

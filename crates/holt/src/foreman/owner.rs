@@ -265,6 +265,26 @@ pub(crate) fn requeue(
         .into_iter()
         .find(|r| r.id == run_id)
         .context("run missing")?;
+    ensure!(
+        run.status != "merged",
+        "run #{run_id} is already merged — start a tweak or new step instead of retrying it"
+    );
+    // Drop the store mutex guard immediately after resolving the project path to avoid re-entrant deadlock.
+    let repo_opt = core.store()?.project_path(&run.project).ok();
+    // Validate the referenced item still exists when the project has loaded item records.
+    if !run.item.is_empty() && !run.item.starts_with('@') {
+        if let Some(repo) = &repo_opt {
+            if let Ok(items) = records::item::load(repo) {
+                if !items.is_empty() {
+                    ensure!(
+                        items.iter().any(|(_, it)| it.id == run.item),
+                        "item `{}` referenced by run #{run_id} no longer exists (it may have been dropped or renumbered)",
+                        run.item
+                    );
+                }
+            }
+        }
+    }
     if let Some(pid) = run.pid {
         let token: Option<String> = core.store()?.db.query_row(
             "SELECT process_token FROM run WHERE id=?1",
@@ -276,20 +296,72 @@ pub(crate) fn requeue(
             "previous worker is still alive and unverified"
         );
     }
+    // If a prior worktree/branch was pruned or deleted, clear the stale branch reference instead of crashing.
+    let mut clear_branch = false;
     if let Some(branch) = &run.branch {
-        self::note(core, &run.project, branch, note)?;
+        if let Some(repo) = &repo_opt {
+            let branch_exists = git::git(repo, &["rev-parse", "--verify", branch]).is_ok();
+            if branch_exists {
+                if let Err(err) = self::note(core, &run.project, branch, note) {
+                    let _ = core.store()?.event(
+                        Some(&run.project),
+                        "requeue_note_skipped",
+                        &format!("run #{run_id}: {err}"),
+                    );
+                }
+            } else {
+                clear_branch = true;
+                let _ = core.store()?.event(
+                    Some(&run.project),
+                    "requeue_stale_branch_cleared",
+                    &format!("run #{run_id}: cleared missing branch {branch}"),
+                );
+            }
+        }
+    }
+    let store = core.store()?;
+    if clear_branch {
+        store
+            .db
+            .execute("UPDATE run SET branch=NULL WHERE id=?1", [run_id])?;
     }
     match retry_note {
-        Some(retry_note) => core.store()?.db.execute(
-            "UPDATE run SET tries=0,pid=NULL,retry_note=?2 WHERE id=?1",
+        Some(retry_note) => store.db.execute(
+            "UPDATE run SET tries=0,pid=NULL,process_token=NULL,retry_note=?2 WHERE id=?1",
             rusqlite::params![run_id, retry_note],
         )?,
-        None => core
+        None => store.db.execute(
+            "UPDATE run SET tries=0,pid=NULL,process_token=NULL WHERE id=?1",
+            [run_id],
+        )?,
+    };
+    drop(store);
+    // Allow restarting cancelled runs cleanly, guarding against the unique active_step index.
+    if run.status == "cancelled" {
+        let existing: Option<i64> = core
             .store()?
             .db
-            .execute("UPDATE run SET tries=0,pid=NULL WHERE id=?1", [run_id])?,
-    };
-    core.change(run_id, "queued", detail)?;
+            .query_row(
+                "SELECT id FROM run WHERE project=?1 AND item=?2 AND step=?3 AND id!=?4 AND status NOT IN ('merged','cancelled','needs_owner') LIMIT 1",
+                rusqlite::params![run.project, run.item, run.step, run_id],
+                |r| r.get(0),
+            )
+            .ok();
+        ensure!(
+            existing.is_none(),
+            "run #{} is already active for {}/step {}; stop or wait for it instead of restarting #{run_id}",
+            existing.unwrap_or(0),
+            run.item,
+            run.step
+        );
+        core.store()?
+            .db
+            .execute("UPDATE run SET status='queued' WHERE id=?1", [run_id])?;
+        core.store()?
+            .event(Some(&run.project), "requeued", detail)?;
+    } else {
+        core.change(run_id, "queued", detail)?;
+    }
     core.store()?.owner_start(run_id)?;
     Ok(())
 }
