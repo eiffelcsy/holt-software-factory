@@ -81,17 +81,12 @@ fn tick_at(core: &Foreman, machine: &MachineConfig, instant: jiff::Timestamp) ->
             )?;
             core.notify();
             if shown > 0 {
-                if let Some(notifier) = &machine.notifier {
-                    let result: anyhow::Result<serde_json::Value> = crate::adapter::call(
-                        notifier,
-                        "notify",
-                        &serde_json::json!({"title":"Holt needs you","body":format!("{shown} decisions are ready"),"open_url":null}),
-                    );
-                    if let Err(error) = result {
-                        core.store()?
-                            .event(None, "notification_error", &error.to_string())?;
-                    }
-                }
+                super::notify_event(
+                    &core.home,
+                    "needs_you",
+                    "Holt needs you",
+                    &format!("{shown} decisions are ready"),
+                );
             }
         }
     }

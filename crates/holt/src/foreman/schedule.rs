@@ -6,9 +6,29 @@ use crate::{
 };
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+static LAST_MAINTENANCE_SECS: AtomicI64 = AtomicI64::new(0);
+
 pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
     let machine = MachineConfig::load(&core.home)?;
+    let now_s = jiff::Timestamp::now().as_second();
+    let prev_s = LAST_MAINTENANCE_SECS.load(Ordering::Relaxed);
+    if now_s - prev_s >= 3600
+        && LAST_MAINTENANCE_SECS
+            .compare_exchange(prev_s, now_s, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        if let Ok(store) = core.store() {
+            let _ = rotate_logs_and_prune_db(&core.home, &store, 30);
+        }
+    }
     core.store()?.expire_owner_starts()?;
     detect_stalled_runs(core, &machine)?;
     super::ideas::reconcile(core)?;
@@ -78,6 +98,32 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             continue;
         }
         let config = ProjectConfig::load(&path)?;
+        if let Some((spent, cap)) = daily_spend_exceeded(&*core.store()?, &machine)? {
+            let store = core.store()?;
+            let open_cap: i64 = store
+                .db
+                .query_row(
+                    "SELECT count(*) FROM needs_you WHERE project=?1 AND kind='budget_cap' AND answered_at IS NULL",
+                    [name],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if open_cap == 0 {
+                let payload = serde_json::json!({
+                    "spent_usd": (spent * 100.0).round() / 100.0,
+                    "cap_usd": cap,
+                    "reason": format!("Daily spend (${spent:.2}) reached your ${cap:.2} daily cap. Raise or clear the cap to resume new runs."),
+                });
+                let _ = store.ask(name, "budget_cap", None, None, &payload);
+                super::notify_event(
+                    &core.home,
+                    "budget_cap",
+                    &format!("Holt · Daily budget cap reached (${cap:.2})"),
+                    &format!("Paused new runs on {name} after spending ${spent:.2} today."),
+                );
+            }
+            continue;
+        }
         wait = wait.min(super::stage::automatic(
             core, &machine, name, &path, &config,
         )?);
@@ -664,8 +710,135 @@ fn detect_stalled_runs(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<(
             "stalled_detected",
             &format!("run #{} ({}) idle {}s", r.id, r.stage, idle),
         );
+        super::notify_event(
+            &core.home,
+            "stalled",
+            &format!("Holt · {} stalled", r.project),
+            &format!(
+                "{} ({}) has been idle for {}m {}s.",
+                if r.item.is_empty() { "Run" } else { &r.item },
+                r.stage,
+                idle / 60,
+                idle % 60
+            ),
+        );
     }
     Ok(())
+}
+
+/// Rotates oversized logs (>5 MB) in `home` and prunes SQLite `event` rows older than `keep_days`.
+pub fn rotate_logs_and_prune_db(
+    home: &Path,
+    store: &crate::state::Store,
+    keep_days: i64,
+) -> Result<(usize, usize)> {
+    const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+    let mut rotated = 0usize;
+    for name in ["foreman.log", "foreman.err", "update.log"] {
+        let path = home.join(name);
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > MAX_LOG_BYTES {
+                let backup = home.join(format!("{name}.1"));
+                let _ = std::fs::remove_file(&backup);
+                if std::fs::rename(&path, &backup).is_ok() {
+                    let _ = std::fs::write(&path, "");
+                    rotated += 1;
+                }
+            }
+        }
+    }
+    let cutoff =
+        (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(keep_days * 24)).to_string();
+    let pruned = store.db.execute(
+        "DELETE FROM event WHERE at < ?1 AND (run IS NULL OR run NOT IN (SELECT id FROM run WHERE status IN ('queued','starting','running','checking','passed','merging')))",
+        [&cutoff],
+    )?;
+    Ok((rotated, pruned))
+}
+
+fn daily_spend_exceeded(
+    store: &crate::state::Store,
+    machine: &MachineConfig,
+) -> Result<Option<(f64, f64)>> {
+    let Some(cap) = machine.limits.daily_spend_cap_usd.filter(|&c| c > 0.0) else {
+        return Ok(None);
+    };
+    let spent: f64 = store
+        .db
+        .query_row(
+            "SELECT COALESCE(SUM(cost_usd), 0.0) FROM usage WHERE substr(at, 1, 10) = date('now')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    if spent >= cap {
+        Ok(Some((spent, cap)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Pauses `project` if the last `N` finished runs all failed without merging.
+pub fn check_circuit_breaker(
+    core: &Foreman,
+    project: &str,
+    machine: &MachineConfig,
+) -> Result<bool> {
+    let threshold = machine.limits.circuit_breaker_failures;
+    if threshold == 0 {
+        return Ok(false);
+    }
+    let store = core.store()?;
+    let mut stmt = store.db.prepare(
+        "SELECT status, summary FROM run WHERE project=?1 AND status IN ('merged','needs_owner','failed') ORDER BY id DESC LIMIT ?2",
+    )?;
+    let rows: Vec<(String, Option<String>)> = stmt
+        .query_map(params![project, threshold as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.len() < threshold as usize || rows.iter().any(|(st, _)| st == "merged") {
+        return Ok(false);
+    }
+    let open_cb: i64 = store
+        .db
+        .query_row(
+            "SELECT count(*) FROM needs_you WHERE project=?1 AND kind='circuit_breaker' AND answered_at IS NULL",
+            [project],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if open_cb > 0 {
+        return Ok(false);
+    }
+    store
+        .db
+        .execute("UPDATE project SET paused=1 WHERE name=?1", [project])?;
+    let last_err = rows
+        .first()
+        .and_then(|(_, s)| s.as_deref())
+        .unwrap_or("consecutive worker failures");
+    let payload = serde_json::json!({
+        "failures": threshold,
+        "last_error": last_err,
+        "reason": format!(
+            "Auto-paused {project} after {threshold} consecutive failed runs (latest: {last_err}). Check model/API health before resuming."
+        ),
+    });
+    store.ask(project, "circuit_breaker", None, None, &payload)?;
+    let _ = store.event(
+        Some(project),
+        "circuit_breaker",
+        &format!("auto-paused after {threshold} consecutive failures"),
+    );
+    super::notify_event(
+        &core.home,
+        "circuit_breaker",
+        &format!("Holt · {project} auto-paused"),
+        &format!("Circuit breaker tripped after {threshold} consecutive failures."),
+    );
+    core.notify();
+    Ok(true)
 }
 
 #[cfg(test)]

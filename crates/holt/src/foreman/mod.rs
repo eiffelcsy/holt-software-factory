@@ -148,6 +148,29 @@ pub fn notify_desktop(title: &str, body: &str) {
         .spawn();
 }
 
+fn current_local_hour() -> u8 {
+    let ts = jiff::Timestamp::now();
+    let zoned = ts.to_zoned(jiff::tz::TimeZone::system());
+    zoned.hour().clamp(0, 23) as u8
+}
+
+/// Sends a desktop notification if enabled by `MachineConfig::notifications` and outside Quiet Hours.
+pub fn notify_event(home: &Path, kind: &str, title: &str, body: &str) {
+    let machine = crate::config::MachineConfig::load(home).unwrap_or_default();
+    if !machine.notifications.allows(kind, current_local_hour()) {
+        return;
+    }
+    if let Some(notifier) = &machine.notifier {
+        let _: anyhow::Result<serde_json::Value> = crate::adapter::call(
+            notifier,
+            "notify",
+            &serde_json::json!({ "title": title, "body": body, "open_url": null }),
+        );
+    } else {
+        notify_desktop(title, body);
+    }
+}
+
 pub fn run(home: &Path) -> Result<()> {
     let listener = crate::api::bind(home)?;
     let core = Foreman::open(home)?;

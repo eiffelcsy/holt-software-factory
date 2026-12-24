@@ -70,8 +70,44 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         .join(branch.replace('/', "-"));
     let head_before_rebase = git::git(&worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
     if git::git(&worktree, &["rebase", &target]).is_err() {
+        let files_raw =
+            git::git(&worktree, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+        let files: Vec<String> = files_raw
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
         let _ = git::git(&worktree, &["rebase", "--abort"]);
-        anyhow::bail!("rebase conflict; resolve conflict with main on {branch}");
+        let summary = if files.is_empty() {
+            format!("rebase conflict with {target} on {branch}")
+        } else {
+            format!("rebase conflict with {target} in {}", files.join(", "))
+        };
+        core.change(id, "needs_owner", &summary)?;
+        let _ = core.store()?.ask(
+            &r.project,
+            "conflict",
+            Some(&r.item),
+            Some(r.step),
+            &serde_json::json!({
+                "run": id,
+                "branch": branch,
+                "target": target,
+                "files": files,
+                "reason": format!(
+                    "Merge conflict on {branch} against {target}{}. Rebase with a worker to resolve cleanly.",
+                    if files.is_empty() { String::new() } else { format!(" ({})", files.join(", ")) }
+                ),
+            }),
+        );
+        super::notify_event(
+            &core.home,
+            "conflict",
+            &format!("Holt · {} merge conflict", r.project),
+            &format!("{} step {} conflicts with {target}.", r.item, r.step),
+        );
+        return Ok(());
     }
     let head_after_rebase = git::git(&worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
     let rebased = head_before_rebase.trim() != head_after_rebase.trim();
@@ -312,7 +348,9 @@ pub(super) fn finish(
             &format!("{}/{}: {reason}", r.item, r.step),
         )?;
     } else if r.stage == "build" {
-        super::notify_desktop(
+        super::notify_event(
+            &core.home,
+            "merged",
             &format!("Holt · {} shipped", r.project),
             &format!("{} step {} is ready to test.", r.item, r.step),
         );

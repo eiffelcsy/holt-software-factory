@@ -4275,7 +4275,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "daemon_version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -4399,6 +4399,157 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "health_scan" => Ok(run_health_scan(core)?),
         "cleanup_health" => Ok(run_cleanup_health(core)?),
+        "save_safety_config" => {
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if let Some(b) = p["block_destructive_commands"].as_bool() {
+                cfg.safety.block_destructive_commands = b;
+            }
+            if let Some(b) = p["sandbox_workers"].as_bool() {
+                cfg.safety.sandbox_workers = b;
+            }
+            if let Some(arr) = p["extra_blocked_patterns"].as_array() {
+                cfg.safety.extra_blocked_patterns = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+            } else if let Some(text) = p["extra_blocked_patterns"].as_str() {
+                cfg.safety.extra_blocked_patterns = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(&cfg.safety)?)
+        }
+        "save_notifications_config" => {
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if let Some(b) = p["enabled"].as_bool() {
+                cfg.notifications.enabled = b;
+            }
+            if let Some(b) = p["on_needs_you"].as_bool() {
+                cfg.notifications.on_needs_you = b;
+            }
+            if let Some(b) = p["on_stalled"].as_bool() {
+                cfg.notifications.on_stalled = b;
+            }
+            if let Some(b) = p["on_failed"].as_bool() {
+                cfg.notifications.on_failed = b;
+            }
+            if let Some(b) = p["on_merged"].as_bool() {
+                cfg.notifications.on_merged = b;
+            }
+            if let Some(v) = p.get("quiet_start_hour") {
+                cfg.notifications.quiet_start_hour = v.as_u64().map(|n| (n as u8) % 24);
+            }
+            if let Some(v) = p.get("quiet_end_hour") {
+                cfg.notifications.quiet_end_hour = v.as_u64().map(|n| (n as u8) % 24);
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(serde_json::to_value(&cfg.notifications)?)
+        }
+        "save_budget_limits" => {
+            let lock = core.repo_lock("@machine")?;
+            let _g = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+            let mut cfg = MachineConfig::load(&core.home)?;
+            if let Some(v) = p.get("daily_spend_cap_usd") {
+                cfg.limits.daily_spend_cap_usd = v.as_f64().filter(|&n| n.is_finite() && n > 0.0);
+            }
+            if let Some(v) = p.get("circuit_breaker_failures") {
+                if let Some(n) = v.as_u64() {
+                    cfg.limits.circuit_breaker_failures = (n as u32).min(20);
+                }
+            }
+            cfg.save(&core.home)?;
+            core.notify();
+            Ok(json!({
+                "daily_spend_cap_usd": cfg.limits.daily_spend_cap_usd,
+                "circuit_breaker_failures": cfg.limits.circuit_breaker_failures,
+            }))
+        }
+        "assistant_confirm_actions" => {
+            let thread_id = required(p, "thread_id")?.trim().to_string();
+            let message_id = p["message_id"].as_u64().context("message_id required")?;
+            let approve = p["approve"].as_bool().unwrap_or(false);
+            let mut threads = load_assistant_threads(&core.home);
+            let idx = threads
+                .iter()
+                .position(|t| t["id"].as_str() == Some(&thread_id))
+                .context("conversation not found")?;
+            let mut messages = threads[idx]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let msg_idx = messages
+                .iter()
+                .position(|m| m["id"].as_u64() == Some(message_id))
+                .context("message not found")?;
+            let pending = messages[msg_idx]["pending_actions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let active_project = threads[idx]["project"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let mut new_receipts = Vec::new();
+            if approve {
+                for act in &pending {
+                    new_receipts.push(execute_assistant_action(
+                        core,
+                        active_project.as_deref(),
+                        act,
+                    ));
+                }
+            } else {
+                for act in &pending {
+                    new_receipts.push(json!({
+                        "type": act["type"].as_str().unwrap_or("unknown"),
+                        "ok": false,
+                        "detail": "Cancelled by owner",
+                    }));
+                }
+            }
+            if let Some(mobj) = messages[msg_idx].as_object_mut() {
+                let mut existing = mobj
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                existing.extend(new_receipts.clone());
+                mobj.insert("actions".into(), json!(existing));
+                mobj.insert("pending_actions".into(), json!([]));
+            }
+            if let Some(tobj) = threads[idx].as_object_mut() {
+                tobj.insert("updated_at".into(), json!(crate::state::now()));
+                tobj.insert("messages".into(), json!(messages));
+            }
+            save_assistant_threads(&core.home, &threads)?;
+            let summaries = summarize_assistant_threads(&mut threads);
+            core.notify();
+            Ok(json!({
+                "threads": summaries,
+                "active_thread": thread_id,
+                "messages": messages,
+                "receipts": new_receipts,
+            }))
+        }
         "doctor" => Ok(run_system_doctor(core)),
         "diagnostics_export" => {
             let report = build_diagnostics_bundle(core)?;
@@ -4853,12 +5004,17 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let ui_actions = parsed["ui_actions"].as_array().cloned().unwrap_or_default();
 
             let mut receipts = Vec::new();
+            let mut pending_actions = Vec::new();
             for act in &actions {
-                receipts.push(execute_assistant_action(
-                    core,
-                    active_project.as_deref(),
-                    act,
-                ));
+                if is_destructive_assistant_action(act) {
+                    pending_actions.push(act.clone());
+                } else {
+                    receipts.push(execute_assistant_action(
+                        core,
+                        active_project.as_deref(),
+                        act,
+                    ));
+                }
             }
             let assistant_msg = json!({
                 "id": messages.len() as u64 + 1,
@@ -4866,6 +5022,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "text": reply_text,
                 "agent": used_agent,
                 "actions": receipts,
+                "pending_actions": pending_actions,
                 "ui_actions": ui_actions,
                 "at": crate::state::now(),
             });
@@ -4886,6 +5043,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "active_thread": thread_id,
                 "message": assistant_msg,
                 "receipts": receipts,
+                "pending_actions": pending_actions,
                 "ui_actions": ui_actions,
                 "messages": messages,
             }))
@@ -5562,6 +5720,69 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     }
                     core.notify();
                 }
+            }
+        }
+        "conflict" => {
+            ensure!(
+                matches!(answer, "rebase_retry" | "park" | "dismiss"),
+                "choose rebase_retry, park or dismiss"
+            );
+            if let Some(run_id) = payload["run"].as_i64() {
+                if answer == "rebase_retry" {
+                    let target = payload["target"].as_str().unwrap_or("main");
+                    let files = payload["files"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let note = if files.is_empty() {
+                        format!("Rebase onto `{target}`, resolve all merge conflicts cleanly, re-run checks, and finish.")
+                    } else {
+                        format!("Rebase onto `{target}`, resolve merge conflicts in: {files}. Re-run checks and finish.")
+                    };
+                    core.store()?.db.execute(
+                        "UPDATE run SET tries=0,pid=NULL,process_token=NULL,retry_note=?2 WHERE id=?1",
+                        params![run_id, note],
+                    )?;
+                    core.change(run_id, "queued", "rebasing & resolving conflict")?;
+                    core.notify();
+                } else if answer == "park" {
+                    core.change(run_id, "cancelled", "conflict parked by owner")?;
+                    core.notify();
+                }
+            }
+        }
+        "circuit_breaker" => {
+            ensure!(
+                matches!(answer, "resume" | "dismiss"),
+                "choose resume or dismiss"
+            );
+            if answer == "resume" {
+                core.store()?.db.execute(
+                    "UPDATE project SET paused=0,paused_until=NULL WHERE name=?1",
+                    [&name],
+                )?;
+                core.notify();
+            }
+        }
+        "budget_cap" => {
+            ensure!(
+                matches!(answer, "clear_cap" | "dismiss"),
+                "choose clear_cap or dismiss"
+            );
+            if answer == "clear_cap" {
+                let lock = core.repo_lock("@machine")?;
+                let _g = lock
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("machine config lock"))?;
+                let mut cfg = MachineConfig::load(&core.home)?;
+                cfg.limits.daily_spend_cap_usd = None;
+                cfg.save(&core.home)?;
+                core.notify();
             }
         }
         _ => anyhow::bail!("unsupported answer kind {kind}"),
@@ -7213,6 +7434,8 @@ fn export_sanitized_settings(cfg: &MachineConfig) -> Value {
             "language": cfg.voice.language,
         },
         "appearance": cfg.appearance,
+        "safety": cfg.safety,
+        "notifications": cfg.notifications,
     })
 }
 
@@ -7280,6 +7503,18 @@ fn import_sanitized_settings(cfg: &mut MachineConfig, payload: &Value) -> Result
         if let Ok(parsed) = serde_json::from_value::<config::AppearanceConfig>(app.clone()) {
             cfg.appearance = parsed;
             applied.push("appearance".into());
+        }
+    }
+    if let Some(sf) = payload.get("safety") {
+        if let Ok(parsed) = serde_json::from_value::<config::SafetyConfig>(sf.clone()) {
+            cfg.safety = parsed;
+            applied.push("safety".into());
+        }
+    }
+    if let Some(nf) = payload.get("notifications") {
+        if let Ok(parsed) = serde_json::from_value::<config::NotificationConfig>(nf.clone()) {
+            cfg.notifications = parsed;
+            applied.push("notifications".into());
         }
     }
     if let Some(agents) = payload.get("agents").and_then(Value::as_object) {
@@ -7589,12 +7824,38 @@ fn run_cleanup_health(core: &Foreman) -> Result<Value> {
             freed_bytes = freed_bytes.saturating_add(bytes);
         }
     }
+    let mut pruned_events = 0usize;
+    let mut rotated_logs = 0usize;
+    if let Ok(store) = core.store() {
+        if let Ok((rot, pru)) = foreman::schedule::rotate_logs_and_prune_db(&core.home, &store, 30)
+        {
+            rotated_logs = rot;
+            pruned_events = pru;
+        }
+        let _ = store
+            .db
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+    }
     let freed_mb = ((freed_bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0;
     Ok(json!({
         "removed_worktrees": removed_worktrees,
         "removed_files": removed_files,
+        "rotated_logs": rotated_logs,
+        "pruned_events": pruned_events,
         "freed_mb": freed_mb,
     }))
+}
+
+fn is_destructive_assistant_action(act: &Value) -> bool {
+    matches!(
+        act["type"].as_str().unwrap_or(""),
+        "delete_project"
+            | "drop_item"
+            | "delete_item"
+            | "remove_connection"
+            | "cleanup_health"
+            | "stop_all_runs"
+    )
 }
 
 #[cfg(test)]
@@ -8124,5 +8385,77 @@ mod assistant_and_media_tests {
         assert!(!stale_wt.exists());
         assert!(!diag.exists());
         assert!(!ulog.exists());
+    }
+
+    #[test]
+    fn safety_notifications_budget_and_assistant_confirm_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Foreman::open(dir.path()).unwrap();
+
+        let sf = dispatch(
+            &core,
+            "save_safety_config",
+            &json!({
+                "block_destructive_commands": true,
+                "sandbox_workers": true,
+                "extra_blocked_patterns": "npm publish\ndocker push"
+            }),
+        )
+        .unwrap();
+        assert_eq!(sf["sandbox_workers"], true);
+        assert_eq!(sf["extra_blocked_patterns"].as_array().unwrap().len(), 2);
+
+        let nf = dispatch(
+            &core,
+            "save_notifications_config",
+            &json!({
+                "enabled": true,
+                "on_needs_you": true,
+                "on_stalled": true,
+                "on_failed": true,
+                "on_merged": true,
+                "quiet_start_hour": 22,
+                "quiet_end_hour": 8
+            }),
+        )
+        .unwrap();
+        assert_eq!(nf["on_merged"], true);
+        let cfg = MachineConfig::load(dir.path()).unwrap();
+        assert!(!cfg.notifications.allows("merged", 23));
+        assert!(!cfg.notifications.allows("merged", 3));
+        assert!(cfg.notifications.allows("merged", 12));
+
+        let lim = dispatch(
+            &core,
+            "save_budget_limits",
+            &json!({ "daily_spend_cap_usd": 15.5, "circuit_breaker_failures": 4 }),
+        )
+        .unwrap();
+        assert_eq!(lim["daily_spend_cap_usd"], 15.5);
+        assert_eq!(lim["circuit_breaker_failures"], 4);
+
+        assert!(is_destructive_assistant_action(
+            &json!({ "type": "delete_project" })
+        ));
+        assert!(is_destructive_assistant_action(
+            &json!({ "type": "drop_item" })
+        ));
+        assert!(!is_destructive_assistant_action(
+            &json!({ "type": "pause_project" })
+        ));
+
+        let old_ts = "2020-01-01T00:00:00Z";
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO event(at,kind,detail) VALUES(?1,'old','stale')",
+                [old_ts],
+            )
+            .unwrap();
+        let (_, pruned) =
+            foreman::schedule::rotate_logs_and_prune_db(dir.path(), &core.store().unwrap(), 30)
+                .unwrap();
+        assert!(pruned >= 1);
     }
 }

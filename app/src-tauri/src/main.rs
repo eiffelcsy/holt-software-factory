@@ -170,9 +170,17 @@ fn main() {
             };
             let show =
                 MenuItem::with_id(app, "show", "Show Holt", true, Some("CmdOrCtrl+Shift+H"))?;
+            let open_next = MenuItem::with_id(app, "open_next", "Open Next", true, None::<&str>)?;
+            let open_command =
+                MenuItem::with_id(app, "open_command", "Open Command", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "Pause all projects", true, None::<&str>)?;
+            let resume =
+                MenuItem::with_id(app, "resume", "Resume all projects", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Holt", true, Some("CmdOrCtrl+Q"))?;
-            let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show, &open_next, &open_command, &pause, &resume, &quit],
+            )?;
             tauri::WebviewWindowBuilder::new(
                 app,
                 "popover",
@@ -227,10 +235,26 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main(app),
+                    "open_next" => {
+                        show_main(app);
+                        let _ = app.emit("holt://navigate", "next");
+                    }
+                    "open_command" => {
+                        show_main(app);
+                        let _ = app.emit("holt://navigate", "assistant");
+                    }
                     "pause" => {
                         let app = app.clone();
                         std::thread::spawn(move || {
                             if let Err(error) = holt::api::call("pause", serde_json::json!({})) {
+                                let _ = app.emit("holt://error", error.to_string());
+                            }
+                        });
+                    }
+                    "resume" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            if let Err(error) = holt::api::call("resume", serde_json::json!({})) {
                                 let _ = app.emit("holt://error", error.to_string());
                             }
                         });

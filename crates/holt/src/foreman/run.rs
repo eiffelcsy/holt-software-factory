@@ -828,6 +828,13 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         if diagnose {
             let _ = queue_diagnose(core, &run, need, detail);
         }
+        super::notify_event(
+            &core.home,
+            "failed",
+            &format!("Holt · {} needs attention", run.project),
+            &format!("{}/{} ({}): {}", run.item, run.step, run.stage, detail),
+        );
+        let _ = super::schedule::check_circuit_breaker(core, &run.project, &machine);
     }
     Ok(())
 }

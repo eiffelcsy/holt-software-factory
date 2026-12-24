@@ -2237,11 +2237,30 @@ fn execute_one_copilot_action(
         }
         "create_pr" => {
             let title = act["title"].as_str().unwrap_or("Holt updates");
-            let body = act["body"]
-                .as_str()
-                .unwrap_or("Automated changes built by Holt.");
+            let raw_body = act["body"].as_str().unwrap_or("").trim();
+            let enriched_body = if raw_body.is_empty()
+                || raw_body.eq_ignore_ascii_case("auto")
+                || raw_body == "Automated changes built by Holt."
+            {
+                let target = crate::config::target_branch(repo);
+                let commits =
+                    git::git(repo, &["log", "--oneline", "-n", "12", &target]).unwrap_or_default();
+                let diffstat =
+                    git::git(repo, &["diff", "--stat", "HEAD~5..HEAD"]).unwrap_or_default();
+                let mut parts =
+                    vec!["## Summary\nAutomated changes built and verified by Holt.".to_string()];
+                if !commits.trim().is_empty() {
+                    parts.push(format!("### Recent commits\n```\n{}\n```", commits.trim()));
+                }
+                if !diffstat.trim().is_empty() {
+                    parts.push(format!("### Diff stat\n```\n{}\n```", diffstat.trim()));
+                }
+                parts.join("\n\n")
+            } else {
+                raw_body.to_string()
+            };
             let out = std::process::Command::new("gh")
-                .args(["pr", "create", "--title", title, "--body", body])
+                .args(["pr", "create", "--title", title, "--body", &enriched_body])
                 .current_dir(repo)
                 .output()
                 .context("run gh pr create")?;

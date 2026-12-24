@@ -543,6 +543,85 @@ pub struct VoiceConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct SafetyConfig {
+    pub block_destructive_commands: bool,
+    pub sandbox_workers: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_blocked_patterns: Vec<String>,
+}
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            block_destructive_commands: true,
+            sandbox_workers: false,
+            extra_blocked_patterns: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationConfig {
+    pub enabled: bool,
+    pub on_needs_you: bool,
+    pub on_stalled: bool,
+    pub on_failed: bool,
+    pub on_merged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_start_hour: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_end_hour: Option<u8>,
+}
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_needs_you: true,
+            on_stalled: true,
+            on_failed: true,
+            on_merged: false,
+            quiet_start_hour: None,
+            quiet_end_hour: None,
+        }
+    }
+}
+impl NotificationConfig {
+    /// Returns true if desktop notifications should fire for `kind` at `hour_local` (0..=23).
+    #[must_use]
+    pub fn allows(&self, kind: &str, hour_local: u8) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let event_allowed = match kind {
+            "stalled" => self.on_stalled,
+            "failed" | "conflict" | "circuit_breaker" | "budget_cap" => self.on_failed,
+            "merged" => self.on_merged,
+            _ => self.on_needs_you,
+        };
+        if !event_allowed {
+            return false;
+        }
+        if let (Some(start), Some(end)) = (self.quiet_start_hour, self.quiet_end_hour) {
+            let h = hour_local % 24;
+            let s = start % 24;
+            let e = end % 24;
+            let in_quiet = if s < e {
+                h >= s && h < e
+            } else if s > e {
+                h >= s || h < e
+            } else {
+                false
+            };
+            if in_quiet {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AppearanceConfig {
     pub preset: String,
     pub panel_blur: u32,
@@ -589,6 +668,12 @@ pub struct MachineConfig {
     /// Smoked-stone appearance settings and active custom wallpaper filename.
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    /// Worker command guardrails and macOS sandbox-exec confinement settings.
+    #[serde(default)]
+    pub safety: SafetyConfig,
+    /// Desktop notification event filters and Quiet Hours.
+    #[serde(default)]
+    pub notifications: NotificationConfig,
 }
 /// Who may start which runs automatically (SPEC §7.9).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -719,6 +804,9 @@ fn one() -> f64 {
 fn default_ask_frontier_calls() -> u32 {
     1
 }
+fn default_circuit_breaker_failures() -> u32 {
+    3
+}
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -731,6 +819,10 @@ pub struct Limits {
     pub ask_frontier_max_calls: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_frontier_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_spend_cap_usd: Option<f64>,
+    #[serde(default = "default_circuit_breaker_failures")]
+    pub circuit_breaker_failures: u32,
 }
 impl Limits {
     /// `0` records the owner's no-cap choice while retaining a large safety bound.
@@ -753,6 +845,8 @@ impl Default for Limits {
             auto_escalate: true,
             ask_frontier_max_calls: 1,
             ask_frontier_agent: None,
+            daily_spend_cap_usd: None,
+            circuit_breaker_failures: 3,
         }
     }
 }

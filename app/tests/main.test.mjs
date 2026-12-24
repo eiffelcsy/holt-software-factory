@@ -209,6 +209,9 @@ test('Settings view renders all sections, System Doctor & Cleanup, and Stalled c
   assert.match(settingsHtml, /Voice Dictation/);
   assert.match(settingsHtml, /Image Generation/);
   assert.match(settingsHtml, /System Doctor &amp; Backup/);
+  assert.match(settingsHtml, /Safety &amp; Guardrails/);
+  assert.match(settingsHtml, /Spend &amp; Circuit Breaker/);
+  assert.match(settingsHtml, /Notifications/);
   assert.match(settingsHtml, /Updates/);
 
   await hooks.handleAction({ dataset: { action: 'open-doctor' } });
@@ -224,7 +227,22 @@ test('Settings view renders all sections, System Doctor & Cleanup, and Stalled c
     item: 'D-1',
     payload: { run: 10, stage: 'build', agent: 'codex', idle_seconds: 615, reason: 'No worker activity for 10m 15s' },
   });
+  hooks.state.needs.push({
+    id: 100,
+    project: 'demo',
+    kind: 'conflict',
+    item: 'D-1',
+    payload: { run: 10, branch: 'holt/d-1', target: 'main', files: ['src/app.js'], reason: 'Merge conflict' },
+  });
+  hooks.state.needs.push({
+    id: 101,
+    project: 'demo',
+    kind: 'circuit_breaker',
+    payload: { failures: 3, reason: 'Auto-paused demo' },
+  });
   await hooks.handleAction({ dataset: { view: 'next' } });
   assert.match(node('#main').innerHTML, /idle watchdog/);
   assert.match(node('#main').innerHTML, /Keep waiting/);
+  assert.match(node('#main').innerHTML, /Rebase &amp; resolve/);
+  assert.match(node('#main').innerHTML, /Circuit breaker/);
 });

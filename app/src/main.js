@@ -1339,6 +1339,27 @@ function renderNext() {
         <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="dismiss">Keep waiting</button>
       </div></article>`;
     }
+    if (n.kind === 'conflict') {
+      const files = Array.isArray(p.files) ? p.files : [];
+      const fileList = files.length ? `<div class="mono muted" style="font-size:11px;margin:8px 0">Conflicted files: ${esc(files.join(', '))}</div>` : '';
+      return `<article class="decision" style="border-left:2px solid var(--amber)"><span class="eyebrow inline amber">${icon('branch')} Merge conflict · ${esc(p.branch || '')} &rarr; ${esc(p.target || 'main')}</span><h2><button type="button" class="textbtn" data-action="open-feature-modal" data-id="${esc(n.item || '')}">${esc(n.item || 'Task')}</button> — rebase needed</h2><p>${esc(p.reason || 'Branch conflicts with target branch.')}</p>${fileList}<div class="actions">
+        ${p.run ? `<button type="button" class="small subtle" data-action="review-run" data-id="${p.run}">Inspect diff</button>` : ''}
+        <button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="rebase_retry">Rebase &amp; resolve</button>
+        <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="park">Park</button>
+      </div></article>`;
+    }
+    if (n.kind === 'circuit_breaker') {
+      return `<article class="decision" style="border-left:2px solid var(--red)"><span class="eyebrow inline red">${icon('shield')} Circuit breaker · ${esc(p.failures || 3)} consecutive failures</span><h2>Project auto-paused</h2><p>${esc(p.reason || 'Holt paused this project after repeated failures.')}</p><div class="actions">
+        <button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="resume">Resume project</button>
+        <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="dismiss">Dismiss</button>
+      </div></article>`;
+    }
+    if (n.kind === 'budget_cap') {
+      return `<article class="decision" style="border-left:2px solid var(--amber)"><span class="eyebrow inline amber">${icon('clock')} Daily spend cap · $${esc(String(p.spent_usd ?? 0))} / $${esc(String(p.cap_usd ?? 0))}</span><h2>New runs paused for today</h2><p>${esc(p.reason || 'Daily USD spend cap reached.')}</p><div class="actions">
+        <button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="clear_cap">Clear daily cap</button>
+        <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="dismiss">Keep cap</button>
+      </div></article>`;
+    }
     return `<article class="decision"><span class="eyebrow inline">${icon('spark')} ${esc(n.kind)}</span><h2>${esc(n.item || n.kind)}</h2><p>${esc(p.reason || p.version || JSON.stringify(p).slice(0, 180))}</p><div class="actions"><button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="approve">Approve</button><button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="reject">Dismiss</button></div></article>`;
   }).join('') + ideas.map(i => `<article class="decision">
     <div class="between">
@@ -2062,6 +2083,12 @@ function renderSettings() {
   const vcLabel = vc.enabled
     ? `${vc.model || 'whisper-1'}${vc.agent ? ` via ${vc.agent}` : ''}`
     : 'Not connected';
+  const sf = state.config?.safety || { block_destructive_commands: true, sandbox_workers: false };
+  const sfLabel = `${sf.block_destructive_commands !== false ? 'Guardrails on' : 'Guardrails off'}${sf.sandbox_workers ? ' · Sandbox' : ''}`;
+  const lim = state.config?.limits || {};
+  const limLabel = `${lim.daily_spend_cap_usd ? `$${lim.daily_spend_cap_usd}/day` : 'No daily cap'} · CB ${lim.circuit_breaker_failures ?? 3} fails`;
+  const nf = state.config?.notifications || { enabled: true };
+  const nfLabel = nf.enabled === false ? 'Muted' : (nf.quiet_start_hour != null && nf.quiet_end_hour != null ? `Quiet ${nf.quiet_start_hour}:00–${nf.quiet_end_hour}:00` : 'Active');
 
   return pageHead('Settings', 'Configure appearance, media APIs, system diagnostics, settings backups, and app updates.', '')
     + `<div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Appearance</h2><span class="mono muted" style="font-size:11px">Theme &amp; blur</span></div>
@@ -2089,6 +2116,30 @@ function renderSettings() {
           <span class="mono ${igApi ? 'quiet' : 'muted'}">${esc(igLabel)}</span>
           <span class="mono muted">${igApi ? 'API' : 'CLI'}</span>
           <div class="model-actions"><button type="button" class="small subtle" data-action="configure-image-gen">Configure</button></div>
+        </div>
+      </section>
+      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Safety, Budget &amp; Notifications</h2><span class="mono muted" style="font-size:11px">Guardrails &amp; alerts</span></div>
+      <section class="panel" style="margin-bottom:22px">
+        <div class="model-row">
+          <span class="letter">S</span>
+          <div><strong>Safety &amp; Guardrails</strong><small>Block destructive worker commands (<code>rm -rf ~</code>, force-push, SSH/AWS reads) and optional macOS <code>sandbox-exec</code> confinement.</small></div>
+          <span class="mono quiet">${esc(sfLabel)}</span>
+          <span class="mono muted">SEC</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-safety">Configure</button></div>
+        </div>
+        <div class="model-row">
+          <span class="letter">B</span>
+          <div><strong>Spend &amp; Circuit Breaker</strong><small>Set a daily USD spend cap and auto-pause threshold after consecutive failed runs.</small></div>
+          <span class="mono quiet">${esc(limLabel)}</span>
+          <span class="mono muted">CAP</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-budget">Configure</button></div>
+        </div>
+        <div class="model-row">
+          <span class="letter">N</span>
+          <div><strong>Notifications</strong><small>Choose which events trigger desktop notifications and configure Quiet Hours.</small></div>
+          <span class="mono quiet">${esc(nfLabel)}</span>
+          <span class="mono muted">ALT</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-notifications">Configure</button></div>
         </div>
       </section>
       <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">System &amp; Updates</h2><span class="mono muted" style="font-size:11px">Health, backup &amp; releases</span></div>
@@ -2436,14 +2487,25 @@ function renderAssistant() {
         }
         const receipts = Array.isArray(m.actions) ? m.actions : [];
         const recHtml = receipts.length
-          ? `<div class="cx-receipts">${receipts.map(r => `<div class="cx-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✗'}</span><strong>${esc(r.type || 'action')}</strong><span>${esc(r.summary || '')}</span></div>`).join('')}</div>`
+          ? `<div class="cx-receipts">${receipts.map(r => `<div class="cx-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✗'}</span><strong>${esc(r.type || 'action')}</strong><span>${esc(r.summary || r.detail || '')}</span></div>`).join('')}</div>`
+          : '';
+        const pendingActs = Array.isArray(m.pending_actions) ? m.pending_actions : [];
+        const pendingHtml = pendingActs.length
+          ? `<div class="panel pad" style="margin-top:10px;border-left:2px solid var(--amber)">
+              <div class="eyebrow amber" style="margin-bottom:6px">Confirmation required (${pendingActs.length})</div>
+              <div class="stack" style="gap:4px;margin-bottom:10px">${pendingActs.map(pa => `<div class="mono" style="font-size:11px"><strong>${esc(pa.type || 'action')}</strong> ${esc(JSON.stringify(pa).slice(0, 120))}</div>`).join('')}</div>
+              <div class="flex" style="gap:8px">
+                <button type="button" class="primary small" data-action="assistant-confirm" data-msg="${esc(String(m.id ?? ''))}">Confirm &amp; run</button>
+                <button type="button" class="ghost small" data-action="assistant-cancel" data-msg="${esc(String(m.id ?? ''))}">Cancel</button>
+              </div>
+            </div>`
           : '';
         return `<div class="cx-msg-ai">
           <div class="cx-msg-meta"><span>${esc(modelDisplayName(m.agent || 'holt'))}</span>${m.at ? `<span>${fmtTime(m.at)}</span>` : ''}</div>
           <div class="cx-msg-body md-body">${renderMarkdown(m.text || '')}</div>
-          ${recHtml}
+          ${recHtml}${pendingHtml}
         </div>`;
-      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cx-msg-body muted mono" style="font-size:11.5px">Thinking & executing controls…</div></div>` : ''}</div>`
+      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cx-msg-body muted mono" style="font-size:11.5px">● Streaming / executing controls…</div></div>` : ''}</div>`
     : `<div class="cx-empty">
         <div class="cx-empty-logo">${mark}</div>
         <h2>Holt Command</h2>
@@ -4206,8 +4268,60 @@ async function handleAction(el) {
     });
   } else if (a === 'cleanup-health') {
     const r = await api('cleanup_health', {});
-    toast(`Freed ${r?.freed_mb ?? 0} MB (${r?.removed_worktrees ?? 0} worktrees, ${r?.removed_files ?? 0} files).`);
+    toast(`Freed ${r?.freed_mb ?? 0} MB (${r?.removed_worktrees ?? 0} worktrees, ${r?.removed_files ?? 0} files, ${r?.pruned_events ?? 0} old events).`);
     await handleAction({ dataset: { action: 'open-doctor' } });
+  } else if (a === 'configure-safety') {
+    const sf = state.config?.safety || { block_destructive_commands: true, sandbox_workers: false, extra_blocked_patterns: [] };
+    showModal('Safety & Guardrails', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Protect your Mac from destructive or credential-reading shell commands run by autonomous workers.</p>
+      <form id="safety-form">
+        <label class="flex" style="gap:8px;margin-bottom:10px;font-size:12.5px;cursor:pointer"><input type="checkbox" name="block_destructive_commands" style="width:auto" ${sf.block_destructive_commands !== false ? 'checked' : ''}> Block destructive commands (<code>rm -rf ~</code>, force-push, SSH/AWS reads, <code>curl | sh</code>)</label>
+        <label class="flex" style="gap:8px;margin-bottom:14px;font-size:12.5px;cursor:pointer"><input type="checkbox" name="sandbox_workers" style="width:auto" ${sf.sandbox_workers ? 'checked' : ''}> Confine worker writes with macOS <code>sandbox-exec</code></label>
+        <label class="field"><span>Extra blocked patterns (one per line)</span><textarea name="extra_blocked_patterns" rows="4" placeholder="npm publish&#10;docker push">${esc((sf.extra_blocked_patterns || []).join('\n'))}</textarea></label>
+        <button type="submit" class="primary small">Save safety settings</button>
+      </form>
+    `);
+  } else if (a === 'configure-budget') {
+    const lim = state.config?.limits || {};
+    showModal('Spend & Circuit Breaker', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Cap daily API spend and auto-pause a project if consecutive runs keep failing.</p>
+      <form id="budget-form">
+        <div class="split">
+          <label class="field"><span>Daily spend cap (USD, blank = none)</span><input name="daily_spend_cap_usd" type="number" step="0.5" min="0" value="${lim.daily_spend_cap_usd ?? ''}" placeholder="e.g. 20"></label>
+          <label class="field"><span>Auto-pause after failed runs (0 = off)</span><input name="circuit_breaker_failures" type="number" min="0" max="20" value="${lim.circuit_breaker_failures ?? 3}"></label>
+        </div>
+        <button type="submit" class="primary small">Save limits</button>
+      </form>
+    `);
+  } else if (a === 'configure-notifications') {
+    const nf = state.config?.notifications || { enabled: true, on_needs_you: true, on_stalled: true, on_failed: true, on_merged: false };
+    showModal('Notifications', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Control which events trigger macOS notifications and when Quiet Hours silence alerts.</p>
+      <form id="notifications-form">
+        <label class="flex" style="gap:8px;margin-bottom:10px;font-size:12.5px;cursor:pointer"><input type="checkbox" name="enabled" style="width:auto" ${nf.enabled !== false ? 'checked' : ''}> Enable desktop notifications</label>
+        <div class="stack" style="gap:6px;margin:0 0 14px 20px;font-size:12px">
+          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_needs_you" style="width:auto" ${nf.on_needs_you !== false ? 'checked' : ''}> Decisions &amp; approvals (Needs you)</label>
+          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_stalled" style="width:auto" ${nf.on_stalled !== false ? 'checked' : ''}> Stalled-run watchdog</label>
+          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_failed" style="width:auto" ${nf.on_failed !== false ? 'checked' : ''}> Failed runs, merge conflicts &amp; circuit breaker</label>
+          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_merged" style="width:auto" ${nf.on_merged ? 'checked' : ''}> Shipped / merged steps</label>
+        </div>
+        <div class="split">
+          <label class="field"><span>Quiet Hours start (0–23)</span><input name="quiet_start_hour" type="number" min="0" max="23" value="${nf.quiet_start_hour ?? ''}" placeholder="e.g. 22"></label>
+          <label class="field"><span>Quiet Hours end (0–23)</span><input name="quiet_end_hour" type="number" min="0" max="23" value="${nf.quiet_end_hour ?? ''}" placeholder="e.g. 8"></label>
+        </div>
+        <button type="submit" class="primary small">Save notification settings</button>
+      </form>
+    `);
+  } else if (a === 'assistant-confirm' || a === 'assistant-cancel') {
+    const res = await api('assistant_confirm_actions', {
+      thread_id: state.assistantThreadId,
+      message_id: Number(d.msg),
+      approve: a === 'assistant-confirm',
+    });
+    if (Array.isArray(res?.messages)) state.assistantMessages = res.messages;
+    if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
+    toast(a === 'assistant-confirm' ? 'Confirmed actions executed.' : 'Cancelled destructive actions.');
+    render(true);
   } else if (a === 'onboard-models') {
     $('#modal')?.close();
     state.view = 'models';
@@ -4873,6 +4987,36 @@ document.addEventListener('submit', async e => {
       resetProjectScopedState();
       toast(analyze ? `Added ${res?.name || 'project'} — planner is analyzing the codebase for next features.` : 'Project added.');
       await refresh(true, true);
+    } else if (form.id === 'safety-form') {
+      await api('save_safety_config', {
+        block_destructive_commands: Boolean(form.querySelector('[name=block_destructive_commands]')?.checked),
+        sandbox_workers: Boolean(form.querySelector('[name=sandbox_workers]')?.checked),
+        extra_blocked_patterns: String(data.extra_blocked_patterns || ''),
+      });
+      $('#modal')?.close();
+      toast('Safety & guardrail settings saved.');
+      await refresh(true, true);
+    } else if (form.id === 'budget-form') {
+      await api('save_budget_limits', {
+        daily_spend_cap_usd: data.daily_spend_cap_usd !== '' ? Number(data.daily_spend_cap_usd) : null,
+        circuit_breaker_failures: data.circuit_breaker_failures !== '' ? Number(data.circuit_breaker_failures) : 3,
+      });
+      $('#modal')?.close();
+      toast('Budget & circuit breaker settings saved.');
+      await refresh(true, true);
+    } else if (form.id === 'notifications-form') {
+      await api('save_notifications_config', {
+        enabled: Boolean(form.querySelector('[name=enabled]')?.checked),
+        on_needs_you: Boolean(form.querySelector('[name=on_needs_you]')?.checked),
+        on_stalled: Boolean(form.querySelector('[name=on_stalled]')?.checked),
+        on_failed: Boolean(form.querySelector('[name=on_failed]')?.checked),
+        on_merged: Boolean(form.querySelector('[name=on_merged]')?.checked),
+        quiet_start_hour: data.quiet_start_hour !== '' ? Number(data.quiet_start_hour) : null,
+        quiet_end_hour: data.quiet_end_hour !== '' ? Number(data.quiet_end_hour) : null,
+      });
+      $('#modal')?.close();
+      toast('Notification settings saved.');
+      await refresh(true, true);
     } else if (form.id === 'dev-workflow-form') {
       await api('set_project_workflow', {
         project: state.project,
@@ -4941,6 +5085,13 @@ function showOnboardingModal() {
 }
 
 window.__TAURI__?.event?.listen?.('holt://refresh', () => { refresh(); });
+window.__TAURI__?.event?.listen?.('holt://navigate', (ev) => {
+  const v = typeof ev?.payload === 'string' ? ev.payload : '';
+  if (v && VIEW_ORDER.includes(v)) {
+    state.view = v;
+    render(true);
+  }
+});
 hydrate();
 hydrateAppearanceFromBackend();
 refresh();
@@ -5324,15 +5475,23 @@ function enhanceSelect(sel) {
     const rect = trigger.getBoundingClientRect();
     const minW = Math.max(rect.width, isCompact ? 200 : 170);
     menu.style.minWidth = `${minW}px`;
+    // Probe the actual fixed-position origin (viewport vs. backdrop-filter <dialog> containing block in WKWebView).
+    menu.style.transition = 'none';
+    menu.style.transform = 'none';
+    menu.style.top = '0px';
+    menu.style.left = '0px';
+    const actualW = Math.min(Math.max(minW, menu.offsetWidth || minW), Math.min(360, window.innerWidth * 0.92));
     const menuH = Math.min(menu.scrollHeight || 220, Math.min(310, window.innerHeight * 0.55));
     const spaceBelow = window.innerHeight - rect.bottom - 12;
     const placeAbove = spaceBelow < Math.min(menuH, 160) && rect.top > spaceBelow;
     const vpTop = placeAbove ? Math.max(8, rect.top - menuH - 6) : Math.min(window.innerHeight - menuH - 8, rect.bottom + 6);
-    const vpLeft = Math.max(8, Math.min(window.innerWidth - minW - 8, rect.left));
-    // Account for `backdrop-filter` containing block offset when mounted inside an open <dialog>.
-    const offsetRect = hostDialog ? hostDialog.getBoundingClientRect() : { top: 0, left: 0 };
-    menu.style.top = `${vpTop - offsetRect.top}px`;
-    menu.style.left = `${vpLeft - offsetRect.left}px`;
+    const vpLeft = Math.max(8, Math.min(window.innerWidth - actualW - 8, rect.left));
+    const anchor = menu.getBoundingClientRect();
+    menu.style.top = `${vpTop - anchor.top}px`;
+    menu.style.left = `${vpLeft - anchor.left}px`;
+    menu.style.transform = '';
+    void menu.offsetHeight;
+    menu.style.transition = '';
     if (placeAbove) menu.classList.add('is-above');
 
     wrap.classList.add('is-open');

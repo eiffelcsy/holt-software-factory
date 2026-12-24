@@ -233,6 +233,30 @@ fn run_agent(
             model_env.push(("HOLT_MAX_TURNS".into(), mt.to_string()));
         }
     }
+    model_env.push((
+        "HOLT_GUARDRAILS".into(),
+        if machine.safety.block_destructive_commands {
+            "1"
+        } else {
+            "0"
+        }
+        .into(),
+    ));
+    model_env.push((
+        "HOLT_SANDBOX_WORKERS".into(),
+        if machine.safety.sandbox_workers {
+            "1"
+        } else {
+            "0"
+        }
+        .into(),
+    ));
+    if !machine.safety.extra_blocked_patterns.is_empty() {
+        model_env.push((
+            "HOLT_BLOCKED_PATTERNS".into(),
+            machine.safety.extra_blocked_patterns.join("\n"),
+        ));
+    }
     let command: AgentCommand = {
         let mut pairs: Vec<(&str, &str)> = model_env
             .iter()
