@@ -4,9 +4,32 @@ use crate::{
     records::{self, frontmatter},
 };
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+
+fn decisions_cache() -> &'static Mutex<BTreeMap<PathBuf, (String, String)>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, (String, String)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 pub fn decisions(repo: &Path) -> Result<String> {
-    let history = git::git(repo, &["log", "--format=%h %s%n%b"])?;
+    let head = git::git(repo, &["rev-parse", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !head.is_empty() {
+        if let Ok(cache) = decisions_cache().lock() {
+            if let Some((cached_head, cached_out)) = cache.get(repo) {
+                if cached_head == &head {
+                    return Ok(cached_out.clone());
+                }
+            }
+        }
+    }
+    let history = git::git(repo, &["log", "-n", "250", "--format=%h %s%n%b"])?;
     let mut commit = "";
     let mut out = String::new();
     for line in history.lines() {
@@ -14,6 +37,11 @@ pub fn decisions(repo: &Path) -> Result<String> {
             out.push_str(&format!("{commit}\n{line}\n\n"));
         } else if line.chars().take(7).all(|c| c.is_ascii_hexdigit()) && line.len() > 8 {
             commit = line;
+        }
+    }
+    if !head.is_empty() {
+        if let Ok(mut cache) = decisions_cache().lock() {
+            cache.insert(repo.to_path_buf(), (head, out.clone()));
         }
     }
     Ok(out)

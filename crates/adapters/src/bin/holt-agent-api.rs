@@ -375,8 +375,19 @@ fn prune_history_if_needed(messages: &mut [Value], budget: usize) {
             if let Some(s) = msg["content"].as_str() {
                 if s.len() > 600 {
                     let saved = s.len() - 400;
+                    let key_err = s.lines().find(|l| {
+                        let low = l.to_ascii_lowercase();
+                        low.contains("error")
+                            || low.contains("failed")
+                            || low.contains("panic")
+                            || low.contains("exception")
+                            || low.contains("traceback")
+                    });
+                    let err_hint = key_err
+                        .map(|l| format!("\n[preserved key error: {}]", truncate(l.trim(), 160)))
+                        .unwrap_or_default();
                     let compacted = format!(
-                        "{}\n…[compacted {saved} older bytes to stay within context window]",
+                        "{}{err_hint}\n…[compacted {saved} older bytes to stay within context window]",
                         truncate(s, 400)
                     );
                     msg["content"] = json!(compacted);
@@ -788,6 +799,8 @@ fn run_browser_cdp(spec: &Value) -> (bool, String) {
     }
     let Ok(mut child) = Command::new("node")
         .arg(&script_path)
+        .env_remove("HOLT_CUSTOM_API_KEY")
+        .env_remove("HOLT_IMAGE_GEN_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1274,6 +1287,15 @@ fn exec_tool_with_media(
                         "size": img_size,
                         "n": 1
                     });
+                    let ts_ns = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let body_path =
+                        std::env::temp_dir().join(format!("holt-imggen-body-{ts_ns}.json"));
+                    let cfg_path =
+                        std::env::temp_dir().join(format!("holt-imggen-cfg-{ts_ns}.curl"));
+                    let _ = fs::write(&body_path, body.to_string());
                     let mut cmd = Command::new("curl");
                     cmd.args([
                         "-sS",
@@ -1286,10 +1308,24 @@ fn exec_tool_with_media(
                         "Content-Type: application/json",
                     ]);
                     if !api_key.trim().is_empty() {
-                        cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+                        use std::os::unix::fs::OpenOptionsExt;
+                        if let Ok(mut f) = fs::OpenOptions::new()
+                            .create(true)
+                            .truncate(true)
+                            .write(true)
+                            .mode(0o600)
+                            .open(&cfg_path)
+                        {
+                            let escaped = api_key.trim().replace('\\', "\\\\").replace('"', "\\\"");
+                            let _ = writeln!(f, "header = \"Authorization: Bearer {escaped}\"");
+                            cmd.args(["--config", &cfg_path.to_string_lossy()]);
+                        }
                     }
-                    cmd.args(["-d", &body.to_string()]);
-                    match cmd.output() {
+                    cmd.args(["--data-binary", &format!("@{}", body_path.display())]);
+                    let curl_res = cmd.output();
+                    let _ = fs::remove_file(&body_path);
+                    let _ = fs::remove_file(&cfg_path);
+                    match curl_res {
                         Ok(out) => {
                             let text = String::from_utf8_lossy(&out.stdout);
                             if let Ok(resp) = serde_json::from_str::<Value>(&text) {
@@ -1644,6 +1680,8 @@ fn exec_tool_with_media(
             let srv = match Command::new("sh")
                 .args(["-c", &format!("PORT={port} {start_cmd}")])
                 .current_dir(worktree)
+                .env_remove("HOLT_CUSTOM_API_KEY")
+                .env_remove("HOLT_IMAGE_GEN_KEY")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1762,6 +1800,8 @@ fn exec_tool_with_media(
             };
             let mut child = match proc_cmd
                 .current_dir(worktree)
+                .env_remove("HOLT_CUSTOM_API_KEY")
+                .env_remove("HOLT_IMAGE_GEN_KEY")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -2334,6 +2374,8 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     let mut wrote_any_file = false;
     let mut truncation_nudges: u32 = 0;
     let mut empty_build_nudges: u32 = 0;
+    let mut last_failed_sig: Option<String> = None;
+    let mut repeated_fail_streak: u32 = 0;
     if !initial_media.is_empty() {
         let _ = emit(
             &mut out,
@@ -2604,6 +2646,30 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                     "tool_call_id": call_id,
                     "content": result_text
                 }));
+                if !ok {
+                    let sig = format!("{fname}:{}", parsed_args);
+                    if last_failed_sig.as_deref() == Some(sig.as_str()) {
+                        repeated_fail_streak += 1;
+                    } else {
+                        last_failed_sig = Some(sig);
+                        repeated_fail_streak = 1;
+                    }
+                    if repeated_fail_streak >= 5 {
+                        emit(
+                            &mut out,
+                            json!({"t": "done", "ok": false, "summary": format!("aborted repeated failing tool loop on `{fname}` (5 identical consecutive failures)")}),
+                        )?;
+                        return Ok(());
+                    } else if repeated_fail_streak == 3 {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": format!("STOP repeating the exact same failing `{fname}` call (failed 3 times in a row). Change your approach, inspect the underlying error, or try a different command/fix.")
+                        }));
+                    }
+                } else {
+                    last_failed_sig = None;
+                    repeated_fail_streak = 0;
+                }
             }
             // Attach any images requested via `inspect_image` as a follow-up user message
             // (widely supported across OpenAI-compatible providers).

@@ -4,8 +4,62 @@ use anyhow::Result;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
+
+type AgeCacheMap = BTreeMap<PathBuf, (String, BTreeMap<String, i64>)>;
+
+/// Single-call HEAD-cached map of relative item path → earliest commit timestamp.
+/// Eliminates N per-item `git log --diff-filter=A` forks on every UI poll and scheduler tick.
+fn item_ages_cached(repo: &Path) -> BTreeMap<String, i64> {
+    static CACHE: OnceLock<Mutex<AgeCacheMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(AgeCacheMap::new()));
+    let head = crate::git::git(repo, &["rev-parse", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !head.is_empty() {
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_head, ages)) = guard.get(repo) {
+                if cached_head == &head {
+                    return ages.clone();
+                }
+            }
+        }
+    }
+    let mut ages = BTreeMap::new();
+    if let Ok(log) = crate::git::git(
+        repo,
+        &[
+            "log",
+            "--diff-filter=A",
+            "--name-only",
+            "--format=COMMIT:%ct",
+            "--",
+            ".factory/items",
+        ],
+    ) {
+        let mut current_ts: Option<i64> = None;
+        for line in log.lines() {
+            let trimmed = line.trim();
+            if let Some(ts) = trimmed.strip_prefix("COMMIT:") {
+                current_ts = ts.parse::<i64>().ok();
+            } else if !trimmed.is_empty() {
+                if let Some(ts) = current_ts {
+                    // git log walks newest → oldest, so overwriting keeps the earliest creation timestamp.
+                    ages.insert(trimmed.to_string(), ts);
+                }
+            }
+        }
+    }
+    if !head.is_empty() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(repo.to_path_buf(), (head, ages.clone()));
+        }
+    }
+    ages
+}
 #[derive(Debug, Serialize)]
 pub struct Ready {
     pub item: String,
@@ -39,6 +93,7 @@ pub fn list(repo: &Path) -> Result<Vec<Ready>> {
         .collect();
     let mut out = Vec::new();
     let me = item::me(repo);
+    let ages = item_ages_cached(repo);
     for (path, i) in &rows {
         let d = depth(&i.id, &items, &mut BTreeSet::new())?;
         if item::reserved_elsewhere(i, &me)
@@ -51,15 +106,7 @@ pub fn list(repo: &Path) -> Result<Vec<Ready>> {
             continue;
         }
         let relative = path.strip_prefix(repo)?.to_string_lossy();
-        let age = crate::git::git(
-            repo,
-            &["log", "--diff-filter=A", "--format=%ct", "--", &relative],
-        )
-        .unwrap_or_default()
-        .lines()
-        .last()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(i64::MAX);
+        let age = ages.get(relative.as_ref()).copied().unwrap_or(i64::MAX);
         for s in &i.steps {
             if s.status == Status::Planned
                 && !s.owner

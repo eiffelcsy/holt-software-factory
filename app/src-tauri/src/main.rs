@@ -32,16 +32,41 @@ fn binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 fn resolve_user_path(bin: &std::path::Path) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    // Capture the user's real login-shell PATH (nvm, fnm, homebrew, cargo, agy, vercel, wrangler, etc.)
-    // so GUI launches from Spotlight/Finder have the exact same CLI visibility as Terminal.
-    let login_path = Command::new(&shell)
-        .args(["-lic", "printf %s \"$PATH\""])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    // Capture the user's real login-shell PATH with a strict 3s timeout and sentinel markers
+    // so interactive shell prompts or MOTDs can never hang launch or corrupt PATH.
+    let login_path = (|| -> Option<String> {
+        let mut child = Command::new(&shell)
+            .args([
+                "-lic",
+                "printf '__HOLT_PATH_START__%s__HOLT_PATH_END__' \"$PATH\"",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) if st.success() => break,
+                Ok(Some(_)) => return None,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        let out = child.wait_with_output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let after = text.split("__HOLT_PATH_START__").nth(1)?;
+        let raw = after.split("__HOLT_PATH_END__").next()?.trim();
+        (!raw.is_empty()).then(|| raw.to_string())
+    })()
+    .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
     let app_codex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
     let agy_bin = format!("{home}/.gemini/antigravity/bin:{home}/Library/Application Support/Antigravity/bin");
     format!(

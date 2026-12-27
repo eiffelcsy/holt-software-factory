@@ -145,9 +145,13 @@ fn connection(mut stream: UnixStream, core: Arc<Foreman>) -> Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
     let mut line = String::new();
     let mut reader = BufReader::new(stream.try_clone()?);
-    // Requests are bounded so a broken client cannot exhaust the daemon.
+    // Requests are bounded so a broken client cannot exhaust the daemon, while allowing
+    // up to 25 MB base64-encoded voice audio / 12 MB attachments / 8 MB wallpapers.
     use std::io::Read;
-    reader.by_ref().take(2 * 1024 * 1024).read_line(&mut line)?;
+    reader
+        .by_ref()
+        .take(40 * 1024 * 1024)
+        .read_line(&mut line)?;
     ensure!(line.ends_with('\n'), "request too large or incomplete");
     let req: Value = serde_json::from_str(&line)?;
     let id = req["id"].clone();
@@ -656,8 +660,21 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "status" => {
             let store = core.store()?;
             Ok(
-                json!({"running":true,"home":core.home,"projects":store.projects()?,"runs":store.runs(true)?}),
+                json!({"running":true,"revision":core.revision(),"home":core.home,"projects":store.projects()?,"runs":store.runs(true)?}),
             )
+        }
+        "open_url" => {
+            let url = required(p, "url")?.trim();
+            ensure!(
+                url.starts_with("https://") || url.starts_with("http://"),
+                "only http(s) URLs may be opened"
+            );
+            #[cfg(target_os = "macos")]
+            let status = std::process::Command::new("open").arg(url).status()?;
+            #[cfg(not(target_os = "macos"))]
+            let status = std::process::Command::new("xdg-open").arg(url).status()?;
+            ensure!(status.success(), "failed to open URL");
+            Ok(json!({ "opened": url }))
         }
         "projects" => core.store()?.projects(),
         "runs" => Ok(serde_json::to_value(
@@ -4818,18 +4835,27 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .as_str()
                 .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains(".."))
                 .unwrap_or("recording.webm");
-            let tmp_path = std::env::temp_dir().join(format!(
-                "holt-voice-{}-{filename}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            ));
+            let ts_ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_path = std::env::temp_dir().join(format!("holt-voice-{ts_ns}-{filename}"));
+            let cfg_path = std::env::temp_dir().join(format!("holt-voice-cfg-{ts_ns}.curl"));
             std::fs::write(&tmp_path, &audio_bytes)?;
             let mut cmd = std::process::Command::new("curl");
             cmd.args(["-sS", "--max-time", "60", "-X", "POST", &endpoint]);
             if !api_key.trim().is_empty() {
-                cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+                if let Ok(mut f) = OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&cfg_path)
+                {
+                    let escaped = api_key.trim().replace('\\', "\\\\").replace('"', "\\\"");
+                    let _ = writeln!(f, "header = \"Authorization: Bearer {escaped}\"");
+                    cmd.args(["--config", &cfg_path.to_string_lossy()]);
+                }
             }
             cmd.args([
                 "-F",
@@ -4842,6 +4868,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let out = cmd.output();
             let _ = std::fs::remove_file(&tmp_path);
+            let _ = std::fs::remove_file(&cfg_path);
             let out = out.context("failed to invoke curl for transcription")?;
             let body = String::from_utf8_lossy(&out.stdout);
             if !out.status.success() {
@@ -5098,6 +5125,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(q);
+            drop(store);
             let mut work_log: Option<String> = None;
             let mut diff_stat: Option<String> = None;
             if let Some(branch) = &run.branch {
@@ -5110,12 +5138,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 work_log = std::fs::read_to_string(wt.join(&log_rel))
                     .ok()
                     .or_else(|| std::fs::read_to_string(path.join(&log_rel)).ok());
+                let target = config::target_branch(&path);
                 diff_stat = git::git(
                     &path,
                     &[
                         "diff",
                         "--stat",
-                        &format!("main...{branch}"),
+                        &format!("{target}...{branch}"),
                         "--",
                         ".",
                         ":!.factory",
@@ -6729,6 +6758,13 @@ fn invoke_assistant_model(
                 "messages": msgs,
                 "temperature": 0.2
             });
+            let ts_ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let body_path = std::env::temp_dir().join(format!("holt-cmd-body-{ts_ns}.json"));
+            let cfg_path = std::env::temp_dir().join(format!("holt-cmd-cfg-{ts_ns}.curl"));
+            let _ = std::fs::write(&body_path, payload.to_string());
             let mut cmd = std::process::Command::new("curl");
             cmd.args([
                 "-sS",
@@ -6741,10 +6777,23 @@ fn invoke_assistant_model(
                 "Content-Type: application/json",
             ]);
             if !api_key.trim().is_empty() {
-                cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+                if let Ok(mut f) = OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&cfg_path)
+                {
+                    let escaped = api_key.trim().replace('\\', "\\\\").replace('"', "\\\"");
+                    let _ = writeln!(f, "header = \"Authorization: Bearer {escaped}\"");
+                    cmd.args(["--config", &cfg_path.to_string_lossy()]);
+                }
             }
-            cmd.args(["-d", &payload.to_string()]);
-            match cmd.output() {
+            cmd.args(["--data-binary", &format!("@{}", body_path.display())]);
+            let curl_out = cmd.output();
+            let _ = std::fs::remove_file(&body_path);
+            let _ = std::fs::remove_file(&cfg_path);
+            match curl_out {
                 Ok(out) if out.status.success() => {
                     let body = String::from_utf8_lossy(&out.stdout);
                     if let Ok(resp) = serde_json::from_str::<Value>(&body) {
@@ -7395,7 +7444,7 @@ fn execute_assistant_action(
                 .as_i64()
                 .or_else(|| action["run_id"].as_i64())
                 .context("run id required")?;
-            dispatch(core, "start_run_now", &json!({ "id": id }))?;
+            dispatch(core, "start_run", &json!({ "id": id }))?;
             Ok(format!("started run #{id}"))
         }
         "stop_run" => {
@@ -7437,13 +7486,32 @@ fn execute_assistant_action(
         }
         "stop_dev_server" => {
             let p = require_proj()?;
-            dispatch(core, "stop_process", &json!({ "project": p }))?;
+            let running_ids: Vec<u64> = core
+                .processes
+                .lock()
+                .map(|pm| {
+                    pm.list(&p)
+                        .0
+                        .into_iter()
+                        .filter(|v| v["running"] == true)
+                        .filter_map(|v| v["id"].as_u64())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for pid in running_ids {
+                let _ = dispatch(core, "terminal_stop", &json!({ "id": pid }));
+            }
             Ok(format!("stopped dev server for {p}"))
         }
         "open_browser" => {
             let p = require_proj()?;
-            dispatch(core, "open_project_preview", &json!({ "project": p }))?;
-            Ok(format!("opened preview for {p}"))
+            let srv = dispatch(core, "start_dev_server", &json!({ "project": p }))?;
+            if let Some(url) = srv["url"].as_str() {
+                dispatch(core, "open_url", &json!({ "url": url }))?;
+                Ok(format!("opened {url}"))
+            } else {
+                Ok(format!("started dev server for {p}"))
+            }
         }
         "deploy" => {
             let p = require_proj()?;
@@ -7462,7 +7530,7 @@ fn execute_assistant_action(
             let p = require_proj()?;
             dispatch(
                 core,
-                "provision_database",
+                "provision_db",
                 &json!({
                     "project": p,
                     "provider": action["provider"].as_str().unwrap_or("neon"),
@@ -7475,7 +7543,7 @@ fn execute_assistant_action(
             let cmd = required(action, "command")?;
             dispatch(
                 core,
-                "run_project_command",
+                "terminal_run",
                 &json!({
                     "project": p,
                     "command": cmd,
@@ -7523,10 +7591,6 @@ fn locate_holt_repo() -> Option<PathBuf> {
     }
     if let Ok(home) = std::env::var("HOME") {
         candidates.push(PathBuf::from(&home).join("holt-software-factory"));
-        candidates.push(
-            PathBuf::from(&home)
-                .join("Documents/ChatGPT/softwarefactory/holt-software-factory-v0.2"),
-        );
     }
     candidates
         .into_iter()
@@ -7569,9 +7633,9 @@ fn trigger_self_update(home: &Path) -> Result<Value> {
         let log_path = home.join("update.log");
         let script = repo.join("scripts/update-app.sh");
         let cmd = format!(
-            "nohup bash '{}' > '{}' 2>&1 &",
-            script.display(),
-            log_path.display()
+            "nohup bash {} > {} 2>&1 &",
+            shell_quote(&script.display().to_string()),
+            shell_quote(&log_path.display().to_string())
         );
         let status = std::process::Command::new("sh")
             .args(["-c", &cmd])
@@ -7586,20 +7650,45 @@ fn trigger_self_update(home: &Path) -> Result<Value> {
             "log": log_path.display().to_string(),
         }));
     }
-    // Binary-only macOS install without a local git clone: download the GitHub Release zip and swap Holt.app.
+    // Binary-only macOS install without a local git clone: download the GitHub Release zip,
+    // verify SHA-256 when provided, and swap Holt.app with backup/rollback.
     let info = check_github_update();
     let dl_url = info["download_url"]
         .as_str()
-        .filter(|u| u.ends_with(".zip"))
+        .filter(|u| u.starts_with("https://") && u.ends_with(".zip"))
         .context("local Holt repo not found and no prebuilt .zip asset on the latest release")?;
+    let sha_url = info["sha256_url"]
+        .as_str()
+        .filter(|u| u.starts_with("https://"))
+        .unwrap_or("");
     let log_path = home.join("update.log");
+    let verify_step = if !sha_url.is_empty() {
+        format!(
+            "curl -sSL {} -o \"$tmp/Holt.zip.sha256\" && expected=$(awk '{{print $1}}' \"$tmp/Holt.zip.sha256\") && actual=$(shasum -a 256 \"$tmp/Holt.zip\" | awk '{{print $1}}') && test \"$expected\" = \"$actual\"; ",
+            shell_quote(sha_url)
+        )
+    } else {
+        String::new()
+    };
     let script = format!(
-        "set -eu; tmp=$(mktemp -d /tmp/holt-upd.XXXXXX); curl -sSL '{dl_url}' -o \"$tmp/Holt.zip\"; ditto -xk \"$tmp/Holt.zip\" \"$tmp/ext\"; app=$(find \"$tmp/ext\" -maxdepth 3 -name 'Holt.app' | head -n 1); test -n \"$app\"; rm -rf /Applications/Holt.app; cp -R \"$app\" /Applications/Holt.app; rm -rf \"$tmp\"; (pkill -x Holt || true); sleep 1; open -a /Applications/Holt.app; launchctl kickstart -k \"gui/$(id -u)/dev.holt.foreman\" >/dev/null 2>&1 || true"
+        "set -eu; tmp=$(mktemp -d /tmp/holt-upd.XXXXXX); trap 'rm -rf \"$tmp\"' EXIT; \
+         curl -sSL {} -o \"$tmp/Holt.zip\"; {verify_step}\
+         ditto -xk \"$tmp/Holt.zip\" \"$tmp/ext\"; \
+         app=$(find \"$tmp/ext\" -maxdepth 3 -name 'Holt.app' | head -n 1); test -n \"$app\"; \
+         dest=\"/Applications/Holt.app\"; \
+         if [ ! -w /Applications ]; then mkdir -p \"$HOME/Applications\"; dest=\"$HOME/Applications/Holt.app\"; fi; \
+         bak=\"$tmp/Holt.app.bak\"; \
+         if [ -d \"$dest\" ]; then cp -R \"$dest\" \"$bak\"; fi; \
+         rm -rf \"$dest\"; \
+         if ! cp -R \"$app\" \"$dest\"; then if [ -d \"$bak\" ]; then cp -R \"$bak\" \"$dest\"; fi; exit 1; fi; \
+         (pkill -x Holt || true); sleep 1; open -a \"$dest\"; \
+         launchctl kickstart -k \"gui/$(id -u)/dev.holt.foreman\" >/dev/null 2>&1 || true",
+        shell_quote(dl_url)
     );
     let cmd = format!(
-        "nohup sh -c {} > '{}' 2>&1 &",
+        "nohup sh -c {} > {} 2>&1 &",
         shell_quote(&script),
-        log_path.display()
+        shell_quote(&log_path.display().to_string())
     );
     let status = std::process::Command::new("sh")
         .args(["-c", &cmd])
@@ -7671,14 +7760,28 @@ fn check_github_update() -> Value {
                             })
                         })
                         .or_else(|| v["html_url"].as_str().map(String::from));
+                    let sha256_url = v["assets"].as_array().and_then(|arr| {
+                        arr.iter().find_map(|a| {
+                            let name = a["name"].as_str().unwrap_or("");
+                            if name.ends_with(".sha256") {
+                                a["browser_download_url"].as_str().map(String::from)
+                            } else {
+                                None
+                            }
+                        })
+                    });
                     let newer = is_newer_version(current, tag);
+                    let zip_self_update = asset_url
+                        .as_deref()
+                        .is_some_and(|u| u.starts_with("https://") && u.ends_with(".zip"));
                     return json!({
                         "ok": true,
                         "current": current,
                         "latest": tag,
                         "update_available": newer,
-                        "can_self_update": can_self_update,
+                        "can_self_update": can_self_update || zip_self_update,
                         "download_url": asset_url,
+                        "sha256_url": sha256_url,
                         "release_url": v["html_url"].as_str(),
                         "source": "github_release",
                     });

@@ -13,7 +13,9 @@ for binary in holt holt-agent-codex holt-agent-claude holt-agent-gemini holt-age
     cp "target/release/$binary" "$app/Resources/bin/$binary"
 done
 cp app/src-tauri/icons/icon.png "$app/Resources/icon.png"
-cat > "$app/Info.plist" <<'PLIST'
+VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/holt/Cargo.toml | head -n 1)
+VERSION=${VERSION:-0.2.0}
+cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -22,7 +24,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Holt</string>
 <key>CFBundleIdentifier</key><string>dev.holt.app</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>${VERSION}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>icon.png</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>

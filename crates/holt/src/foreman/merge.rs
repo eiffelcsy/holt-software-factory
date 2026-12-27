@@ -133,7 +133,10 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         );
     }
     let findings = irreversible::detect(&repo, &target, &branch, &config)?;
-    let changed = git::git(&repo, &["diff", "--name-only", &format!("main...{branch}")])?;
+    let changed = git::git(
+        &repo,
+        &["diff", "--name-only", &format!("{target}...{branch}")],
+    )?;
     let changed: Vec<_> = changed.lines().map(String::from).collect();
     let log = format!(".factory/work/{}.md", branch.replace('/', "-"));
     // Checks and rules come from `.factory`, which reviewers never see: a worker may change only its log.
@@ -152,6 +155,49 @@ pub fn merge(core: &Foreman, id: i64) -> Result<()> {
         }
     }
     let mut risk = Risk::new(&config.risk)?.classify(&changed);
+    // Destructive-diff guard: flag large net file deletions (>=80 lines & >60% deleted) so
+    // an agent can never silently wipe existing source files without review.
+    if r.agent.as_deref() != Some("owner") {
+        if let Ok(numstat) = git::git(
+            &repo,
+            &["diff", "--numstat", &format!("{target}...{branch}")],
+        ) {
+            let mut wiped = Vec::new();
+            for line in numstat.lines() {
+                let mut cols = line.split('\t');
+                let (Some(add_s), Some(del_s), Some(fpath)) =
+                    (cols.next(), cols.next(), cols.next())
+                else {
+                    continue;
+                };
+                if fpath.starts_with(".factory/")
+                    || fpath.ends_with(".lock")
+                    || fpath.ends_with("package-lock.json")
+                {
+                    continue;
+                }
+                let (Ok(added), Ok(deleted)) = (add_s.parse::<u64>(), del_s.parse::<u64>()) else {
+                    continue;
+                };
+                if deleted >= 80 && deleted > added.saturating_mul(3) {
+                    wiped.push(format!("{fpath} (-{deleted}/+{added})"));
+                }
+            }
+            if !wiped.is_empty() {
+                risk.class = Class::Guarded;
+                let _ = core.store()?.event(
+                    Some(&r.project),
+                    "destructive_diff_warning",
+                    &format!(
+                        "{}/{}: large deletion escalated for review: {}",
+                        r.item,
+                        r.step,
+                        wiped.join(", ")
+                    ),
+                );
+            }
+        }
+    }
     if super::health::strict(core, &r.project)? {
         risk.class = Class::Guarded;
     }

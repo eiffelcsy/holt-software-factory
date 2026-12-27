@@ -39,7 +39,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let mut version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 12, "state database is newer than this binary");
+        ensure!(version <= 13, "state database is newer than this binary");
         if version == 0 {
             db.execute_batch("BEGIN;
 CREATE TABLE IF NOT EXISTS project(name TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,paused INTEGER NOT NULL DEFAULT 1,paused_until TEXT,approved_direction TEXT);
@@ -100,6 +100,25 @@ PRAGMA user_version=1;COMMIT;")?;
             // main's head before a merge, so a later undo can revert exactly that run.
             db.execute_batch(
                 "BEGIN;ALTER TABLE run ADD COLUMN merge_base TEXT;PRAGMA user_version=12;COMMIT;",
+            )?;
+        }
+        if version < 13 {
+            // Operational indexes to eliminate full-table scans on UI polls, usage, and scheduling.
+            db.execute_batch(
+                "BEGIN;
+CREATE INDEX IF NOT EXISTS idx_run_project_id ON run(project, id DESC);
+CREATE INDEX IF NOT EXISTS idx_run_project_status ON run(project, status);
+CREATE INDEX IF NOT EXISTS idx_run_account_status ON run(account, status);
+CREATE INDEX IF NOT EXISTS idx_event_project_id ON event(project, id DESC);
+CREATE INDEX IF NOT EXISTS idx_event_run_id ON event(run, id DESC);
+CREATE INDEX IF NOT EXISTS idx_event_at ON event(at);
+CREATE INDEX IF NOT EXISTS idx_usage_account_at ON usage(account, at);
+CREATE INDEX IF NOT EXISTS idx_usage_at ON usage(at);
+CREATE INDEX IF NOT EXISTS idx_usage_run ON usage(run);
+CREATE INDEX IF NOT EXISTS idx_needs_you_open ON needs_you(project, answered_at);
+CREATE INDEX IF NOT EXISTS idx_review_project_id ON review(project, id DESC);
+CREATE INDEX IF NOT EXISTS idx_metric_project_name ON metric(project, name);
+PRAGMA user_version=13;COMMIT;",
             )?;
         }
         Ok(Self {

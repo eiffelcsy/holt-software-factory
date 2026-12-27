@@ -83,7 +83,7 @@ fn fetch(executable: &str, timeout: Duration) -> Result<Value> {
             "{}",
             json!({
                 "id":1,"method":"initialize",
-                "params":{"clientInfo":{"name":"holt","title":"Holt","version":"0.1.0"}}
+                "params":{"clientInfo":{"name":"holt","title":"Holt","version":env!("CARGO_PKG_VERSION")}}
             })
         )?;
         input.flush()?;
@@ -193,8 +193,13 @@ fn reset_unix(when: &str, zone: &str) -> Option<u64> {
         Some((day, clock)) => (day.to_string(), clock),
         None => (date(&["+%b %d"])?, when),
     };
-    let clock = clock.to_uppercase();
-    let (time, half) = clock.split_at(clock.len().checked_sub(2)?);
+    let clock = clock.trim().to_uppercase();
+    let (time, half) = if let Some(t) = clock.strip_suffix("AM") {
+        (t.trim(), "AM")
+    } else {
+        let t = clock.strip_suffix("PM")?;
+        (t.trim(), "PM")
+    };
     // date(1) fills unset fields from the current time, so give it the seconds too.
     let clock = format!(
         "{time}{}:00{half}",

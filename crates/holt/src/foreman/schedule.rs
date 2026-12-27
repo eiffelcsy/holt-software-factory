@@ -710,23 +710,24 @@ fn detect_stalled_runs(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<(
             "stalled_detected",
             &format!("run #{} ({}) idle {}s", r.id, r.stage, idle),
         );
-        super::notify_event(
-            &core.home,
-            "stalled",
-            &format!("Holt · {} stalled", r.project),
-            &format!(
-                "{} ({}) has been idle for {}m {}s.",
-                if r.item.is_empty() { "Run" } else { &r.item },
-                r.stage,
-                idle / 60,
-                idle % 60
-            ),
+        let title = format!("Holt · {} stalled", r.project);
+        let body = format!(
+            "{} ({}) has been idle for {}m {}s.",
+            if r.item.is_empty() { "Run" } else { &r.item },
+            r.stage,
+            idle / 60,
+            idle % 60
         );
+        let home_clone = core.home.clone();
+        std::thread::spawn(move || {
+            super::notify_event(&home_clone, "stalled", &title, &body);
+        });
     }
     Ok(())
 }
 
-/// Rotates oversized logs (>5 MB) in `home` and prunes SQLite `event` rows older than `keep_days`.
+/// Rotates oversized logs (>5 MB), prunes SQLite `event` rows older than `keep_days`,
+/// and garbage-collects finished worktrees older than 1 hour.
 pub fn rotate_logs_and_prune_db(
     home: &Path,
     store: &crate::state::Store,
@@ -753,6 +754,51 @@ pub fn rotate_logs_and_prune_db(
         "DELETE FROM event WHERE at < ?1 AND (run IS NULL OR run NOT IN (SELECT id FROM run WHERE status IN ('queued','starting','running','checking','passed','merging')))",
         [&cutoff],
     )?;
+    let mut keep_wt = std::collections::HashSet::new();
+    if let Ok(mut q) = store.db.prepare(
+        "SELECT project, branch FROM run WHERE status IN ('queued','starting','running','checking','passed','merging','waiting_review') AND branch IS NOT NULL",
+    ) {
+        if let Ok(rows) =
+            q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
+            for row in rows.flatten() {
+                keep_wt.insert((row.0, row.1.replace('/', "-")));
+            }
+        }
+    }
+    let wt_root = home.join("worktrees");
+    if let Ok(projs) = std::fs::read_dir(&wt_root) {
+        for pe in projs.flatten() {
+            let pp = pe.path();
+            let Some(pname) = pp.file_name().and_then(|s| s.to_str()).map(String::from) else {
+                continue;
+            };
+            if let Ok(wts) = std::fs::read_dir(&pp) {
+                for we in wts.flatten() {
+                    let wp = we.path();
+                    if !wp.is_dir() {
+                        continue;
+                    }
+                    let Some(wname) = wp.file_name().and_then(|s| s.to_str()).map(String::from)
+                    else {
+                        continue;
+                    };
+                    if keep_wt.contains(&(pname.clone(), wname)) {
+                        continue;
+                    }
+                    let old_enough = we
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > Duration::from_secs(3600));
+                    if old_enough {
+                        let _ = std::fs::remove_dir_all(&wp);
+                    }
+                }
+            }
+        }
+    }
     Ok((rotated, pruned))
 }
 
@@ -831,12 +877,14 @@ pub fn check_circuit_breaker(
         "circuit_breaker",
         &format!("auto-paused after {threshold} consecutive failures"),
     );
-    super::notify_event(
-        &core.home,
-        "circuit_breaker",
-        &format!("Holt · {project} auto-paused"),
-        &format!("Circuit breaker tripped after {threshold} consecutive failures."),
-    );
+    drop(stmt);
+    drop(store);
+    let home_clone = core.home.clone();
+    let title = format!("Holt · {project} auto-paused");
+    let body = format!("Circuit breaker tripped after {threshold} consecutive failures.");
+    std::thread::spawn(move || {
+        super::notify_event(&home_clone, "circuit_breaker", &title, &body);
+    });
     core.notify();
     Ok(true)
 }

@@ -2025,6 +2025,84 @@ button,
   background-position: center;
 }
 
+/* Getting Started Launchpad Checklist (sharp rectangular Holt geometry) */
+.launchpad-card {
+  overflow: hidden;
+  border-left: 2px solid var(--amber);
+}
+.launchpad-bar {
+  width: 84px;
+  height: 5px;
+  background: var(--rule);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.launchpad-bar span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  transition: width 240ms var(--holt-ease);
+}
+.launchpad-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+.launchpad-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rule);
+  border-right: 1px solid var(--rule);
+}
+.launchpad-row strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.launchpad-row small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+.launchpad-row.is-done {
+  opacity: 0.65;
+}
+.launchpad-row.is-done strong {
+  text-decoration: line-through;
+  color: var(--quiet);
+}
+.launchpad-num {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 10.5px;
+  color: var(--quiet);
+}
+.launchpad-row.is-done .launchpad-num {
+  border-color: var(--green);
+  color: var(--green);
+}
+.launchpad-return {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: var(--quiet);
+  background: rgba(0, 0, 0, 0.14);
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    Architectural Routing Redesign (.rx-*)
    Flat hairline KPI strip, underline stage tabs, solid energy wires,

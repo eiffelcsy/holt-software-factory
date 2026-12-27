@@ -28,7 +28,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Condvar, Mutex, MutexGuard,
     },
     time::Duration,
@@ -38,6 +38,7 @@ pub struct Foreman {
     pub store: Mutex<Store>,
     pub wake: (Mutex<bool>, Condvar),
     pub stopping: AtomicBool,
+    pub revision: AtomicU64,
     repo_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     /// Shared git config per repo: the baseline taken when its first agent started, and how many run now.
     git_configs: Mutex<BTreeMap<PathBuf, (String, usize)>>,
@@ -56,6 +57,7 @@ impl Foreman {
             store: Mutex::new(store),
             wake: (Mutex::new(false), Condvar::new()),
             stopping: AtomicBool::new(false),
+            revision: AtomicU64::new(1),
             repo_locks: Mutex::new(BTreeMap::new()),
             git_configs: Mutex::new(BTreeMap::new()),
             processes: Mutex::new(terminal::ProcessManager::default()),
@@ -67,10 +69,14 @@ impl Foreman {
             .map_err(|_| anyhow::anyhow!("state lock poisoned"))
     }
     pub fn notify(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut wake) = self.wake.0.lock() {
             *wake = true;
             self.wake.1.notify_all();
         }
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
     }
     pub fn repo_lock(&self, name: &str) -> Result<Arc<Mutex<()>>> {
         Ok(self

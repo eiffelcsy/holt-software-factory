@@ -88,6 +88,7 @@ async function mountApp() {
     analyze_workflow: { profile: 'web', workflow_prompt: '# Project Workflow' },
     preview_branch: { worktree: '/tmp/wt', branch: 'holt/d-1', url: 'file:///tmp/wt/index.html', command: 'open index.html', opened: true, has_html: true, preview_html: '<h1>Hello</h1>' },
     start_dev_server: { id: 1, label: 'Local server (:4173)', url: 'http://127.0.0.1:4173', running: true },
+    open_url: { opened: 'http://127.0.0.1:4173' },
     terminal_run: { id: 2, label: 'Open browser', running: false },
     tweak_item: { run: 12, step: 2 },
     propose_wave: { run: 13 },
@@ -166,7 +167,7 @@ test('Try feature launches live server in browser, live run log modal, and escap
   const { node, hooks, calls } = await mountApp();
   await hooks.openPreviewModal('D-1');
   assert.ok(calls.some(([, a]) => a.method === 'start_dev_server' && a.params.project === 'demo'));
-  assert.ok(calls.some(([, a]) => a.method === 'terminal_run' && a.params.command.includes('http://127.0.0.1:4173')));
+  assert.ok(calls.some(([, a]) => a.method === 'open_url' && a.params.url.includes('http://127.0.0.1:4173')));
   await hooks.openRunModal(10);
   assert.match(node('#modal').innerHTML, /Step 1 completed/);
   await hooks.openReviewModal(10);
@@ -245,4 +246,8 @@ test('Settings view renders all sections, System Doctor & Cleanup, and Stalled c
   assert.match(node('#main').innerHTML, /Keep waiting/);
   assert.match(node('#main').innerHTML, /Rebase &amp; resolve/);
   assert.match(node('#main').innerHTML, /Circuit breaker/);
+
+  await hooks.handleAction({ dataset: { view: 'factory' } });
+  assert.match(node('#main').innerHTML, /Getting Started · Launchpad/);
+  assert.match(node('#main').innerHTML, /Return loop:/);
 });

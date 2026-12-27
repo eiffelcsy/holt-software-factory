@@ -28,34 +28,170 @@ pub fn cached_used_percent(adapter: &str) -> Option<f64> {
         .reduce(f64::max)
 }
 
+fn provider_in_flight() -> &'static std::sync::Mutex<std::collections::BTreeSet<String>> {
+    use std::{
+        collections::BTreeSet,
+        sync::{Mutex, OnceLock},
+    };
+    static FLIGHT: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    FLIGHT.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+type DbSig = (i64, i64, i64, i64);
+type SnapshotEntry = (u64, DbSig, std::time::Instant, Value);
+type SnapshotCacheMap = std::collections::BTreeMap<String, SnapshotEntry>;
+
+fn snapshot_cache() -> &'static std::sync::Mutex<SnapshotCacheMap> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<SnapshotCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SnapshotCacheMap::new()))
+}
+
+fn db_signature(store: &crate::state::Store) -> DbSig {
+    store
+        .db
+        .query_row(
+            "SELECT (SELECT coalesce(max(id),0) FROM event), (SELECT coalesce(max(id),0) FROM usage), (SELECT coalesce(max(id),0) FROM run), (SELECT coalesce(max(id),0) FROM needs_you)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap_or((0, 0, 0, 0))
+}
+
+fn git_info_cache(
+) -> &'static std::sync::Mutex<std::collections::BTreeMap<PathBuf, (std::time::Instant, Value)>> {
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, OnceLock},
+        time::Instant,
+    };
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, (Instant, Value)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Non-blocking provider quota lookup: returns cached value immediately and refreshes expired
+/// adapters on a background thread so UI polls and the SQLite store lock never stall for 5-30s.
 fn provider_usage(adapter: &str) -> Value {
     use std::time::{Duration, Instant};
+    let mut cached: Option<(Instant, Value)> = None;
     if let Ok(cache) = provider_cache().lock() {
-        if let Some((at, report)) = cache.get(adapter) {
-            if at.elapsed() < Duration::from_secs(120) {
-                return report.clone();
+        if let Some(entry) = cache.get(adapter) {
+            if entry.0.elapsed() < Duration::from_secs(120) {
+                return entry.1.clone();
+            }
+            cached = Some(entry.clone());
+        }
+    }
+    let should_spawn = provider_in_flight()
+        .lock()
+        .map(|mut set| set.insert(adapter.to_string()))
+        .unwrap_or(false);
+    if should_spawn {
+        let adapter_name = adapter.to_string();
+        std::thread::spawn(move || {
+            let report = crate::adapter::call::<_, Value>(&adapter_name, "quota", &json!({}))
+                .ok()
+                .filter(|value| value.is_object())
+                .unwrap_or_else(|| {
+                    json!({"available":false,"reason":"Subscription limits unavailable from this adapter"})
+                });
+            if let Ok(mut cache) = provider_cache().lock() {
+                cache.insert(adapter_name.clone(), (Instant::now(), report));
+            }
+            if let Ok(mut set) = provider_in_flight().lock() {
+                set.remove(&adapter_name);
+            }
+        });
+    }
+    cached.map(|(_, report)| report).unwrap_or_else(
+        || json!({"available":false,"loading":true,"reason":"Refreshing subscription limits…"}),
+    )
+}
+
+fn cached_git_info(path: &Path) -> Value {
+    use std::time::{Duration, Instant};
+    if let Ok(cache) = git_info_cache().lock() {
+        if let Some((at, info)) = cache.get(path) {
+            if at.elapsed() < Duration::from_secs(10) {
+                return info.clone();
             }
         }
     }
-    let report = crate::adapter::call::<_, Value>(adapter, "quota", &json!({}))
-        .ok().filter(|value| value.is_object())
-        .unwrap_or_else(|| json!({"available":false,"reason":"Subscription limits unavailable from this adapter"}));
-    if let Ok(mut cache) = provider_cache().lock() {
-        cache.insert(adapter.into(), (Instant::now(), report.clone()));
+    let git_branch = crate::git::git(path, &["branch", "--show-current"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let git_remote = crate::git::git(path, &["remote", "get-url", "origin"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (git_ahead, git_behind) = if git_remote.is_some() {
+        crate::git::git(
+            path,
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+        )
+        .ok()
+        .and_then(|s| {
+            let mut parts = s.split_whitespace();
+            let a = parts.next()?.parse::<u64>().ok()?;
+            let b = parts.next()?.parse::<u64>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    let info = json!({
+        "branch": git_branch,
+        "remote": git_remote,
+        "ahead": git_ahead,
+        "behind": git_behind,
+    });
+    if let Ok(mut cache) = git_info_cache().lock() {
+        cache.insert(path.to_path_buf(), (Instant::now(), info.clone()));
     }
-    report
+    info
 }
 
 pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
+    use std::time::{Duration, Instant};
     let project_trimmed = project.trim();
+    let rev = core.revision();
+    let cache_key = format!("{}::{}", core.home.display(), project_trimmed);
+    let db_sig = core
+        .store()
+        .map(|s| db_signature(&s))
+        .unwrap_or((0, 0, 0, 0));
+    // Fast path: when Foreman revision + SQLite primary-key watermarks are unchanged within 8s, return cached snapshot (<0.3ms).
+    let live_proc_count = core
+        .processes
+        .lock()
+        .map(|pm| pm.list(project_trimmed).1)
+        .unwrap_or(0);
+    if let Ok(cache) = snapshot_cache().lock() {
+        if let Some((cached_rev, cached_sig, at, val)) = cache.get(&cache_key) {
+            if *cached_rev == rev
+                && *cached_sig == db_sig
+                && at.elapsed() < Duration::from_secs(8)
+                && val["running_processes_count"].as_u64() == Some(live_proc_count as u64)
+            {
+                return Ok(val.clone());
+            }
+        }
+    }
     let machine = MachineConfig::load(&core.home)?;
     let now = jiff::Timestamp::now();
-    let store = core.store()?;
+    // Run non-blocking provider quota lookups BEFORE acquiring the global SQLite store mutex.
     let provider_usage = machine
         .agents
         .iter()
         .map(|(name, agent)| (name.clone(), provider_usage(&agent.adapter)))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let cutoff_30d = (now - jiff::SignedDuration::from_hours(30 * 24)).to_string();
+    let cutoff_7d = (now - jiff::SignedDuration::from_hours(7 * 24)).to_string();
+    let cutoff_1d = (now - jiff::SignedDuration::from_hours(24)).to_string();
+    let month_start = format!("{}-01T00:00:00Z", &now.to_string()[..7]);
+    let store = core.store()?;
     let mut accounts = Vec::new();
     for (name, account) in &machine.accounts {
         let mut value = foreman::pace::telemetry(&store, name, account, now)?;
@@ -75,13 +211,13 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
                 || json!({"available":false,"reason":"No connection reports subscription limits"}),
             );
         let (samples, input, output, cache_read, cost): (i64, i64, i64, i64, Option<f64>) = store.db.query_row(
-            "SELECT count(*),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0),sum(cost_usd) FROM usage WHERE account=?1 AND julianday(at)>=julianday('now','-30 days')",
-            [name],
+            "SELECT count(*),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0),sum(cost_usd) FROM usage WHERE account=?1 AND at>=?2",
+            params![name, &cutoff_30d],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
         let month_cost: Option<f64> = store.db.query_row(
-            "SELECT sum(cost_usd) FROM usage WHERE account=?1 AND at>=strftime('%Y-%m-01','now')",
-            [name],
+            "SELECT sum(cost_usd) FROM usage WHERE account=?1 AND at>=?2",
+            params![name, &month_start],
             |r| r.get(0),
         )?;
         value["cost_30d"] = json!(cost);
@@ -99,14 +235,14 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
             .collect::<Vec<_>>());
         accounts.push(value);
     }
-    let mut query = store.db.prepare("SELECT u.id,u.at,u.run,u.account,u.stage,coalesce(u.input,0),coalesce(u.output,0),u.units,u.cost_usd,r.model,r.agent FROM usage u LEFT JOIN run r ON r.id=u.run WHERE julianday(u.at)>=julianday('now','-30 days') ORDER BY u.id DESC LIMIT 10000")?;
-    let samples=query.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"account":r.get::<_,String>(3)?,"stage":r.get::<_,Option<String>>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"units":r.get::<_,f64>(7)?,"cost":r.get::<_,Option<f64>>(8)?,"model":r.get::<_,Option<String>>(9)?,"agent":r.get::<_,Option<String>>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut query = store.db.prepare("SELECT u.id,u.at,u.run,u.account,u.stage,coalesce(u.input,0),coalesce(u.output,0),u.units,u.cost_usd,r.model,r.agent FROM usage u LEFT JOIN run r ON r.id=u.run WHERE u.at>=?1 ORDER BY u.id DESC LIMIT 2000")?;
+    let samples=query.query_map([&cutoff_30d],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"account":r.get::<_,String>(3)?,"stage":r.get::<_,Option<String>>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"units":r.get::<_,f64>(7)?,"cost":r.get::<_,Option<f64>>(8)?,"model":r.get::<_,Option<String>>(9)?,"agent":r.get::<_,Option<String>>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(query);
-    let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND julianday(coalesce(ended,?1))>=julianday('now','-1 day') ORDER BY id DESC LIMIT 1000")?;
-    let sessions=q.query_map([now.to_string()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut q=store.db.prepare("SELECT id,account,stage,status,started,ended FROM run WHERE started IS NOT NULL AND coalesce(ended,?1)>=?2 ORDER BY id DESC LIMIT 500")?;
+    let sessions=q.query_map(params![now.to_string(), &cutoff_1d],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"account":r.get::<_,Option<String>>(1)?,"stage":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,String>(4)?,"ended":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    let mut q=store.db.prepare("SELECT r.project,coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE julianday(u.at)>=julianday('now','-7 days') GROUP BY r.project ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
-    let projects_usage=q.query_map([],|r|Ok(json!({"project":r.get::<_,String>(0)?,"units_7d":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut q=store.db.prepare("SELECT r.project,coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE u.at>=?1 GROUP BY r.project ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let projects_usage=q.query_map([&cutoff_7d],|r|Ok(json!({"project":r.get::<_,String>(0)?,"units_7d":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
     // Allow Usage, Models, and global memory/skills to load cleanly even with zero projects.
     if project_trimmed.is_empty() {
@@ -158,18 +294,18 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let mut q=store.db.prepare("SELECT id,at,run,kind,detail,to_status FROM event WHERE project=?1 ORDER BY id DESC LIMIT 200")?;
     let events=q.query_map([project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,String>(1)?,"run":r.get::<_,Option<i64>>(2)?,"kind":r.get::<_,String>(3)?,"detail":r.get::<_,Option<String>>(4)?,"to_status":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    let mut q=store.db.prepare("SELECT id,step,item,stage,status,account,model,started,ended,estimated_units,host_state FROM run WHERE project=?1 ORDER BY id DESC")?;
+    let mut q=store.db.prepare("SELECT id,step,item,stage,status,account,model,started,ended,estimated_units,host_state FROM run WHERE project=?1 ORDER BY id DESC LIMIT 300")?;
     let mut details=q.query_map([project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"step":r.get::<_,u32>(1)?,"item":r.get::<_,String>(2)?,"stage":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"account":r.get::<_,Option<String>>(5)?,"model":r.get::<_,Option<String>>(6)?,"started":r.get::<_,Option<String>>(7)?,"ended":r.get::<_,Option<String>>(8)?,"estimated_units":r.get::<_,f64>(9)?,"host_state":r.get::<_,Option<String>>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    let mut q=store.db.prepare("SELECT build_run,review_run,risk,mode,passed,caught FROM review WHERE project=?1 ORDER BY id DESC")?;
+    let mut q=store.db.prepare("SELECT build_run,review_run,risk,mode,passed,caught FROM review WHERE project=?1 ORDER BY id DESC LIMIT 200")?;
     let reviews=q.query_map([project],|r|Ok(json!({"build_run":r.get::<_,i64>(0)?,"review_run":r.get::<_,i64>(1)?,"risk":r.get::<_,String>(2)?,"mode":r.get::<_,String>(3)?,"passed":r.get::<_,bool>(4)?,"caught":r.get::<_,bool>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
     // First-pass verified rate, tokens and cost per stage, agent and exact model (H-35).
     let mut q=store.db.prepare("SELECT r.stage,coalesce(nullif(r.model,''),r.agent),count(*),sum(r.status='merged'),sum(r.status='merged' AND r.tries=0),coalesce(sum(u.input),0),coalesce(sum(u.output),0),sum(u.cost),r.agent FROM run r LEFT JOIN (SELECT run,sum(input) input,sum(output) output,sum(cost_usd) cost FROM usage GROUP BY run) u ON u.run=r.id WHERE r.project=?1 AND r.agent IS NOT NULL AND r.agent NOT IN ('owner','verification') GROUP BY r.stage,coalesce(nullif(r.model,''),r.agent),r.agent ORDER BY r.stage,coalesce(nullif(r.model,''),r.agent)")?;
     let route_stats=q.query_map([project],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"agent":r.get::<_,String>(1)?,"runs":r.get::<_,i64>(2)?,"merged":r.get::<_,i64>(3)?,"first_pass":r.get::<_,i64>(4)?,"input":r.get::<_,i64>(5)?,"output":r.get::<_,i64>(6)?,"cost_usd":r.get::<_,Option<f64>>(7)?,"gateway":r.get::<_,Option<String>>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    let mut q=store.db.prepare("SELECT coalesce(u.stage,'build'),coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1 AND julianday(u.at)>=julianday('now','-30 days') GROUP BY coalesce(u.stage,'build') ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
-    let stages=q.query_map([project_trimmed],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut q=store.db.prepare("SELECT coalesce(u.stage,'build'),coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u JOIN run r ON r.id=u.run WHERE r.project=?1 AND u.at>=?2 GROUP BY coalesce(u.stage,'build') ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+    let stages=q.query_map(params![project_trimmed, &cutoff_30d],|r|Ok(json!({"stage":r.get::<_,String>(0)?,"units":r.get::<_,f64>(1)?,"runs":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
     let mut route_log: Vec<Value> = Vec::new();
     {
@@ -207,6 +343,8 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
             }));
         }
     }
+    // Release SQLite store lock BEFORE reading per-run request JSON files from disk!
+    drop(store);
     for run in &mut details {
         let request = if run["stage"] == "review" {
             bounded(
@@ -241,7 +379,6 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
             .collect::<std::collections::BTreeSet<_>>();
         run["eligible_accounts"] = json!(accounts);
     }
-    drop(store);
     let detected_profile = config::detect_profile(&path);
     let workflow_prompt_path = path.join(config::WORKFLOW_PROMPT_PATH);
     let workflow_prompt_exists = workflow_prompt_path.exists();
@@ -274,44 +411,14 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
         .lock()
         .map(|pm| pm.list(project))
         .unwrap_or_default();
-    let git_branch = crate::git::git(&path, &["branch", "--show-current"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let git_remote = crate::git::git(&path, &["remote", "get-url", "origin"])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let (git_ahead, git_behind) = if git_remote.is_some() {
-        crate::git::git(
-            &path,
-            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
-        )
-        .ok()
-        .and_then(|s| {
-            let mut parts = s.split_whitespace();
-            let a = parts.next()?.parse::<u64>().ok()?;
-            let b = parts.next()?.parse::<u64>().ok()?;
-            Some((a, b))
-        })
-        .unwrap_or((0, 0))
-    } else {
-        (0, 0)
-    };
-    let git_info = json!({
-        "branch": git_branch,
-        "remote": git_remote,
-        "ahead": git_ahead,
-        "behind": git_behind,
-    });
+    let git_info = cached_git_info(&path);
     let default_checks = config
         .level(config.default_level())
         .unwrap_or_default()
         .into_iter()
         .map(|(n, r)| json!({"name": n, "run": r}))
         .collect::<Vec<_>>();
-    Ok(
-        json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"stages":stages,"projects_usage":projects_usage,"events":events,"run_details":details,"account_sessions":sessions,"routing_log":route_log,
+    let payload = json!({"at":now.to_string(),"accounts":accounts,"samples":samples,"stages":stages,"projects_usage":projects_usage,"events":events,"run_details":details,"account_sessions":sessions,"routing_log":route_log,
         "reviews":reviews,"route_stats":route_stats,"health":foreman::health::view(core,project)?,"ready":records::ready::list(&path)?,
         "direction":std::fs::read_to_string(path.join(".factory/direction.md"))?,
         "decisions":foreman::report::decisions(&path)?,"budget_overhead":config.budget.overhead,
@@ -322,8 +429,11 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
         "processes":processes,"running_processes_count":running_processes_count,"git_info":git_info,
         "review_config":config.review,"git_merge":config.git.merge,"default_checks":default_checks,
         "research_config":config.research,"release":config.release,
-        "sample_limit":10000,"sample_truncated":samples.len()==10000}),
-    )
+        "sample_limit":2000,"sample_truncated":samples.len()==2000});
+    if let Ok(mut cache) = snapshot_cache().lock() {
+        cache.insert(cache_key, (rev, db_sig, Instant::now(), payload.clone()));
+    }
+    Ok(payload)
 }
 fn bounded(path: &Path) -> Option<String> {
     use std::io::Read;

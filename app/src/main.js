@@ -87,6 +87,9 @@ function getAppearanceLabel() {
   const toneLabel = ap.tone === 'cool' ? ' · Cool' : '';
   return `${names[ap.preset] || 'Greek Temple'}${toneLabel} · ${ap.panelBlur}px`;
 }
+const IS_POPOVER = typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined'
+  && new URLSearchParams(location.search || '').get('popover') === '1';
+const escCssUrl = (u) => String(u || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, '');
 function applyAppearance(cfg = loadAppearance()) {
   if (typeof document === 'undefined' || !document.body || !document.documentElement) return;
   const root = document.documentElement;
@@ -100,7 +103,7 @@ function applyAppearance(cfg = loadAppearance()) {
     temple: 'url(assets/temple-bg.jpg)',
     stone: 'linear-gradient(160deg,#1b1713 0%,#2b241d 55%,#16120e 100%)',
     umber: 'linear-gradient(160deg,#18100b 0%,#2f1f14 55%,#130d09 100%)',
-    custom: cfg.customUrl ? `url("${cfg.customUrl}")` : 'url(assets/temple-bg.jpg)',
+    custom: cfg.customUrl ? `url("${escCssUrl(cfg.customUrl)}")` : 'url(assets/temple-bg.jpg)',
   };
   document.body.classList.add('has-wallpaper');
   root.style.setProperty('--holt-wallpaper', map[cfg.preset] || map.temple);
@@ -141,8 +144,8 @@ const mark = '<svg class="holt-mark" viewBox="0 0 32 32" fill="none" aria-hidden
 function icon(n) {
   return n === 'holt' ? mark : `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${icons[n] || icons.spark}</svg>`;
 }
-function hydrate() {
-  document.querySelectorAll('[data-icon]').forEach(e => { e.innerHTML = icon(e.dataset.icon); });
+function hydrate(root = document) {
+  (root?.querySelectorAll ? root : document).querySelectorAll('[data-icon]').forEach(e => { e.innerHTML = icon(e.dataset.icon); });
 }
 function esc(t) {
   return String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -188,6 +191,8 @@ const PRESETS = [
   { name: 'gemini', label: 'Gemini', detail: 'Gemini CLI · subscription', adapter: 'holt-agent-gemini', account: 'gemini-subscription' },
 ];
 
+let activeHsClose = null;
+let activeVoiceSession = null;
 const VIEW_ORDER = ['assistant', 'factory', 'next', 'runs', 'usage', 'direction', 'workflow', 'models', 'routing', 'settings'];
 
 const state = {
@@ -395,6 +400,7 @@ async function refresh(doRender = true, forceRender = false) {
   }
   refreshing = true;
   try {
+    const wasOnline = state.online;
     const status = await api('status');
     state.online = true;
     clearError();
@@ -402,6 +408,26 @@ async function refresh(doRender = true, forceRender = false) {
     if (!state.projects.some(p => p.name === state.project)) {
       state.project = state.projects[0]?.name || '';
       resetProjectScopedState();
+    }
+    const rev = typeof status.revision === 'number' ? status.revision : null;
+    const hasRunningProcs = (state.telemetry?.running_processes_count || 0) > 0;
+    const unchanged = !forceRender
+      && wasOnline
+      && rev !== null
+      && rev === state._lastRevision
+      && state.project === state._lastProject
+      && !hasRunningProcs;
+    if (unchanged) {
+      if ($('#updated')) $('#updated').textContent = `UPDATED ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      return;
+    }
+    state._lastRevision = rev;
+    state._lastProject = state.project;
+    if (IS_POPOVER) {
+      const [runs, needs] = await Promise.all([api('runs'), api('needs_you')]);
+      state.runs = runs || [];
+      state.needs = needs || [];
+      return;
     }
     const [runs, needs, usage, pending, config] = await Promise.all([
       api('runs'),
@@ -461,7 +487,11 @@ async function refresh(doRender = true, forceRender = false) {
         const cur = selectedItem();
         if (cur) {
           state.selected = cur.id;
-          await ensureItemDetail(cur.id);
+          const detailKey = `${targetProject}:${cur.id}:${rev ?? ''}`;
+          if (forceRender || state._lastDetailKey !== detailKey) {
+            state._lastDetailKey = detailKey;
+            await ensureItemDetail(cur.id);
+          }
         }
       }
     } else {
@@ -474,6 +504,7 @@ async function refresh(doRender = true, forceRender = false) {
     if ($('#updated')) $('#updated').textContent = `UPDATED ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   } catch (e) {
     state.online = false;
+    state._lastRevision = null;
     showError(e);
   } finally {
     refreshing = false;
@@ -528,7 +559,7 @@ function renderNav() {
   if ($('#project-sub')) $('#project-sub').textContent = proj ? (proj.paused ? 'Paused · click to switch' : 'Running · click to switch') : 'Add a Git repository';
   if ($('#project-icon')) $('#project-icon').textContent = proj ? `${proj.name.slice(0, 1).toLowerCase()}.` : '+';
   if ($('#top-project')) $('#top-project').textContent = proj ? proj.name : 'Holt';
-  const titles = { factory: 'Factory', next: 'Next', runs: 'Runs', usage: 'Usage', direction: 'Direction', workflow: 'Workflow', models: 'Models', routing: 'Routing' };
+  const titles = { assistant: 'Command', factory: 'Factory', next: 'Next', runs: 'Runs', usage: 'Usage', direction: 'Direction', workflow: 'Workflow', models: 'Models', routing: 'Routing', settings: 'Settings' };
   if ($('#breadcrumb')) $('#breadcrumb').textContent = titles[state.view] || 'Holt';
   const st = $('#project-state');
   if (st) {
@@ -630,9 +661,75 @@ function renderTerminalDrawer() {
     </div>` : ''}`;
 }
 
+function launchpadSteps() {
+  const hasModel = Object.values(state.config?.agents || {}).some(a => a?.enabled);
+  const hasProject = (state.projects || []).length > 0;
+  const hasApprovedDir = hasProject && !projectNeeds().some(n => n.kind === 'direction');
+  const hasShipped = (state.runs || []).some(r => r.stage === 'build' && r.status === 'merged');
+  const hasPreview = typeof localStorage !== 'undefined' && localStorage.getItem('holt.previewed') === '1';
+  const hasReturnLoop = Boolean(
+    state.config?.limits?.daily_spend_cap_usd
+    || (state.runs || []).some(r => r.stage === 'research')
+    || (typeof localStorage !== 'undefined' && localStorage.getItem('holt.returnLoop') === '1')
+  );
+  return [
+    { id: 'model', done: hasModel, title: 'Connect a Brain or Workhorse model', hint: 'Sign in with Codex / Antigravity / Claude CLI or add an OpenAI-compatible API endpoint.', cta: 'Open Models', attr: 'data-view="models"' },
+    { id: 'project', done: hasProject, title: 'Create or link your first project', hint: 'Holt isolates every feature in its own Git worktree so your main branch stays spotless.', cta: 'New project', attr: 'data-action="add-project-modal"' },
+    { id: 'direction', done: hasApprovedDir, title: 'Approve Direction & Blueprint', hint: 'Lock in the architecture and UI spec before parallel builders start shipping.', cta: 'Review Direction', attr: 'data-view="direction"' },
+    { id: 'ship', done: hasShipped, title: 'Ship your first verified feature', hint: 'Approve an idea or run a step — Holt builds, runs checks, and merges cleanly.', cta: 'Open Next', attr: 'data-view="next"' },
+    { id: 'preview', done: hasPreview, title: 'Preview your live app in browser', hint: 'Click Try in browser on any feature (includes built-in static server fallback).', cta: 'Start preview', attr: 'data-action="start-dev-server"' },
+    { id: 'return', done: hasReturnLoop, title: 'Arm your Return Loop (Next Wave + Guardrails)', hint: 'Trigger the 4-lens critic or set a daily USD cap so Holt keeps proposing improvements while you’re away.', cta: 'Propose next wave', attr: hasProject ? 'data-action="propose-wave"' : 'data-action="configure-budget"' },
+  ];
+}
+
+function renderLaunchpadChecklist(compact = false) {
+  const dismissed = typeof localStorage !== 'undefined' && localStorage.getItem('holt.launchpad.dismissed') === '1';
+  const steps = launchpadSteps();
+  const doneCount = steps.filter(s => s.done).length;
+  if (compact && (dismissed || doneCount === steps.length)) return '';
+  const pct = Math.round((doneCount / steps.length) * 100);
+  const readyToTry = state.items.filter(i => itemStage(i) === 'ready').length;
+  const freshIdeas = pendingApprovalIdeas().length;
+  const nextReset = (state.telemetry?.accounts || [])
+    .flatMap(a => a.windows || [])
+    .map(w => w.reset)
+    .filter(Boolean)
+    .sort()[0];
+  const resetHint = nextReset ? `Next quota window resets ${fmtTime(nextReset)}` : 'Connect a CLI subscription to track reset windows';
+  const nextStep = steps.find(s => !s.done);
+  return `<section class="panel launchpad-card" style="margin-bottom:14px">
+    <div class="between" style="padding:12px 16px;border-bottom:1px solid var(--rule);gap:12px;flex-wrap:wrap">
+      <div>
+        <div class="eyebrow">Getting Started · Launchpad</div>
+        <div style="font-size:13px;font-weight:550;margin-top:2px">${doneCount}/${steps.length} milestones complete${nextStep ? ` — Next: ${esc(nextStep.title)}` : ' — Factory armed'}</div>
+      </div>
+      <div class="flex" style="gap:8px;align-items:center">
+        <span class="mono muted" style="font-size:11px">${pct}%</span>
+        <div class="launchpad-bar"><span style="width:${pct}%"></span></div>
+        ${compact ? '<button type="button" class="small ghost" data-action="dismiss-launchpad">Hide</button>' : ''}
+      </div>
+    </div>
+    <div class="launchpad-grid">
+      ${steps.map((s, idx) => `<div class="launchpad-row ${s.done ? 'is-done' : ''}">
+        <span class="mono launchpad-num">${s.done ? '✓' : idx + 1}</span>
+        <div style="min-width:0">
+          <strong>${esc(s.title)}</strong>
+          <small>${esc(s.hint)}</small>
+        </div>
+        ${s.done ? '<span class="mono green" style="font-size:10.5px">Done</span>' : `<button type="button" class="small subtle" ${s.attr}>${esc(s.cta)}</button>`}
+      </div>`).join('')}
+    </div>
+    <div class="launchpad-return">
+      <span><strong>Return loop:</strong> ${readyToTry} ready to preview · ${freshIdeas} next-wave idea${freshIdeas === 1 ? '' : 's'} waiting · ${esc(resetHint)}</span>
+      <button type="button" class="small ghost" data-action="configure-notifications">Alerts &amp; Quiet Hours</button>
+    </div>
+  </section>`;
+}
+
 function renderFactory() {
   if (!state.project) {
     return pageHead('Your ideas, <span class="serif">in motion.</span>', 'Add a local Git repository to start your autonomous software factory.')
+      + renderLaunchpadChecklist(false)
       + `<section class="panel pad"><div class="empty"><p style="margin-bottom:16px">No project is registered yet.</p><button type="button" class="primary" data-action="add-project-modal">${icon('plus')} Add a project</button></div></section>`;
   }
   const f = selectedItem();
@@ -659,6 +756,7 @@ function renderFactory() {
     `<button type="button" role="tab" aria-selected="${state.tab === v}" class="${state.tab === v ? 'active' : ''}" data-tab="${v}">${label}${n !== '' ? `<span>${n}</span>` : ''}</button>`
   ).join('')}</div>`;
   const topBar = `<div class="factory-bar">${tabs}${rightControls}</div>`;
+  const launchpadBanner = state.tab === 'live' ? renderLaunchpadChecklist(true) : '';
 
   if (state.tab !== 'live') {
     return topBar + renderFeatureList(state.tab);
@@ -686,6 +784,7 @@ function renderFactory() {
   })() : '';
 
   return topBar
+    + launchpadBanner
     + `<div class="factory-layout ${state.railOpen ? '' : 'rail-collapsed'}">
         <section class="workspace">
           ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
@@ -2154,7 +2253,7 @@ function renderSettings() {
         <div class="model-row">
           <span class="letter">U</span>
           <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? (state.updateInfo?.note ? esc(state.updateInfo.note) : `Version ${esc(state.updateInfo.latest)} is available on GitHub.`) : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub for newer commits or releases and update in one click.')}</small></div>
-          <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.1.0')}`}</span>
+          <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.2.0')}`}</span>
           <span class="mono muted">APP</span>
           <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="${state.updateInfo?.can_self_update ? 'apply-update' : 'open-update-url'}">${state.updateInfo?.can_self_update ? 'Update now' : 'Download ↗'}</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
         </div>
@@ -2644,16 +2743,51 @@ async function sendAssistantMessage(rawText) {
   }
 }
 
+function renderPopoverView() {
+  const activeWorkers = (state.runs || []).filter(r => ['running', 'starting', 'checking'].includes(r.status)).length;
+  const openNeeds = (state.needs || []).length;
+  const pausedAll = (state.projects || []).length > 0 && state.projects.every(p => p.paused);
+  document.body.innerHTML = `<div class="panel pad" style="margin:10px;display:flex;flex-direction:column;gap:12px;height:calc(100vh - 20px)">
+    <div class="between">
+      <strong style="font-size:14px">Holt Quick View</strong>
+      <span class="mono ${state.online ? 'green' : 'red'}" style="font-size:11px">${state.online ? 'ONLINE' : 'OFFLINE'}</span>
+    </div>
+    <div class="split" style="gap:8px">
+      <div class="panel pad"><div class="eyebrow">Active workers</div><div class="mono" style="font-size:18px;margin-top:4px">${activeWorkers}</div></div>
+      <div class="panel pad"><div class="eyebrow">Needs you</div><div class="mono amber" style="font-size:18px;margin-top:4px">${openNeeds}</div></div>
+    </div>
+    <div class="stack" style="gap:6px;overflow:auto;flex:1">
+      ${(state.projects || []).map(p => `<div class="between" style="padding:8px 10px;border:1px solid var(--rule);border-radius:4px">
+        <span style="font-size:12px;font-weight:500">${esc(p.name)}</span>
+        <span class="mono muted" style="font-size:10.5px">${p.paused ? 'Paused' : 'Running'}</span>
+      </div>`).join('') || '<p class="muted" style="font-size:12px">No projects registered yet.</p>'}
+    </div>
+    <div class="flex" style="gap:8px;flex-wrap:wrap">
+      <button type="button" class="primary small" id="pop-open">Open Holt</button>
+      <button type="button" class="small subtle" id="pop-toggle">${pausedAll ? 'Resume all' : 'Pause all'}</button>
+    </div>
+  </div>`;
+  $('#pop-open')?.addEventListener('click', () => window.__TAURI__?.core?.invoke?.('show_main_now'));
+  $('#pop-toggle')?.addEventListener('click', async () => {
+    await api(pausedAll ? 'resume' : 'pause', {}).catch(() => {});
+    await refresh(true, true);
+  });
+}
+
 function render(force = false) {
+  if (IS_POPOVER && typeof document !== 'undefined' && document.body) {
+    renderPopoverView();
+    return;
+  }
   if (typeof document !== 'undefined' && document.body?.classList) {
     document.body.classList.toggle('mode-assistant', state.view === 'assistant');
   }
   renderNav();
   const main = $('#main');
   if (!main) return;
-  // Never wipe out #main during background polls while the user is actively typing inside a form field.
+  // Never wipe out #main during background polls while typing, recording Voice Dictation, or holding a custom dropdown open.
   const active = document.activeElement;
-  if (!force && active && main.contains(active) && ['TEXTAREA', 'INPUT', 'SELECT'].includes(active.tagName)) {
+  if (!force && ((active && main.contains(active) && ['TEXTAREA', 'INPUT', 'SELECT'].includes(active.tagName)) || activeVoiceSession || activeHsClose)) {
     return;
   }
   const pages = {
@@ -2670,7 +2804,9 @@ function render(force = false) {
   };
   const sameView = state._lastMainView === state.view;
   const nextHtml = (pages[state.view] || renderFactory)();
-  if (!force && sameView && nextHtml === state._lastMainHtml) {
+  // Strip live elapsed-duration text inside [data-live-since] so 1s timer ticks don't defeat memoization.
+  const stableSig = nextHtml.replace(/(data-live-since="[^"]*">)[^<]*(<\/span>)/g, '$1$2');
+  if (!force && sameView && stableSig === state._lastMainSig) {
     return;
   }
   const detailsKey = (el) => el.dataset?.detailsKey || el.querySelector?.('summary')?.textContent?.trim().slice(0, 60) || '';
@@ -2697,6 +2833,7 @@ function render(force = false) {
     ? (prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight) < 40
     : true;
   state._lastMainHtml = nextHtml;
+  state._lastMainSig = stableSig;
   state._lastMainView = state.view;
   main.innerHTML = nextHtml;
   main.querySelectorAll?.('details')?.forEach((el) => {
@@ -2725,7 +2862,7 @@ function render(force = false) {
       nextThread.scrollTop = prevScrollTop;
     }
   }
-  hydrate();
+  hydrate(main);
 }
 
 function stopLiveFeed() {
@@ -2741,7 +2878,7 @@ function showModal(title, body, foot = '', keepLive = false) {
   m.returnValue = '';
   m.innerHTML = `<div class="modal-head"><h1 id="modal-title">${esc(title)}</h1><button type="button" class="iconbtn ghost" data-action="close-modal" aria-label="Close dialog">${icon('close')}</button></div><div id="modal-error" class="error-strip" role="alert" hidden></div><div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}`;
   if (!m.open) m.showModal();
-  hydrate();
+  hydrate(m);
 }
 
 function renderDiffHtml(diff, itemId = '') {
@@ -2851,7 +2988,7 @@ async function renderFeatureModal() {
       <div class="section-label">Live work log</div>
       <pre class="code panel pad" style="background:#1e1d1b;max-height:240px;overflow:auto;margin-bottom:14px">${esc(liveData?.work_log || 'Waiting for worker to write progress to its work log…')}</pre>
       <div class="section-label">Recent events (${events.length})</div>
-      <div class="panel pad code" style="background:#1e1d1b;max-height:160px;overflow:auto">${events.map(e => `${fmtTime(e.at)} · ${e.kind}: ${e.detail || e.to_status || ''}`).join('\n') || 'No events recorded yet.'}</div>
+      <div class="panel pad code" style="background:#1e1d1b;max-height:160px;overflow:auto">${events.map(e => esc(`${fmtTime(e.at)} · ${e.kind}: ${e.detail || e.to_status || ''}`)).join('\n') || 'No events recorded yet.'}</div>
     ` : '<div class="empty">No runs have started for this feature yet.</div>';
   } else {
     pane = `
@@ -2897,7 +3034,10 @@ async function ensureAndOpenDevServer() {
   }
   const liveUrl = liveServer?.url || '';
   if (liveUrl && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(liveUrl)) {
-    await api('terminal_run', { project: state.project, command: `open '${liveUrl}'`, background: false, label: 'Open browser' });
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem('holt.previewed', '1'); } catch {}
+    await api('open_url', { url: liveUrl }).catch(() =>
+      api('terminal_run', { project: state.project, command: `open '${liveUrl.replace(/'/g, "'\\''")}'`, background: false, label: 'Open browser' })
+    );
     toast(`Opened ${state.project} dev server at ${liveUrl}.`);
     await refresh(true, true);
     return;
@@ -3893,10 +4033,21 @@ async function handleAction(el) {
   } else if (a === 'start-dev-server') {
     await ensureAndOpenDevServer();
   } else if (a === 'open-external-url') {
-    if (d.url && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(d.url)) {
-      await api('terminal_run', { project: state.project, command: `open '${d.url}'`, background: false, label: 'Open browser' });
+    if (d.url && /^https?:\/\//i.test(d.url)) {
+      await api('open_url', { url: d.url }).catch(() => {
+        if (typeof window !== 'undefined') window.open(d.url, '_blank');
+      });
       toast(`Opened ${d.url} in your browser.`);
     }
+  } else if (a === 'dismiss-launchpad') {
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem('holt.launchpad.dismissed', '1'); } catch {}
+    render(true);
+  } else if (a === 'show-launchpad') {
+    try { if (typeof localStorage !== 'undefined') localStorage.removeItem('holt.launchpad.dismissed'); } catch {}
+    $('#modal')?.close();
+    state.view = 'factory';
+    state.tab = 'live';
+    render(true);
   } else if (a === 'open-file-path') {
     if (d.path) {
       await api('terminal_run', { project: state.project, command: `open '${String(d.path).replace(/'/g, "'\\''")}'`, background: false, label: 'Open screenshot' });
@@ -4183,7 +4334,7 @@ async function handleAction(el) {
     if (res?.update_available) {
       toast(`Update available: ${res.latest}`);
     } else {
-      toast(res?.note || `Holt v${res?.current || '0.1.0'} is up to date.`);
+      toast(res?.note || `Holt v${res?.current || '0.2.0'} is up to date.`);
     }
     render(true);
   } else if (a === 'apply-update') {
@@ -5085,18 +5236,31 @@ function showOnboardingModal() {
   `, '<button type="button" class="small ghost" data-action="close-modal">Later</button><button type="button" class="primary small" data-action="onboard-models">Connect model</button>');
 }
 
-window.__TAURI__?.event?.listen?.('holt://refresh', () => { refresh(); });
+window.__TAURI__?.event?.listen?.('holt://refresh', () => { refresh(true, true); });
+window.__TAURI__?.event?.listen?.('holt://event', () => { refresh(); });
 window.__TAURI__?.event?.listen?.('holt://navigate', (ev) => {
-  const v = typeof ev?.payload === 'string' ? ev.payload : '';
-  if (v && VIEW_ORDER.includes(v)) {
-    state.view = v;
+  const payload = ev?.payload;
+  if (typeof payload === 'string' && VIEW_ORDER.includes(payload)) {
+    state.view = payload;
     render(true);
+  } else if (payload && typeof payload === 'object') {
+    if (payload.project) {
+      state.project = payload.project;
+      resetProjectScopedState();
+    }
+    if (payload.item) state.selected = payload.item;
+    state.view = 'factory';
+    refresh(true, true);
   }
 });
+if (!IS_POPOVER) {
+  window.__TAURI__?.core?.invoke?.('subscribe', {})?.catch?.(() => {});
+}
 hydrate();
-hydrateAppearanceFromBackend();
+if (!IS_POPOVER) hydrateAppearanceFromBackend();
 refresh();
 setInterval(() => {
+  if (IS_POPOVER && typeof document !== 'undefined' && document.hidden) return;
   for (const el of document.querySelectorAll('[data-live-since]')) {
     const ts = el.getAttribute('data-live-since');
     if (ts) el.textContent = fmtDur(ts, null);
@@ -5105,7 +5269,15 @@ setInterval(() => {
 
 let idlePollTicks = 0;
 setInterval(() => {
-  if (!state.online) return;
+  if (IS_POPOVER && typeof document !== 'undefined' && document.hidden) return;
+  if (!state.online) {
+    // Auto-reconnect after daemon restarts instead of staying stuck offline forever.
+    if (++idlePollTicks >= 3) {
+      idlePollTicks = 0;
+      refresh(true, true);
+    }
+    return;
+  }
   const hasActive = (state.runs || []).some(r =>
     ['queued', 'starting', 'running', 'checking', 'passed', 'merging'].includes(r.status)
   );
@@ -5225,7 +5397,8 @@ function paletteEntries(q) {
     { label: 'Propose next wave of improvements', meta: '4-Lens Critic', attrs: 'data-action="propose-wave"' },
     { label: 'Start local dev server', meta: 'Preview', attrs: 'data-action="start-dev-server"' },
     { label: 'Toggle Live thinking & Terminal drawer', meta: '⌘J', attrs: 'data-action="toggle-term"' },
-    { label: 'Projects & New App Wizard', meta: 'Switch / Delete', attrs: 'data-action="projects"' },
+    { label: 'Getting Started Launchpad Checklist', meta: 'Guide', attrs: 'data-action="show-launchpad"' },
+    { label: 'Projects & New App Wizard', meta: 'Switch / Delete', attrs: 'data-action="project"' },
     ...state.projects.map(p => ({
       label: `Switch project → ${p.name}`,
       meta: p.paused ? 'Paused' : 'Active',
@@ -5317,7 +5490,7 @@ document.addEventListener('paste', e => {
 
 /* Sleek animated custom dropdown engine — upgrades every <select> app-wide while preserving
    native value/FormData/change semantics and full keyboard navigation. */
-let activeHsClose = null;
+// activeHsClose hoisted near top of main.js so render() can safely check it.
 
 function isModelLikeSelect(sel) {
   const id = (sel.id || '').toLowerCase();
@@ -5624,7 +5797,7 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined' &
   });
 
   // Universal API Voice Dictation mic button for every <textarea> chatbox.
-  let activeVoiceSession = null;
+  // activeVoiceSession hoisted near top of main.js so render() can safely check it.
   const micSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
   const stopVoiceSession = () => {
     if (!activeVoiceSession) return;

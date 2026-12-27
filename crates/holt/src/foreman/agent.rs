@@ -298,6 +298,11 @@ fn run_agent(
     cmd.envs(&command.env)
         .env("HOLT_HOME", &core.home)
         .env("HOLT_RUN_ID", id.to_string())
+        .env("HOLT_WORKTREE_ID", id.to_string())
+        .env(
+            "HOLT_WORKTREE_PORT",
+            (41000 + (id.unsigned_abs() % 5000)).to_string(),
+        )
         .process_group(0);
     let stderr = std::fs::File::create(PathBuf::from(gitdir.trim()).join("holt-stderr.log"))?;
     cmd.stderr(stderr);

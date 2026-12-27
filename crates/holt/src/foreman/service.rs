@@ -23,12 +23,23 @@ pub fn install(home: &Path) -> Result<()> {
         let _ = Command::new("launchctl")
             .args(["bootout", &format!("{domain}/dev.holt.foreman")])
             .output();
-        let status = Command::new("launchctl")
-            .arg("bootstrap")
-            .arg(domain)
-            .arg(file)
-            .status()?;
-        ensure!(status.success(), "launchctl bootstrap failed");
+        let mut bootstrapped = false;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
+            }
+            if Command::new("launchctl")
+                .arg("bootstrap")
+                .arg(&domain)
+                .arg(&file)
+                .status()?
+                .success()
+            {
+                bootstrapped = true;
+                break;
+            }
+        }
+        ensure!(bootstrapped, "launchctl bootstrap failed");
     }
     #[cfg(target_os = "linux")]
     {
