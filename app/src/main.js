@@ -246,6 +246,9 @@ const state = {
   previewLoading: false,
   _lastMergedSig: '',
   seenReplyRuns: new Set(),
+  seenTraceIds: new Set(),
+  traceRevealPos: new Map(),
+  traceSeededRuns: new Set(),
   initialAnswersLoaded: false,
   cmdPaletteQuery: '',
   memoryDraft: null,
@@ -388,6 +391,9 @@ function resetProjectScopedState() {
   state.termProcId = null;
   state.initialAnswersLoaded = false;
   state.seenReplyRuns = new Set();
+  state.seenTraceIds = new Set();
+  state.traceRevealPos = new Map();
+  state.traceSeededRuns = new Set();
   state.items = [];
   state.itemDetails = {};
   state.telemetry = {};
@@ -777,40 +783,115 @@ function activeLocalServerUrl() {
   return running?.url || state.previewUrl || '';
 }
 
-function renderLiveActivityStrip() {
-  const activeRun = projectRuns().find(r =>
-    !['copilot', 'ask'].includes(r.stage) &&
-    ['starting', 'running', 'checking', 'merging'].includes(r.status)
-  );
-  if (!activeRun) return '';
+function renderInlineThinkingTrace(run, opts = {}) {
+  if (!run) return '';
+  const isActive = ['queued', 'starting', 'running', 'checking', 'merging'].includes(run.status);
+  // Events come from ui_snapshot newest-first; reverse to chronological (oldest -> newest) line-by-line order.
   const evs = (state.telemetry?.events || [])
-    .filter(ev => ev.run === activeRun.id && ev.detail)
-    .slice(0, 2);
-  const lines = evs.length
+    .filter(ev => ev.run === run.id && ev.detail)
+    .slice()
+    .reverse();
+
+  // Seed historical events on first sight of a finished run so we only typewrite newly arriving live lines.
+  if (!state.traceSeededRuns.has(run.id)) {
+    state.traceSeededRuns.add(run.id);
+    for (const ev of evs) {
+      if (ev.id != null) state.seenTraceIds.add(ev.id);
+    }
+  } else if (!isActive) {
+    for (const ev of evs) {
+      if (ev.id != null) state.seenTraceIds.add(ev.id);
+    }
+  }
+
+  const key = opts.key || `trace-run-${run.id}`;
+  const elapsed = run.started ? fmtDur(run.started, isActive ? null : run.ended) : '';
+  const modelLabel = modelDisplayName(run.agent || routeModel(run.stage));
+  const stepLabel = evs.length ? `${evs.length} ${evs.length === 1 ? 'step' : 'steps'}` : '';
+  const summaryMain = isActive
+    ? `<span class="trace-shimmer">Thinking</span><span class="trace-dots" aria-hidden="true"><i></i><i></i><i></i></span>${run.started ? `<span class="trace-elapsed mono" data-live-since="${esc(run.started)}">${elapsed}</span>` : ''}`
+    : `<span class="trace-done-label">Thought${elapsed ? ` for ${elapsed}` : ''}</span>${stepLabel ? `<span class="trace-meta-sep">·</span><span class="trace-step-count">${stepLabel}</span>` : ''}`;
+
+  const linesHtml = evs.length
     ? evs.map(ev => {
-        const raw = String(ev.detail || '');
-        const tool = raw.match(/^\[tool:([^\]]+)\]\s*(.*)$/);
-        if (tool) return `<div class="live-activity-line"><strong>${esc(tool[1])}</strong>${esc(tool[2])}</div>`;
+        const raw = String(ev.detail || '').trim();
+        const evId = ev.id ?? '';
+        const alreadySeen = !isActive || evId === '' || state.seenTraceIds.has(evId);
+        const revealN = alreadySeen ? Infinity : (state.traceRevealPos.get(evId) ?? 0);
+        const clip = (full) => (alreadySeen ? full : full.slice(0, revealN));
+        const typingAttr = alreadySeen ? '' : ' data-trace-typing="1"';
+
         const think = raw.match(/^\[think\]\s*(.*)$/);
-        if (think) return `<div class="live-activity-line"><strong>thinking</strong>${esc(think[1])}</div>`;
-        return `<div class="live-activity-line"><strong>${esc(ev.kind || 'step')}</strong>${esc(raw.slice(0, 140))}</div>`;
+        if (think) {
+          const full = think[1];
+          return `<div class="trace-line is-think" data-trace-id="${esc(String(evId))}" data-trace-full="${esc(full)}"${typingAttr}><span class="trace-glyph">·</span><span class="trace-txt">${esc(clip(full))}</span></div>`;
+        }
+        const tool = raw.match(/^\[tool:([^\]]+)\]\s*(.*)$/);
+        if (tool) {
+          const kind = tool[1];
+          const target = tool[2] || '';
+          return `<div class="trace-line is-tool" data-trace-id="${esc(String(evId))}" data-trace-full="${esc(target)}"${typingAttr}><span class="trace-cmd">${esc(kind)}</span><span class="trace-txt mono">${esc(clip(target))}</span>${ev.at ? `<span class="trace-time">${fmtTime(ev.at)}</span>` : ''}</div>`;
+        }
+        return `<div class="trace-line is-meta" data-trace-id="${esc(String(evId))}" data-trace-full="${esc(raw)}"${typingAttr}><span class="trace-cmd">${esc(ev.kind || 'step')}</span><span class="trace-txt">${esc(clip(raw))}</span>${ev.at ? `<span class="trace-time">${fmtTime(ev.at)}</span>` : ''}</div>`;
       }).join('')
-    : `<div class="live-activity-line"><strong>${esc(activeRun.status)}</strong>${esc(activeRun.summary || `Working on ${activeRun.item} (${activeRun.stage})…`)}</div>`;
-  return `<div class="live-activity-strip" aria-live="polite">
-    <div class="live-activity-head">
-      <div class="live-activity-meta">
-        <span class="dot blue live"></span>
-        <span><strong>${esc(activeRun.item)}</strong> · ${esc(activeRun.stage)}${activeRun.step ? `/${activeRun.step}` : ''}</span>
-        <span class="muted">${esc(modelDisplayName(activeRun.agent || routeModel(activeRun.stage)))}</span>
-        ${activeRun.started ? `<span class="muted" data-live-since="${esc(activeRun.started)}">${fmtDur(activeRun.started, null)}</span>` : ''}
-      </div>
-      <div class="flex" style="gap:6px;flex-shrink:0">
-        <button type="button" class="small subtle" data-action="open-run" data-id="${activeRun.id}">Live log ↗</button>
-        <button type="button" class="small danger" data-action="stop-run" data-id="${activeRun.id}">Stop</button>
-      </div>
+    : (isActive
+        ? `<div class="trace-line is-think is-waiting"><span class="trace-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="trace-shimmer">Thinking…</span></div>`
+        : `<div class="trace-line is-meta"><span class="trace-txt muted">${esc(run.summary || 'Completed.')}</span></div>`);
+
+  const tailHtml = isActive && evs.length
+    ? `<div class="trace-live-tail"><span class="trace-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="trace-shimmer">Thinking</span></div>`
+    : '';
+
+  return `<details class="trace-disclosure ${isActive ? 'is-live' : ''}" data-details-key="${esc(key)}">
+    <summary class="trace-summary">
+      <span class="trace-caret" aria-hidden="true">▸</span>
+      <span class="trace-status">${summaryMain}</span>
+      <span class="trace-right">
+        ${isActive && stepLabel ? `<span class="trace-step-count mono">${stepLabel}</span>` : ''}
+        <span class="trace-model mono">${esc(modelLabel)}</span>
+        <button type="button" class="textbtn mono trace-link" data-action="open-run" data-id="${run.id}" title="Inspect full run log">Log ↗</button>
+        ${isActive ? `<button type="button" class="textbtn mono trace-stop" data-action="stop-run" data-id="${run.id}" title="Stop run">Stop</button>` : ''}
+      </span>
+    </summary>
+    <div class="trace-body">
+      <div class="trace-stream" data-scroll-key="${esc(key)}-stream">${linesHtml}${tailHtml}</div>
     </div>
-    <div class="live-activity-lines">${lines}</div>
-  </div>`;
+  </details>`;
+}
+
+let traceTypewriterTimer = null;
+function scheduleTraceTypewriter() {
+  if (traceTypewriterTimer || typeof document === 'undefined') return;
+  traceTypewriterTimer = setInterval(() => {
+    const typingNodes = document.querySelectorAll?.('.trace-line[data-trace-typing="1"]');
+    if (!typingNodes || typingNodes.length === 0) {
+      clearInterval(traceTypewriterTimer);
+      traceTypewriterTimer = null;
+      return;
+    }
+    // Typewrite sequentially: advance the first unfinished line so lines write out cleanly one after another.
+    const node = typingNodes[0];
+    const evIdRaw = node.getAttribute('data-trace-id');
+    const evId = Number.isNaN(Number(evIdRaw)) ? evIdRaw : Number(evIdRaw);
+    const full = node.getAttribute('data-trace-full') || '';
+    const txtEl = node.querySelector?.('.trace-txt');
+    const cur = state.traceRevealPos.get(evId) ?? 0;
+    const step = full.length > 140 ? 5 : 3;
+    const next = Math.min(full.length, cur + step);
+    state.traceRevealPos.set(evId, next);
+    if (txtEl) {
+      txtEl.textContent = full.slice(0, next);
+    }
+    const stream = node.closest?.('.trace-stream');
+    if (stream && (stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 48) {
+      stream.scrollTop = stream.scrollHeight;
+    }
+    if (next >= full.length) {
+      node.removeAttribute('data-trace-typing');
+      state.seenTraceIds.add(evId);
+      state.traceRevealPos.delete(evId);
+    }
+  }, 26);
 }
 
 function renderLivePreviewPane() {
@@ -819,20 +900,25 @@ function renderLivePreviewPane() {
   const cacheUrl = url ? `${url}${url.includes('?') ? '&' : '?'}_holt_rev=${state.previewRev}` : '';
   return `<aside class="live-preview-pane" aria-label="Embedded live app preview">
     <div class="preview-bar">
-      <div class="preview-url-box" title="${esc(url || 'Starting local dev server…')}">
-        <span class="dot ${url ? 'green live' : 'amber'}"></span>
-        <span class="truncate">${esc(url || (state.previewLoading ? 'Starting local server…' : 'Server not running'))}</span>
+      <div class="preview-bar-top">
+        <div class="preview-url-box" title="${esc(url || 'Starting local dev server…')}">
+          <span class="dot ${url ? 'green live' : 'amber'}"></span>
+          <span class="truncate">${esc(url || (state.previewLoading ? 'Starting local server…' : 'Server not running'))}</span>
+        </div>
+        <div class="flex" style="gap:4px;flex-shrink:0">
+          ${url ? `<button type="button" class="small subtle" data-action="reload-live-preview" title="Reload preview">${icon('refresh')}</button>` : ''}
+          ${url ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(url)}" title="Open in system browser">${icon('external')}</button>` : ''}
+          ${url ? `<button type="button" class="small danger" data-action="stop-live-preview" title="Stop dev server">Stop</button>` : ''}
+          <button type="button" class="small ghost" data-action="close-live-preview" title="Close preview">×</button>
+        </div>
       </div>
-      <div class="preview-vp-seg" role="group" aria-label="Preview viewport">
-        <button type="button" class="${vp === 'desktop' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="desktop">Desktop</button>
-        <button type="button" class="${vp === 'tablet' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="tablet">Tablet</button>
-        <button type="button" class="${vp === 'mobile' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="mobile">Mobile</button>
-      </div>
-      <div class="flex" style="gap:4px">
-        ${url ? `<button type="button" class="small subtle" data-action="reload-live-preview" title="Reload preview">${icon('refresh')}</button>` : ''}
-        ${url ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(url)}" title="Open in system browser">${icon('external')}</button>` : ''}
-        ${url ? `<button type="button" class="small danger" data-action="stop-live-preview" title="Stop dev server">Stop</button>` : ''}
-        <button type="button" class="small ghost" data-action="close-live-preview" title="Close preview">×</button>
+      <div class="preview-bar-vp">
+        <span class="mono muted" style="font-size:10px">VIEWPORT</span>
+        <div class="preview-vp-seg" role="group" aria-label="Preview viewport">
+          <button type="button" class="${vp === 'desktop' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="desktop">Desktop</button>
+          <button type="button" class="${vp === 'tablet' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="tablet">Tablet</button>
+          <button type="button" class="${vp === 'mobile' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="mobile">Mobile</button>
+        </div>
       </div>
     </div>
     <div class="preview-stage ${vp !== 'desktop' ? 'is-framed' : ''}">
@@ -905,19 +991,17 @@ function renderFactory() {
       <div class="muted" style="font-size:11.5px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(snippet)}</div>
     </div>`;
   })() : '';
-  const liveActivityStrip = !activePrepRun ? renderLiveActivityStrip() : '';
-
   return topBar
     + launchpadBanner
     + `<div class="factory-layout ${state.previewOpen ? 'preview-open' : (state.railOpen ? '' : 'rail-collapsed')}">
         <section class="workspace">
-          ${prepBanner}${liveActivityStrip}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
+          ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
         </section>
-        ${state.previewOpen ? renderLivePreviewPane() : (state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
+        ${state.previewOpen ? renderLivePreviewPane() : (state.railOpen ? `<aside class="rail" aria-label="Copilot and features">
           <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
             <button type="button" class="chat-row copilot-row ${isCopilot ? 'active' : ''}" data-feature="__copilot__" style="border-bottom:0">
               <span class="agent-avatar brain" style="width:26px;height:26px;flex-shrink:0">${mark}</span>
-              <span class="chat-row-body"><strong>Project Copilot</strong><small>${copilotActive ? 'Working…' : 'Whole project control'}</small></span>
+              <span class="chat-row-body"><strong>Project Copilot</strong><small>${copilotActive ? 'Thinking…' : 'Whole project control'}</small></span>
               <span class="mono muted" style="font-size:10px">⌘/</span>
             </button>
           </section>
@@ -936,7 +1020,6 @@ function renderFactory() {
               }).join('') || '<p class="muted" style="font-size:11px;padding:10px 14px">No features yet.</p>'}
             </div>
           </section>
-          ${renderLiveRunCard(isCopilot ? null : f)}
         </aside>` : '')}
       </div>`;
 }
@@ -1079,45 +1162,67 @@ function renderCopilotThread() {
           </div>
         </div>
       </div>` : ''}
-      ${[...turns].reverse().map(a => {
-        const pending = ['queued', 'starting', 'running', 'checking'].includes(a.status);
-        const reply = a.answer && typeof a.answer === 'object'
-          ? (a.answer.reply || a.answer.answer || '')
-          : (typeof a.answer === 'string' ? a.answer : '');
-        const actions = Array.isArray(a.answer?.actions) ? a.answer.actions : [];
-        const body = reply || (a.summary || 'Completed.');
-        const isFresh = !pending && !state.seenReplyRuns.has(a.run);
-        if (isFresh) state.seenReplyRuns.add(a.run);
-        const shownModel = a.agent || activeModel;
-        return `
-        <div class="message">
-          <span class="agent-avatar">YOU</span>
-          <div>
-            <div class="msghead"><strong>You</strong><span class="mono muted">copilot · run #${a.run}</span></div>
-            <div class="msgbody">${esc(a.question || '')}</div>
-          </div>
-        </div>
-        <div class="message">
-          <span class="agent-avatar brain">${mark}</span>
-          <div>
-            <div class="msghead">
-              <strong>Holt Copilot</strong>
-              ${tag(pending ? `${shownModel} · thinking` : shownModel, pending ? 'blue' : 'green')}
-              ${a.started ? `<span class="mono muted" ${pending ? `data-live-since="${esc(a.started)}"` : ''}>${fmtDur(a.started, pending ? null : a.ended)}</span>` : ''}
-              ${!pending && reply ? `<button type="button" class="copy-btn" style="margin-left:auto" data-action="copy-text" data-copy="${esc(reply)}">Copy</button>` : ''}
+      ${(() => {
+        const ordered = [...turns].reverse();
+        const latestTurnRunId = ordered.length ? ordered[ordered.length - 1].run : null;
+        const activeAnyRun = projectRuns().find(r => ['queued', 'starting', 'running', 'checking', 'merging'].includes(r.status));
+        const turnsHtml = ordered.map(a => {
+          const pending = ['queued', 'starting', 'running', 'checking'].includes(a.status);
+          const reply = a.answer && typeof a.answer === 'object'
+            ? (a.answer.reply || a.answer.answer || '')
+            : (typeof a.answer === 'string' ? a.answer : '');
+          const actions = Array.isArray(a.answer?.actions) ? a.answer.actions : [];
+          const body = reply || (a.summary || 'Completed.');
+          const isFresh = !pending && !state.seenReplyRuns.has(a.run);
+          if (isFresh) state.seenReplyRuns.add(a.run);
+          const shownModel = a.agent || activeModel;
+          const isLatestTurn = a.run === latestTurnRunId;
+          const turnRunObj = projectRuns().find(r => r.id === a.run) || {
+            id: a.run,
+            stage: 'copilot',
+            status: a.status,
+            agent: shownModel,
+            started: a.started,
+            ended: a.ended,
+            summary: a.summary,
+          };
+          const showTraceHere = isLatestTurn && (pending || (state.telemetry?.events || []).some(ev => ev.run === a.run));
+          return `
+          <div class="message">
+            <span class="agent-avatar">YOU</span>
+            <div>
+              <div class="msghead"><strong>You</strong><span class="mono muted">copilot · run #${a.run}</span></div>
+              <div class="msgbody">${esc(a.question || '')}</div>
             </div>
-            ${pending
-              ? `<div class="msgbody typing-bubble"><span class="typing-dots"><i></i><i></i><i></i></span><span>Investigating project state &amp; thinking…</span></div>`
-              : `<div class="msgbody md-body ${isFresh ? 'msg-reveal' : ''}">${renderMarkdown(body)}</div>`}
-            ${actions.length ? `<div class="copilot-actions">${actions.map(act => `
-              <div class="copilot-action-row ${act.ok ? 'ok' : 'err'}">
-                <span class="mono">${act.ok ? '✓' : '✗'} ${esc(act.type || 'action')}</span>
-                <span>${esc(act.detail || '')}</span>
-              </div>`).join('')}</div>` : ''}
           </div>
-        </div>`;
-      }).join('')}
-      ${activeRun ? `<div class="eventline">${icon('spark')}<span>Copilot is running (#${activeRun.id}) on <strong>${esc(activeRun.agent || activeModel)}</strong>…</span><span class="mono" data-live-since="${esc(activeRun.started || '')}">${fmtDur(activeRun.started, null)}</span></div>` : ''}
+          <div class="message">
+            <span class="agent-avatar brain">${mark}</span>
+            <div style="min-width:0;width:100%">
+              <div class="msghead">
+                <strong>Holt Copilot</strong>
+                ${tag(pending ? `${shownModel} · thinking` : shownModel, pending ? 'blue' : 'green')}
+                ${a.started ? `<span class="mono muted" ${pending ? `data-live-since="${esc(a.started)}"` : ''}>${fmtDur(a.started, pending ? null : a.ended)}</span>` : ''}
+                ${!pending && reply ? `<button type="button" class="copy-btn" style="margin-left:auto" data-action="copy-text" data-copy="${esc(reply)}">Copy</button>` : ''}
+              </div>
+              ${showTraceHere ? renderInlineThinkingTrace(turnRunObj, { key: `trace-copilot-${a.run}` }) : ''}
+              ${pending
+                ? ''
+                : `<div class="msgbody md-body ${isFresh ? 'msg-reveal' : ''}">${renderMarkdown(body)}</div>`}
+              ${actions.length ? `<div class="copilot-actions">${actions.map(act => `
+                <div class="copilot-action-row ${act.ok ? 'ok' : 'err'}">
+                  <span class="mono">${act.ok ? '✓' : '✗'} ${esc(act.type || 'action')}</span>
+                  <span>${esc(act.detail || '')}</span>
+                </div>`).join('')}</div>` : ''}
+            </div>
+          </div>`;
+        }).join('');
+        // If a non-copilot build/stage run is currently active and Copilot itself isn't running,
+        // show ONLY that single most current active thinking instance right inside the Copilot box.
+        const currentInstanceTrace = !activeRun && activeAnyRun
+          ? renderInlineThinkingTrace(activeAnyRun, { key: `trace-copilot-live-${activeAnyRun.id}` })
+          : '';
+        return turnsHtml + currentInstanceTrace;
+      })()}
     </div>
     <form class="composer" id="copilot-composer">
       <label class="sr-only" for="copilot-text">Message Project Copilot</label>
@@ -1173,6 +1278,9 @@ function renderThread(f) {
     </div>`;
   }).join('');
 
+  const activeItemRun = itemRuns.find(r => ['queued', 'starting', 'running', 'checking', 'merging'].includes(r.status));
+  const traceRun = activeItemRun || itemRuns[0] || null;
+
   return `<div class="panel">
     <div class="work-head">
       ${icon('branch')}
@@ -1187,7 +1295,8 @@ function renderThread(f) {
       `<div class="pipe ${i < idx ? 'done' : i === idx ? 'active' : ''}"><span class="node"></span>${s}<small>${['Architect', 'Planner', 'Workhorse', 'Local', 'Focused', 'You'][i]}</small></div>`
     ).join('')}</div>
     <div class="thread">
-      ${!isIdea && workerRows ? `<div class="delegation" style="margin-top:0;margin-bottom:16px"><div class="delegation-label"><span>BUILD STEPS</span><span>${(f.steps || []).length} STEP(S)</span></div>${workerRows}</div>` : ''}
+      ${!isIdea && workerRows ? `<div class="delegation" style="margin-top:0;margin-bottom:14px"><div class="delegation-label"><span>BUILD STEPS</span><span>${(f.steps || []).length} STEP(S)</span></div>${workerRows}</div>` : ''}
+      ${traceRun ? renderInlineThinkingTrace(traceRun, { key: `trace-item-${f.id}-${traceRun.id}` }) : ''}
       ${isIdea ? `<div class="eventline" style="border-top:0;padding-top:0">${icon('spark')}<span>Waiting for approval before planning.</span></div>` : ''}
       ${rawBody ? `<details data-details-key="spec-${esc(f.id)}" style="margin-bottom:16px"><summary class="mono muted" style="cursor:pointer;font-size:11px">Feature spec (${esc(f.id)})</summary><div class="md-body" style="margin-top:8px;padding:12px 14px;border:1px solid var(--rule);border-radius:6px;background:#1d1c1a;font-size:12.5px">${renderMarkdown(rawBody)}</div></details>` : ''}
       ${[...itemAnswers].reverse().map(a => {
@@ -2687,7 +2796,10 @@ function renderAssistant() {
       state.assistantModel = models[0];
     }
   }
-  const projects = Object.keys(state.config?.projects || {});
+  const projects = Array.from(new Set([
+    ...(state.projects || []).map(p => p?.name).filter(Boolean),
+    ...Object.keys(state.config?.projects || {}),
+  ]));
   const scopeVal = state.assistantScope || 'all';
   const scopeLabel = scopeVal === 'all' ? 'all projects' : scopeVal;
   const threads = state.assistantThreads || [];
@@ -2977,6 +3089,7 @@ function render(force = false) {
       nextIframe.replaceWith(prevIframe);
     }
   }
+  scheduleTraceTypewriter();
   main.querySelectorAll?.('details')?.forEach((el) => {
     const k = detailsKey(el);
     if (k && state.openDetails.has(`${state.view}:${k}`)) {
@@ -4923,6 +5036,10 @@ document.addEventListener('toggle', e => {
 document.addEventListener('click', e => {
   const el = e.target.closest('button,[data-feature],[data-select-project],[data-action]');
   if (!el) return;
+  if (el.closest?.('summary')) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
   handleAction(el).catch(err => showError(err));
 });
 
@@ -5510,11 +5627,11 @@ setInterval(() => {
   const hasActive = (state.runs || []).some(r =>
     ['queued', 'starting', 'running', 'checking', 'passed', 'merging'].includes(r.status)
   );
-  if (hasActive || ++idlePollTicks >= 3) {
+  if (hasActive || ++idlePollTicks >= 7) {
     idlePollTicks = 0;
     refresh();
   }
-}, 1800);
+}, 750);
 
 async function uploadImageAttachment(file, target) {
   try {

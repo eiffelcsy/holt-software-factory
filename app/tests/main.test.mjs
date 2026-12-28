@@ -255,16 +255,18 @@ test('Settings view renders all sections, System Doctor & Cleanup, and Stalled c
   assert.match(node('#main').innerHTML, /Return loop:/);
 });
 
-test('Live preview pane, Live activity strip, Quick Edit mode, Unified Chat scope, and Simple/Factory mode work cleanly', async () => {
+test('Live preview pane, collapsible in-chat Thinking trace, Quick Edit mode, Unified Chat scope, and Simple/Factory mode work cleanly', async () => {
   const { node, hooks, calls } = await mountApp();
 
-  // Live Activity Strip appears when a build run is actively running.
+  // Collapsible in-chat Thinking trace appears inside the feature thread (not on the right rail).
   hooks.state.runs[0].status = 'running';
   hooks.state.telemetry.events.unshift({ id: 2, at: '2026-12-15T09:56:00Z', run: 10, kind: 'tool', detail: '[tool:write_file] src/search.js' });
   hooks.render(true);
-  assert.match(node('#main').innerHTML, /live-activity-strip/);
+  assert.match(node('#main').innerHTML, /trace-disclosure/);
+  assert.match(node('#main').innerHTML, /Thinking/);
   assert.match(node('#main').innerHTML, /write_file/);
   assert.match(node('#main').innerHTML, /src\/search\.js/);
+  assert.doesNotMatch(node('#main').innerHTML, /live-run-card/);
 
   // Toggle embedded Live Preview split pane + viewport switcher + stop server.
   await hooks.handleAction({ dataset: { action: 'toggle-live-preview' } });

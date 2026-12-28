@@ -1975,23 +1975,30 @@ fn stream_chat_completions(
             {
                 reasoning.push_str(r);
                 think_buf.push_str(r);
-                if (think_buf.len() >= 140 && last_think_emit.elapsed().as_millis() >= 900)
-                    || (think_buf.contains('\n') && think_buf.trim().len() >= 30)
-                {
-                    let snippet: String = think_buf
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(220)
-                        .collect();
-                    if !snippet.is_empty() {
+                // Emit line-by-line immediately as newlines arrive, or every ~260ms for long lines,
+                // so the UI streams thoughts smoothly instead of dumping giant chunks.
+                while let Some(nl) = think_buf.find('\n') {
+                    let line = think_buf[..nl].trim().to_string();
+                    think_buf.drain(..=nl);
+                    if !line.is_empty() {
+                        let snippet: String = line.chars().take(240).collect();
                         let _ = emit(out, json!({"t": "text", "s": format!("[think] {snippet}")}));
+                        last_think_emit = std::time::Instant::now();
                     }
-                    think_buf.clear();
-                    last_think_emit = std::time::Instant::now();
+                }
+                if think_buf.len() >= 40 && last_think_emit.elapsed().as_millis() >= 260 {
+                    // Flush at the last whitespace boundary so words don't split mid-word.
+                    let cut = think_buf
+                        .rfind(char::is_whitespace)
+                        .filter(|&i| i >= 20)
+                        .unwrap_or(think_buf.len());
+                    let piece = think_buf[..cut].trim().to_string();
+                    think_buf.drain(..cut);
+                    if !piece.is_empty() {
+                        let snippet: String = piece.chars().take(240).collect();
+                        let _ = emit(out, json!({"t": "text", "s": format!("[think] {snippet}")}));
+                        last_think_emit = std::time::Instant::now();
+                    }
                 }
             }
             if let Some(c) = delta["content"].as_str() {
@@ -2605,6 +2612,30 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
                 let parsed_args: Value =
                     serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                let pre_kind = fname
+                    .strip_suffix("_file")
+                    .or_else(|| fname.strip_suffix("_files"))
+                    .or_else(|| fname.strip_prefix("run_"))
+                    .unwrap_or(fname);
+                if matches!(
+                    fname,
+                    "run_command" | "ask_frontier" | "browser_test" | "web_search" | "fetch_url"
+                ) {
+                    let preview = parsed_args["command"]
+                        .as_str()
+                        .or_else(|| parsed_args["question"].as_str())
+                        .or_else(|| parsed_args["url"].as_str())
+                        .or_else(|| parsed_args["query"].as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let short: String = preview.chars().take(90).collect();
+                    let start_chip = if short.is_empty() {
+                        format!("[tool:{pre_kind}] running…")
+                    } else {
+                        format!("[tool:{pre_kind}] $ {short} …")
+                    };
+                    let _ = emit(&mut out, json!({"t": "text", "s": start_chip}));
+                }
                 let (ok, label, result_text) = if fname == "ask_frontier" {
                     if ask_frontier_calls >= max_ask_frontier {
                         (
