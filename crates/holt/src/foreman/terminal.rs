@@ -2,7 +2,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::process::CommandExt,
@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_LOG_LINES: usize = 300;
@@ -44,17 +44,50 @@ fn terminate_proc(p: &mut ProcState) {
             let _ = TcpStream::connect(("127.0.0.1", port));
         }
     } else if p.pid > 0 {
+        let pgid = -(p.pid as i32);
         unsafe {
-            libc::kill(-(p.pid as i32), libc::SIGTERM);
+            libc::kill(pgid, libc::SIGTERM);
+        }
+        // Wait briefly so the port is released before an immediate restart, escalating to SIGKILL if needed.
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            let alive = unsafe { libc::kill(pgid, 0) == 0 };
+            if !alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let still_alive = unsafe { libc::kill(pgid, 0) == 0 };
+        if still_alive {
+            unsafe {
+                libc::kill(pgid, libc::SIGKILL);
+            }
         }
     }
     p.running = false;
+}
+
+fn looks_like_dev_server_cmd(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    lower.contains("run dev")
+        || lower.contains("npm start")
+        || lower.contains("pnpm dev")
+        || lower.contains("yarn dev")
+        || lower.contains("bun dev")
+        || lower.contains("vite")
+        || lower.contains("next dev")
+        || lower.contains("astro dev")
+        || lower.contains("http.server")
+        || lower.contains("static-server")
+        || lower.contains("uvicorn")
+        || lower.contains("flask run")
 }
 
 #[derive(Default)]
 pub struct ProcessManager {
     next_id: u64,
     procs: BTreeMap<u64, Arc<Mutex<ProcState>>>,
+    starting_dev: BTreeSet<String>,
 }
 
 impl Drop for ProcessManager {
@@ -125,6 +158,15 @@ impl ProcessManager {
     ) -> Result<Value> {
         let trimmed = command.trim();
         ensure!(!trimmed.is_empty(), "command cannot be empty");
+        // Deduplicate identical already-running commands for the same project so concurrent
+        // UI / Copilot / Command calls never spawn colliding duplicates.
+        for entry in self.procs.values().rev() {
+            if let Ok(p) = entry.lock() {
+                if p.project == project && p.running && p.command == trimmed {
+                    return Ok(snapshot_proc(&p));
+                }
+            }
+        }
         // Merge stderr into stdout so one reader thread captures ordered terminal output.
         let wrapped = format!("({trimmed}) 2>&1");
         let mut child = Command::new("sh")
@@ -188,6 +230,42 @@ impl ProcessManager {
         Ok(snapshot_proc(&snap))
     }
 
+    pub fn active_dev_server(&self, project: &str) -> Option<Value> {
+        for entry in self.procs.values().rev() {
+            if let Ok(p) = entry.lock() {
+                if p.project == project
+                    && p.running
+                    && (p.background || (p.url.is_some() && looks_like_dev_server_cmd(&p.command)))
+                {
+                    return Some(snapshot_proc(&p));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn active_dev_server_url(&self, project: &str) -> Option<String> {
+        self.active_dev_server(project)
+            .and_then(|v| v["url"].as_str().map(String::from))
+    }
+
+    pub fn stop_dev_server(&mut self, project: &str) -> usize {
+        let mut stopped = 0usize;
+        for entry in self.procs.values() {
+            if let Ok(mut p) = entry.lock() {
+                if p.project == project
+                    && p.running
+                    && (p.background || looks_like_dev_server_cmd(&p.command))
+                {
+                    terminate_proc(&mut p);
+                    p.lines.push_back("[dev server stopped]".into());
+                    stopped += 1;
+                }
+            }
+        }
+        stopped
+    }
+
     pub fn start_dev_server(
         &mut self,
         project: &str,
@@ -195,13 +273,9 @@ impl ProcessManager {
         configured_cmd: Option<&str>,
         configured_url: Option<&str>,
     ) -> Result<Value> {
-        // Reuse an already-running dev server for this project.
-        for entry in self.procs.values().rev() {
-            if let Ok(p) = entry.lock() {
-                if p.project == project && p.background && p.running {
-                    return Ok(snapshot_proc(&p));
-                }
-            }
+        // Reuse an already-running dev server for this project (background or terminal dev command).
+        if let Some(existing) = self.active_dev_server(project) {
+            return Ok(existing);
         }
         if let Some(cmd) = configured_cmd.map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(why) = detect_broken_script(repo, cmd) {
@@ -388,7 +462,9 @@ impl ProcessManager {
     }
 
     pub fn stop(&mut self, id: u64) -> Result<Value> {
-        let entry = self.procs.get(&id).context("unknown process id")?;
+        let Some(entry) = self.procs.get(&id) else {
+            return Ok(json!({ "id": id, "running": false, "already_stopped": true }));
+        };
         let mut p = entry
             .lock()
             .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
@@ -399,6 +475,235 @@ impl ProcessManager {
         Ok(snapshot_proc(&p))
     }
 
+    fn wait_proc_entry(
+        entry: &Arc<Mutex<ProcState>>,
+        hint_port: Option<u16>,
+        fallback: Value,
+    ) -> Value {
+        for _ in 0..25 {
+            if let Ok(mut p) = entry.lock() {
+                if !p.running || p.url.is_some() {
+                    return snapshot_proc(&p);
+                }
+                if let Some(port) = hint_port {
+                    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                        p.url = Some(format!("http://127.0.0.1:{port}"));
+                        return snapshot_proc(&p);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        entry.lock().map(|p| snapshot_proc(&p)).unwrap_or(fallback)
+    }
+}
+
+/// Concurrent-safe, non-blocking dev server starter shared by UI, Project Copilot, and Command Chat.
+/// Releases the global `ProcessManager` mutex while waiting for the server URL so `ui_snapshot`
+/// never stalls, and deduplicates simultaneous start calls for the same project.
+pub fn start_dev_server_shared(
+    pm: &Mutex<ProcessManager>,
+    project: &str,
+    repo: &Path,
+    configured_cmd: Option<&str>,
+    configured_url: Option<&str>,
+) -> Result<Value> {
+    struct StartingGuard<'a> {
+        pm: &'a Mutex<ProcessManager>,
+        project: String,
+    }
+    impl Drop for StartingGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut mgr) = self.pm.lock() {
+                mgr.starting_dev.remove(&self.project);
+            }
+        }
+    }
+
+    // 1. Wait briefly if another caller (e.g. UI + Copilot concurrently) is already starting this project's server.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let mut mgr = pm
+            .lock()
+            .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
+        if let Some(existing) = mgr.active_dev_server(project) {
+            return Ok(existing);
+        }
+        if !mgr.starting_dev.contains(project) || Instant::now() >= deadline {
+            mgr.starting_dev.insert(project.to_string());
+            break;
+        }
+        drop(mgr);
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let _guard = StartingGuard {
+        pm,
+        project: project.to_string(),
+    };
+
+    // 2. Spawn under lock, then drop lock before polling for URL readiness.
+    enum Spawned {
+        Ready(Value),
+        Wait {
+            entry: Arc<Mutex<ProcState>>,
+            initial: Value,
+            hint_port: Option<u16>,
+            fallback_reason: String,
+        },
+    }
+
+    let plan: Spawned = {
+        let mut mgr = pm
+            .lock()
+            .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
+        if let Some(existing) = mgr.active_dev_server(project) {
+            Spawned::Ready(existing)
+        } else if let Some(cmd) = configured_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(why) = detect_broken_script(repo, cmd) {
+                if let Some((rel, root)) = detect_static_root(repo) {
+                    Spawned::Ready(mgr.spawn_static_server(
+                        project,
+                        &root,
+                        rel,
+                        &format!("configured command `{cmd}` broken ({why})"),
+                    )?)
+                } else {
+                    let snap = mgr.spawn(
+                        project,
+                        repo,
+                        "Dev server",
+                        cmd,
+                        true,
+                        configured_url.map(String::from),
+                    )?;
+                    let id = snap["id"].as_u64().unwrap_or(0);
+                    let entry = mgr.procs.get(&id).cloned();
+                    match entry {
+                        Some(entry) => Spawned::Wait {
+                            entry,
+                            initial: snap,
+                            hint_port: None,
+                            fallback_reason: format!(
+                                "configured command `{cmd}` exited during startup"
+                            ),
+                        },
+                        None => Spawned::Ready(snap),
+                    }
+                }
+            } else {
+                let snap = mgr.spawn(
+                    project,
+                    repo,
+                    "Dev server",
+                    cmd,
+                    true,
+                    configured_url.map(String::from),
+                )?;
+                let id = snap["id"].as_u64().unwrap_or(0);
+                let entry = mgr.procs.get(&id).cloned();
+                match entry {
+                    Some(entry) => Spawned::Wait {
+                        entry,
+                        initial: snap,
+                        hint_port: None,
+                        fallback_reason: format!(
+                            "configured command `{cmd}` exited during startup"
+                        ),
+                    },
+                    None => Spawned::Ready(snap),
+                }
+            }
+        } else {
+            let pkg_path = repo.join("package.json");
+            let mut from_pkg: Option<Spawned> = None;
+            if let Ok(text) = std::fs::read_to_string(&pkg_path) {
+                if let Ok(pkg) = serde_json::from_str::<Value>(&text) {
+                    let script_entry = pkg["scripts"]["dev"]
+                        .as_str()
+                        .map(|s| ("dev", s, "npm run dev"))
+                        .or_else(|| {
+                            pkg["scripts"]["start"]
+                                .as_str()
+                                .map(|s| ("start", s, "npm start"))
+                        });
+                    if let Some((script_name, script_body, npm_cmd)) = script_entry {
+                        if let Some(why) = detect_broken_script(repo, script_body) {
+                            if let Some((rel, root)) = detect_static_root(repo) {
+                                from_pkg = Some(Spawned::Ready(mgr.spawn_static_server(
+                                    project,
+                                    &root,
+                                    rel,
+                                    &format!(
+                                        "`{script_name}` script `{script_body}` broken ({why})"
+                                    ),
+                                )?));
+                            }
+                        }
+                        if from_pkg.is_none() {
+                            let port = pick_free_port()?;
+                            let cmd = format!("PORT={port} {npm_cmd}");
+                            let snap = mgr.spawn(
+                                project,
+                                repo,
+                                &format!("Dev server (:{port})"),
+                                &cmd,
+                                true,
+                                None,
+                            )?;
+                            let id = snap["id"].as_u64().unwrap_or(0);
+                            from_pkg = Some(match mgr.procs.get(&id).cloned() {
+                                Some(entry) => Spawned::Wait {
+                                    entry,
+                                    initial: snap,
+                                    hint_port: Some(port),
+                                    fallback_reason: format!(
+                                        "`{script_name}` script exited during startup"
+                                    ),
+                                },
+                                None => Spawned::Ready(snap),
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(s) = from_pkg {
+                s
+            } else if let Some((rel, root)) = detect_static_root(repo) {
+                Spawned::Ready(mgr.spawn_static_server(
+                    project,
+                    &root,
+                    rel,
+                    "no dev/start script in package.json",
+                )?)
+            } else {
+                bail!("Could not auto-detect a dev server for this project; run a custom command in the Terminal drawer.")
+            }
+        }
+    };
+
+    match plan {
+        Spawned::Ready(v) => Ok(v),
+        Spawned::Wait {
+            entry,
+            initial,
+            hint_port,
+            fallback_reason,
+        } => {
+            let waited = ProcessManager::wait_proc_entry(&entry, hint_port, initial);
+            if !waited["running"].as_bool().unwrap_or(false) && waited["url"].is_null() {
+                if let Some((rel, root)) = detect_static_root(repo) {
+                    let mut mgr = pm
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("process lock poisoned"))?;
+                    return mgr.spawn_static_server(project, &root, rel, &fallback_reason);
+                }
+            }
+            Ok(waited)
+        }
+    }
+}
+
+impl ProcessManager {
     pub fn stop_for_project(&mut self, project: &str) {
         let ids: Vec<u64> = self
             .procs

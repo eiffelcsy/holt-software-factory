@@ -98,7 +98,8 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             continue;
         }
         let config = ProjectConfig::load(&path)?;
-        if let Some((spent, cap)) = daily_spend_exceeded(&*core.store()?, &machine)? {
+        let exceeded = { daily_spend_exceeded(&*core.store()?, &machine)? };
+        if let Some((spent, cap)) = exceeded {
             let store = core.store()?;
             let open_cap: i64 = store
                 .db

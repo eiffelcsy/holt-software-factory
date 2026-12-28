@@ -102,6 +102,11 @@ fn resume_project(core: &Arc<Foreman>, name: &str, until: Option<&str>) -> Resul
         "UPDATE project SET paused=0,paused_until=?2 WHERE name=?1",
         params![name, until],
     )?;
+    // Close any open circuit-breaker card for this project so UI stays in sync with resume.
+    let _ = core.store()?.db.execute(
+        "UPDATE needs_you SET answer='resume', answered_at=?2 WHERE project=?1 AND kind='circuit_breaker' AND answered_at IS NULL",
+        params![name, crate::state::now()],
+    );
     // Owner starts waiting on a pause count from the resume click.
     core.store()?.db.execute(
         "UPDATE run SET owner_at=?2 WHERE project=?1 AND status='queued' AND force_start=1",
@@ -546,6 +551,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             );
             let workers: Vec<String> = p["workers"]
                 .as_array()
+                .or_else(|| p["chain"].as_array())
+                .or_else(|| p["models"].as_array())
                 .context("workers must be an array")?
                 .iter()
                 .map(|worker| {
@@ -2600,12 +2607,35 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "stop_run" => {
             let id = p["id"].as_i64().context("run id")?;
-            let run = core
-                .store()?
-                .runs(true)?
-                .into_iter()
-                .find(|r| r.id == id)
-                .context("active run missing")?;
+            let cancel_mode = p["cancel"].as_bool().unwrap_or(false);
+            let active_run = { core.store()?.runs(true)?.into_iter().find(|r| r.id == id) };
+            let run = match active_run {
+                Some(r) => r,
+                None => {
+                    // Idempotent stop: if the run already finished/cancelled/paused (e.g. UI + Copilot
+                    // both pressed Stop), succeed cleanly unless redirecting a live build.
+                    if p.get("note").and_then(Value::as_str).is_some() {
+                        anyhow::bail!("active run missing");
+                    }
+                    let existing = { core.store()?.runs(false)?.into_iter().find(|r| r.id == id) };
+                    if let Some(ex) = existing {
+                        if cancel_mode && ex.status != "cancelled" && ex.status != "merged" {
+                            let _ = core.change(id, "cancelled", "stopped by owner");
+                            foreman::owner::resolve_open_needs_for_run(
+                                core,
+                                &ex.project,
+                                &ex.item,
+                                ex.step,
+                                id,
+                                "stopped",
+                            );
+                            core.notify();
+                        }
+                        return Ok(json!(true));
+                    }
+                    anyhow::bail!("active run missing");
+                }
+            };
             if let Some(note) = p.get("note").and_then(Value::as_str) {
                 ensure!(!note.trim().is_empty(), "a redirect needs a note");
                 ensure!(
@@ -2626,9 +2656,25 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     core.store()?.ask(&run.project,"failed",Some(&run.item),Some(run.step),&json!({"run":id,"owner":false,"report":"The previous process could not be verified. Inspect it before resubmitting or retrying."}))?;
                     anyhow::bail!("{error:#}");
                 }
+                core.notify();
                 return Ok(json!(true));
             }
-            core.change(id, "interrupted", "owner stopped run; step held")?;
+            if run.status == "queued" {
+                core.change(id, "cancelled", "stopped queued run")?;
+                foreman::owner::resolve_open_needs_for_run(
+                    core,
+                    &run.project,
+                    &run.item,
+                    run.step,
+                    id,
+                    "stopped",
+                );
+                core.notify();
+                return Ok(json!(true));
+            }
+            if run.status != "interrupted" {
+                core.change(id, "interrupted", "owner stopped run; step held")?;
+            }
             if let Some(pid) = run.pid {
                 let token: Option<String> = core.store()?.db.query_row(
                     "SELECT process_token FROM run WHERE id=?1",
@@ -2645,6 +2691,19 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "UPDATE run SET pid=NULL,process_token=NULL WHERE id=?1",
                 [id],
             )?;
+            if cancel_mode {
+                core.change(id, "cancelled", "stopped & cancelled")?;
+                foreman::owner::resolve_open_needs_for_run(
+                    core,
+                    &run.project,
+                    &run.item,
+                    run.step,
+                    id,
+                    "stopped",
+                );
+                core.notify();
+                return Ok(json!(true));
+            }
             core.change(id, "needs_owner", "owner stopped run; step held")?;
             let mut stopped = json!({
                 "run": id,
@@ -2669,6 +2728,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
                 rusqlite::params![need, crate::state::now()],
             )?;
+            core.notify();
             Ok(json!(true))
         }
         "needs_you" => {
@@ -3121,8 +3181,20 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     },
                 );
             }
+            let _ = core.store()?.db.execute(
+                "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
+                params![name, id, crate::state::now()],
+            );
             let full = path.join(format!(".factory/items/{id}.md"));
-            ensure!(full.exists(), "item {id} not found");
+            if !full.exists() {
+                // Idempotent delete: item was already removed by another caller (e.g. UI + Copilot).
+                core.notify();
+                return Ok(json!({
+                    if method == "drop_item" { "dropped" } else { "deleted" }: id,
+                    "already_deleted": true,
+                    "renames": {}
+                }));
+            }
             std::fs::remove_file(&full)?;
             let mut dropped_ids = vec![id.clone()];
             dropped_ids.extend(records::item::purge_dropped_ideas(&path)?);
@@ -3148,12 +3220,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "delete_run" => {
             let run_id = p["id"].as_i64().context("run id required")?;
-            let target = core
-                .store()?
-                .runs(false)?
-                .into_iter()
-                .find(|r| r.id == run_id)
-                .context("unknown run")?;
+            let target_opt = {
+                core.store()?
+                    .runs(false)?
+                    .into_iter()
+                    .find(|r| r.id == run_id)
+            };
+            let Some(target) = target_opt else {
+                core.notify();
+                return Ok(json!({"deleted": run_id, "already_deleted": true}));
+            };
             if let Some(pid) = target.pid {
                 foreman::recovery::stop(pid, None);
             }
@@ -3166,6 +3242,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "DELETE FROM review WHERE build_run=?1 OR review_run=?1",
                     [run_id],
                 )?;
+                let _ = store.db.execute(
+                    "UPDATE needs_you SET answered_at=?2, answer='deleted' WHERE answered_at IS NULL AND json_extract(payload,'$.run')=?1",
+                    params![run_id, crate::state::now()],
+                );
                 store
                     .db
                     .execute("DELETE FROM event WHERE run=?1", [run_id])?;
@@ -3557,6 +3637,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
                 .spawn(&name, &path, label, command, background, None)?;
             core.store()?.event(Some(&name), "terminal", command)?;
+            core.notify();
             Ok(proc_val)
         }
         "terminal_list" => {
@@ -3575,6 +3656,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
                 .stop(id)?;
+            core.notify();
             Ok(proc_val)
         }
         "start_dev_server" => {
@@ -3588,13 +3670,44 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .as_ref()
                 .and_then(|c| c.preview.as_ref())
                 .and_then(|pv| pv.url.as_deref());
-            let proc_val = core
+            let proc_val = foreman::terminal::start_dev_server_shared(
+                &core.processes,
+                &name,
+                &path,
+                cmd,
+                url,
+            )?;
+            core.store()?.event(Some(&name), "dev_server", "started")?;
+            core.notify();
+            Ok(proc_val)
+        }
+        "stop_dev_server" => {
+            let (name, _) = project(core, p)?;
+            let stopped = core
                 .processes
                 .lock()
                 .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
-                .start_dev_server(&name, &path, cmd, url)?;
-            core.store()?.event(Some(&name), "dev_server", "started")?;
-            Ok(proc_val)
+                .stop_dev_server(&name);
+            core.store()?.event(Some(&name), "dev_server", "stopped")?;
+            core.notify();
+            Ok(json!({ "ok": true, "stopped": stopped }))
+        }
+        "save_memory" => {
+            let (name, path) = project(core, p)?;
+            let note = required(p, "note")?.trim();
+            ensure!(!note.is_empty(), "memory note required");
+            let source = p["source"].as_str().unwrap_or("owner");
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            foreman::owner::clean_main(&path)?;
+            config::append_project_memory(&path, source, note)?;
+            let _ = foreman::run::commit(
+                &path,
+                &format!("{source}: save project memory"),
+                &[".factory"],
+            );
+            core.notify();
+            Ok(json!({ "ok": true }))
         }
         "quick_task" => {
             let (name, path) = project(core, p)?;
@@ -3668,15 +3781,15 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     )
             });
             if let Some(live) = active {
-                foreman::owner::requeue(
+                let active_id = foreman::owner::restart_or_start_run(
                     core,
                     live.id,
                     &formatted,
                     &format!("line comment on {file}:{line}"),
                     Some(&formatted),
+                    false,
                 )?;
-                core.notify();
-                return Ok(json!({"run": live.id, "steered": true}));
+                return Ok(json!({"run": active_id, "steered": true}));
             }
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
@@ -3882,10 +3995,26 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "deploy_project" => {
             let (name, path) = project(core, p)?;
-            let provider = p["provider"]
+            let lock = core.repo_lock(&name)?;
+            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+            let requested = p["provider"]
                 .as_str()
-                .unwrap_or("vercel")
+                .unwrap_or("auto")
                 .to_ascii_lowercase();
+            let provider = match requested.as_str() {
+                "vercel" | "cloudflare" | "wrangler" | "fly" | "flyctl" => requested,
+                _ => {
+                    if which_exists("vercel") {
+                        "vercel".into()
+                    } else if which_exists("wrangler") {
+                        "wrangler".into()
+                    } else if which_exists("flyctl") {
+                        "flyctl".into()
+                    } else {
+                        anyhow::bail!("no deploy CLI installed yet; install `vercel`, `wrangler`, or `flyctl` first")
+                    }
+                }
+            };
             let prod = p["prod"].as_bool().unwrap_or(false);
             let out = match provider.as_str() {
                 "cloudflare" | "wrangler" => {
@@ -3922,8 +4051,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .output()
                         .context("run vercel (install with `npm i -g vercel && vercel login`)")?
                 }
+                "fly" | "flyctl" => std::process::Command::new("flyctl")
+                    .args(["deploy"])
+                    .current_dir(&path)
+                    .output()
+                    .context("run flyctl deploy (install with `brew install flyctl && flyctl auth login`)")?,
                 _ => {
-                    anyhow::bail!("unsupported deploy host `{provider}` (use cloudflare or vercel)")
+                    anyhow::bail!("unsupported deploy host `{provider}` (use auto, cloudflare, vercel, or flyctl)")
                 }
             };
             let combined = format!(
@@ -7389,18 +7523,55 @@ fn execute_assistant_action(
         }
         "redo_kickoff" => {
             let p = require_proj()?;
-            let pitch = required(action, "pitch")?;
-            dispatch(core, "propose_wave", &json!({ "project": p })).ok();
-            let proj_path = core.store()?.project_path(&p)?;
-            let run_id = foreman::stage::enqueue_owner(
-                core,
-                &p,
-                "@kickoff",
-                "kickoff",
-                &json!({ "pitch": pitch, "redo": true }),
-            )?;
-            let _ = proj_path;
-            Ok(format!("restarted kickoff for {p} (run #{run_id})"))
+            let pitch = action["pitch"]
+                .as_str()
+                .or_else(|| action["feedback"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("pitch or feedback required")?;
+            let open_kickoff_need: Option<i64> = core
+                .store()?
+                .db
+                .query_row(
+                    "SELECT id FROM needs_you WHERE project=?1 AND kind='kickoff' AND answered_at IS NULL ORDER BY id DESC LIMIT 1",
+                    [&p],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(need_id) = open_kickoff_need {
+                let r = dispatch(
+                    core,
+                    "redo_kickoff",
+                    &json!({ "project": p, "need_id": need_id, "feedback": pitch }),
+                )?;
+                Ok(format!(
+                    "restarted kickoff for {p} (run #{})",
+                    r["run"].as_i64().unwrap_or(0)
+                ))
+            } else {
+                // Cancel any active @kickoff run cleanly before enqueueing a fresh one.
+                let active_kickoff: Vec<(i64, Option<u32>)> = core
+                    .store()?
+                    .runs(true)?
+                    .into_iter()
+                    .filter(|r| r.project == p && r.item == "@kickoff")
+                    .map(|r| (r.id, r.pid))
+                    .collect();
+                for (rid, pid) in active_kickoff {
+                    if let Some(pid) = pid {
+                        foreman::recovery::stop(pid, None);
+                    }
+                    let _ = core.change(rid, "cancelled", "replaced by redo_kickoff");
+                }
+                let run_id = foreman::stage::enqueue_owner(
+                    core,
+                    &p,
+                    "@kickoff",
+                    "kickoff",
+                    &json!({ "pitch": pitch, "redo": true }),
+                )?;
+                Ok(format!("restarted kickoff for {p} (run #{run_id})"))
+            }
         }
         "set_account_limits" => {
             let name = required(action, "name")?;
@@ -7426,7 +7597,9 @@ fn execute_assistant_action(
         "set_project_route" | "set_routing" => {
             let p = require_proj()?;
             let stage = required(action, "stage")?;
-            let chain = if !action["chain"].is_null() {
+            let workers = if !action["workers"].is_null() {
+                action["workers"].clone()
+            } else if !action["chain"].is_null() {
                 action["chain"].clone()
             } else {
                 action["models"].clone()
@@ -7434,7 +7607,7 @@ fn execute_assistant_action(
             dispatch(
                 core,
                 "set_project_route",
-                &json!({ "project": p, "stage": stage, "chain": chain }),
+                &json!({ "project": p, "stage": stage, "workers": workers }),
             )?;
             Ok(format!("{p}:{stage} route updated"))
         }
@@ -7463,7 +7636,7 @@ fn execute_assistant_action(
         }
         "resume_project" => {
             let p = require_proj()?;
-            dispatch(core, "resume", &json!({ "project": p }))?;
+            dispatch(core, "resume", &json!({ "project": p, "immediate": true }))?;
             Ok(format!("resumed {p}"))
         }
         "add_idea" => {
@@ -7486,8 +7659,13 @@ fn execute_assistant_action(
         "approve_idea" => {
             let p = require_proj()?;
             let id = required(action, "id")?;
-            dispatch(core, "approve_idea", &json!({ "project": p, "id": id }))?;
-            Ok(format!("approved {id} in {p}"))
+            match dispatch(core, "approve_idea", &json!({ "project": p, "id": id })) {
+                Ok(_) => Ok(format!("approved {id} in {p}")),
+                Err(e) if e.to_string().contains("already queued") => {
+                    Ok(format!("{id} in {p} is already approved & queued"))
+                }
+                Err(e) => Err(e),
+            }
         }
         "drop_item" => {
             let p = require_proj()?;
@@ -7514,8 +7692,13 @@ fn execute_assistant_action(
         }
         "propose_wave" => {
             let p = require_proj()?;
-            dispatch(core, "propose_wave", &json!({ "project": p }))?;
-            Ok(format!("queued next-wave research for {p}"))
+            match dispatch(core, "propose_wave", &json!({ "project": p })) {
+                Ok(_) => Ok(format!("queued next-wave research for {p}")),
+                Err(e) if e.to_string().contains("already queued") => {
+                    Ok(format!("next-wave research is already running for {p}"))
+                }
+                Err(e) => Err(e),
+            }
         }
         "start_run" => {
             let id = action["id"]
@@ -7541,45 +7724,70 @@ fn execute_assistant_action(
             dispatch(core, "delete_run", &json!({ "id": id }))?;
             Ok(format!("deleted run #{id}"))
         }
-        "retry_need" => {
+        "retry_need" | "park_need" => {
             let id = action["id"]
                 .as_i64()
                 .or_else(|| action["need_id"].as_i64())
                 .context("need id required")?;
-            dispatch(core, "answer", &json!({ "id": id, "answer": "retry" }))?;
-            Ok(format!("retried need #{id}"))
-        }
-        "park_need" => {
-            let id = action["id"]
-                .as_i64()
-                .or_else(|| action["need_id"].as_i64())
-                .context("need id required")?;
-            dispatch(core, "answer", &json!({ "id": id, "answer": "park" }))?;
-            Ok(format!("parked need #{id}"))
+            let is_retry = typ == "retry_need";
+            let row: Option<(String, Option<String>)> = core
+                .store()?
+                .db
+                .query_row(
+                    "SELECT kind, answered_at FROM needs_you WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((nkind, answered_at)) = row else {
+                anyhow::bail!("need #{id} not found");
+            };
+            if answered_at.is_some() {
+                return Ok(format!("need #{id} was already resolved"));
+            }
+            // Ensure shown_at is populated so `answer` accepts hidden/queued cards cleanly.
+            let _ = core.store()?.db.execute(
+                "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
+                params![id, now()],
+            );
+            let mapped_answer = if is_retry {
+                match nkind.as_str() {
+                    "conflict" => "rebase_retry",
+                    "circuit_breaker" => "resume",
+                    "budget_cap" => "clear_cap",
+                    "direction" | "review" | "irreversible" | "health" => "approve",
+                    _ => "retry",
+                }
+            } else {
+                match nkind.as_str() {
+                    "stalled" => "stop",
+                    "circuit_breaker" | "budget_cap" => "dismiss",
+                    _ => "park",
+                }
+            };
+            let mut ans_payload = json!({ "id": id, "answer": mapped_answer });
+            if mapped_answer == "park" {
+                ans_payload["note"] = json!(action["note"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Parked via Holt Command"));
+            }
+            dispatch(core, "answer", &ans_payload)?;
+            Ok(format!("resolved need #{id} ({mapped_answer})"))
         }
         "start_dev_server" => {
             let p = require_proj()?;
-            dispatch(core, "start_dev_server", &json!({ "project": p }))?;
-            Ok(format!("started dev server for {p}"))
+            let srv = dispatch(core, "start_dev_server", &json!({ "project": p }))?;
+            let url = srv["url"].as_str().unwrap_or("starting…");
+            Ok(format!("started dev server for {p} ({url})"))
         }
         "stop_dev_server" => {
             let p = require_proj()?;
-            let running_ids: Vec<u64> = core
-                .processes
-                .lock()
-                .map(|pm| {
-                    pm.list(&p)
-                        .0
-                        .into_iter()
-                        .filter(|v| v["running"] == true)
-                        .filter_map(|v| v["id"].as_u64())
-                        .collect()
-                })
-                .unwrap_or_default();
-            for pid in running_ids {
-                let _ = dispatch(core, "terminal_stop", &json!({ "id": pid }));
-            }
-            Ok(format!("stopped dev server for {p}"))
+            let r = dispatch(core, "stop_dev_server", &json!({ "project": p }))?;
+            Ok(format!(
+                "stopped dev server for {p} ({} stopped)",
+                r["stopped"].as_u64().unwrap_or(0)
+            ))
         }
         "open_browser" => {
             let p = require_proj()?;
@@ -7633,8 +7841,11 @@ fn execute_assistant_action(
         "save_memory" => {
             let p = require_proj()?;
             let note = required(action, "note")?;
-            let proj_path = core.store()?.project_path(&p)?;
-            config::append_project_memory(&proj_path, "assistant", note)?;
+            dispatch(
+                core,
+                "save_memory",
+                &json!({ "project": p, "note": note, "source": "assistant" }),
+            )?;
             Ok(format!("saved memory note for {p}"))
         }
         _ => anyhow::bail!("unsupported action `{typ}`"),
@@ -9455,5 +9666,201 @@ mod assistant_and_media_tests {
             std::fs::read_to_string(home.join("requests").join(format!("{r_turn}.json"))).unwrap();
         let req_json2: Value = serde_json::from_str(&req_raw2).unwrap();
         assert_eq!(req_json2["auto_bump_turns"], true);
+    }
+
+    #[test]
+    fn unified_dev_server_memory_stop_delete_and_need_resolution_are_conflict_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/items")).unwrap();
+        std::fs::write(repo.join("index.html"), "<h1>Holt Test</h1>").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "holt-test"])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "holt@example.com"])
+            .current_dir(&repo)
+            .status();
+        std::fs::write(repo.join(".factory/config.yaml"), "id_prefix: T\n").unwrap();
+        std::fs::write(repo.join(".factory/direction.md"), "# Test\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status();
+
+        let core = Foreman::open(&home).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path,paused) VALUES(?1,?2,0)",
+                params!["demo", repo.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+
+        // 1. Concurrent start_dev_server calls from UI + Copilot deduplicate to one live server.
+        let c1 = core.clone();
+        let c2 = core.clone();
+        let t1 = std::thread::spawn(move || {
+            dispatch(&c1, "start_dev_server", &json!({ "project": "demo" })).unwrap()
+        });
+        let t2 = std::thread::spawn(move || {
+            dispatch(&c2, "start_dev_server", &json!({ "project": "demo" })).unwrap()
+        });
+        let s1 = t1.join().unwrap();
+        let s2 = t2.join().unwrap();
+        assert_eq!(s1["id"], s2["id"]);
+        assert_eq!(s1["url"], s2["url"]);
+        assert!(s1["url"].as_str().unwrap_or("").starts_with("http://"));
+
+        // stop_dev_server stops the dev server cleanly without killing unrelated terminal commands.
+        let other = dispatch(
+            &core,
+            "terminal_run",
+            &json!({ "project": "demo", "command": "sleep 5", "label": "Other task" }),
+        )
+        .unwrap();
+        let stopped = dispatch(&core, "stop_dev_server", &json!({ "project": "demo" })).unwrap();
+        assert_eq!(stopped["stopped"], 1);
+        let list = dispatch(&core, "terminal_list", &json!({ "project": "demo" })).unwrap();
+        let other_proc = list["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == other["id"])
+            .unwrap();
+        assert_eq!(other_proc["running"], true);
+        let _ = dispatch(&core, "terminal_stop", &json!({ "id": other["id"] }));
+
+        // 2. Command Chat save_memory commits cleanly under repo lock (no dirty main).
+        let mem = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "save_memory", "note": "Keep UI crisp" }),
+        );
+        assert_eq!(mem["ok"], true, "{mem}");
+        let dirty = std::process::Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&dirty.stdout).trim().is_empty(),
+            "save_memory left dirty working tree"
+        );
+
+        // 3. Idempotent stop_run + delete_run cleans up linked needs_you cards.
+        let item_id =
+            records::item::new(&repo, "Item C".into(), Kind::Idea, "test".into()).unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "add item"])
+            .current_dir(&repo)
+            .status();
+        let rid = core.store().unwrap().enqueue("demo", &item_id, 1).unwrap();
+        dispatch(&core, "stop_run", &json!({ "id": rid, "cancel": true })).unwrap();
+        // Second stop_run is idempotent.
+        dispatch(&core, "stop_run", &json!({ "id": rid, "cancel": true })).unwrap();
+
+        let ts = now();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES('demo','failed',?1,1,?2,?3,?3)",
+                params![item_id, json!({"run": rid, "report": "failed"}).to_string(), ts],
+            )
+            .unwrap();
+        dispatch(&core, "delete_run", &json!({ "id": rid })).unwrap();
+        // Second delete_run is idempotent and open need card was resolved.
+        let del2 = dispatch(&core, "delete_run", &json!({ "id": rid })).unwrap();
+        assert_eq!(del2["already_deleted"], true);
+        let open_needs: i64 = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM needs_you WHERE project='demo' AND answered_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open_needs, 0);
+
+        // 4. Idempotent delete_item.
+        dispatch(
+            &core,
+            "delete_item",
+            &json!({ "project": "demo", "id": item_id }),
+        )
+        .unwrap();
+        let di2 = dispatch(
+            &core,
+            "delete_item",
+            &json!({ "project": "demo", "id": item_id }),
+        )
+        .unwrap();
+        assert_eq!(di2["already_deleted"], true);
+
+        // 5. Command Chat retry_need maps circuit_breaker -> resume and is idempotent on repeat.
+        let cb_need: i64 = {
+            let store = core.store().unwrap();
+            let ts = now();
+            store
+                .db
+                .execute(
+                    "UPDATE project SET paused=1, paused_until='2099-01-01T00:00:00Z' WHERE name='demo'",
+                    [],
+                )
+                .unwrap();
+            store
+                .db
+                .execute(
+                    "INSERT INTO needs_you(project,kind,payload,created) VALUES('demo','circuit_breaker','{}',?1)",
+                    [ts],
+                )
+                .unwrap();
+            store.db.last_insert_rowid()
+        };
+        let cb1 = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "retry_need", "id": cb_need }),
+        );
+        assert_eq!(cb1["ok"], true, "{cb1}");
+        let cb2 = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "retry_need", "id": cb_need }),
+        );
+        assert_eq!(cb2["ok"], true, "{cb2}");
+        let (paused, paused_until): (bool, Option<String>) = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT paused, paused_until FROM project WHERE name='demo'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(!paused);
+        assert!(paused_until.is_none());
     }
 }

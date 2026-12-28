@@ -1697,7 +1697,7 @@ pub fn automatic(
 }
 
 fn execute_copilot_actions(
-    core: &Foreman,
+    core: &Arc<Foreman>,
     project: &str,
     repo: &Path,
     actions: &[Value],
@@ -1719,7 +1719,7 @@ fn execute_copilot_actions(
 }
 
 fn execute_one_copilot_action(
-    core: &Foreman,
+    core: &Arc<Foreman>,
     project: &str,
     repo: &Path,
     kind: &str,
@@ -1849,13 +1849,26 @@ fn execute_one_copilot_action(
         }
         "approve_idea" => {
             let id = item_id()?;
-            let run_id = enqueue_owner(core, project, id, "plan", &json!({}))?;
-            core.store()?.event(
-                Some(project),
-                "copilot_action",
-                &format!("approve_idea {id}"),
-            )?;
-            Ok(format!("Approved {id} and queued planning (run #{run_id})"))
+            match crate::api::dispatch(
+                core,
+                "approve_idea",
+                &json!({ "project": project, "id": id }),
+            ) {
+                Ok(r) => {
+                    let run_id = r["run"].as_i64().unwrap_or(0);
+                    core.store()?.event(
+                        Some(project),
+                        "copilot_action",
+                        &format!("approve_idea {id}"),
+                    )?;
+                    Ok(format!("Approved {id} and queued planning (run #{run_id})"))
+                }
+                Err(e) if e.to_string().contains("already queued") => {
+                    let _ = super::ideas::reconcile(core);
+                    Ok(format!("{id} is already approved and queued for planning"))
+                }
+                Err(e) => Err(e),
+            }
         }
         "tweak_item" => {
             let id = item_id()?;
@@ -1865,136 +1878,49 @@ fn execute_one_copilot_action(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .context("tweak note required")?;
-            let lock = core.repo_lock(project)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            super::owner::clean_main(repo)?;
-            let full = repo.join(format!(".factory/items/{id}.md"));
-            let raw = std::fs::read_to_string(&full)?;
-            let mut body = records::frontmatter::split(&raw)?.1.to_string();
-            let mut item = Item::parse(&raw)?;
-            let next_n = item.steps.iter().map(|s| s.n).max().unwrap_or(0) + 1;
-            let iter_count = item
-                .steps
-                .iter()
-                .filter(|s| s.title.starts_with("[v") || s.title.starts_with("Tweak:"))
-                .count();
-            let iter_ver = iter_count + 2;
-            let short: String = note.chars().take(72).collect();
-            item.steps.push(Step {
-                n: next_n,
-                title: format!("[v{iter_ver}] {short}"),
-                effort: Effort::S,
-                status: Status::Planned,
-                irreversible: None,
-                owner: false,
-            });
-            item.status = Status::Planned;
-            body.push_str(&format!("\n\nCopilot tweak (step {next_n}): {note}\n"));
-            std::fs::write(&full, item.render(&body)?)?;
-            crate::views::run(repo, false)?;
-            super::run::commit(
-                repo,
-                &format!("Copilot: tweak {id}/{next_n}"),
-                &[".factory"],
+            let r = crate::api::dispatch(
+                core,
+                "tweak_item",
+                &json!({ "project": project, "id": id, "note": note }),
             )?;
-            let store = core.store()?;
-            let run_id = store.enqueue(project, id, next_n)?;
-            store.owner_start(run_id)?;
-            store.event(
-                Some(project),
-                "copilot_action",
-                &format!("tweak_item {id}/{next_n}"),
-            )?;
-            core.notify();
-            Ok(format!(
-                "Added tweak step {next_n} to {id} and started build #{run_id}"
-            ))
+            let run_id = r["run"].as_i64().unwrap_or(0);
+            core.store()?
+                .event(Some(project), "copilot_action", &format!("tweak_item {id}"))?;
+            Ok(format!("Added tweak to {id} and started build #{run_id}"))
         }
         "move_item" => {
             let id = item_id()?;
             let status_str = act["status"].as_str().context("status required")?;
-            let status: Status = serde_json::from_value(json!(status_str))?;
-            let lock = core.repo_lock(project)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            super::owner::clean_main(repo)?;
-            let full = repo.join(format!(".factory/items/{id}.md"));
-            let raw = std::fs::read_to_string(&full)?;
-            let body = records::frontmatter::split(&raw)?.1.to_string();
-            let mut item = Item::parse(&raw)?;
-            item.status = status;
-            std::fs::write(&full, item.render(&body)?)?;
-            crate::views::run(repo, false)?;
-            super::run::commit(
-                repo,
-                &format!("Copilot: move {id} to {status_str}"),
-                &[".factory"],
+            crate::api::dispatch(
+                core,
+                "move_item",
+                &json!({ "project": project, "id": id, "status": status_str, "reason": "Moved by Copilot" }),
             )?;
-            core.notify();
             Ok(format!("Moved {id} to {status_str}"))
         }
-        "delete_item" => {
+        "delete_item" | "drop_item" => {
             let id = item_id()?;
-            ensure!(!id.contains('/') && !id.contains(".."), "invalid item id");
-            let lock = core.repo_lock(project)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            let active: Vec<(i64, Option<u32>)> = core
-                .store()?
-                .runs(true)?
-                .into_iter()
-                .filter(|r| r.project == project && r.item == id)
-                .map(|r| (r.id, r.pid))
-                .collect();
-            for (rid, pid) in active {
-                if let Some(pid) = pid {
-                    super::recovery::stop(pid, None);
+            let method = if kind == "drop_item" {
+                "drop_item"
+            } else {
+                "delete_item"
+            };
+            crate::api::dispatch(core, method, &json!({ "project": project, "id": id }))?;
+            Ok(format!(
+                "{} item {id}",
+                if kind == "drop_item" {
+                    "Dropped"
+                } else {
+                    "Deleted"
                 }
-                let _ = core
-                    .store()?
-                    .change(rid, "cancelled", "item deleted by copilot");
-            }
-            core.store()?.db.execute(
-                "UPDATE needs_you SET answered_at=?3, answer='deleted' WHERE project=?1 AND item=?2 AND answered_at IS NULL",
-                params![project, id, crate::state::now()],
-            )?;
-            super::owner::clean_main(repo)?;
-            let full = repo.join(format!(".factory/items/{id}.md"));
-            ensure!(full.exists(), "item {id} not found");
-            std::fs::remove_file(&full)?;
-            crate::views::run(repo, false)?;
-            super::run::commit(repo, &format!("Copilot: delete {id}"), &[".factory"])?;
-            core.notify();
-            Ok(format!("Deleted item {id}"))
+            ))
         }
         "delete_run" => {
             let run_id = act["run_id"]
                 .as_i64()
                 .or_else(|| act["id"].as_i64())
                 .context("run_id required")?;
-            let target = core
-                .store()?
-                .runs(false)?
-                .into_iter()
-                .find(|r| r.id == run_id && r.project == project)
-                .context("unknown run")?;
-            if let Some(pid) = target.pid {
-                super::recovery::stop(pid, None);
-            }
-            {
-                let store = core.store()?;
-                store
-                    .db
-                    .execute("DELETE FROM lock WHERE run=?1", [run_id])?;
-                store.db.execute(
-                    "DELETE FROM review WHERE build_run=?1 OR review_run=?1",
-                    [run_id],
-                )?;
-                store
-                    .db
-                    .execute("DELETE FROM event WHERE run=?1", [run_id])?;
-                store.db.execute("DELETE FROM run WHERE id=?1", [run_id])?;
-            }
-            let _ = std::fs::remove_file(core.home.join("requests").join(format!("{run_id}.json")));
-            core.notify();
+            crate::api::dispatch(core, "delete_run", &json!({ "id": run_id }))?;
             Ok(format!("Deleted run #{run_id}"))
         }
         "start_run" => {
@@ -2017,18 +1943,7 @@ fn execute_one_copilot_action(
                 .as_i64()
                 .or_else(|| act["id"].as_i64())
                 .context("run_id required")?;
-            let pid: Option<u32> = core
-                .store()?
-                .runs(true)?
-                .into_iter()
-                .find(|r| r.id == run_id)
-                .and_then(|r| r.pid);
-            if let Some(p) = pid {
-                super::recovery::stop(p, None);
-            }
-            core.store()?
-                .change(run_id, "cancelled", "stopped by copilot")?;
-            core.notify();
+            crate::api::dispatch(core, "stop_run", &json!({ "id": run_id, "cancel": true }))?;
             Ok(format!("Stopped run #{run_id}"))
         }
         "retry_run" | "restart_run" => {
@@ -2055,74 +1970,50 @@ fn execute_one_copilot_action(
                 .as_i64()
                 .or_else(|| act["id"].as_i64())
                 .context("need_id required")?;
-            let choice = if kind == "retry_need" {
-                "retry"
-            } else {
-                "park"
-            };
-            let store = core.store()?;
-            let row: Option<(String, Option<String>, Option<u32>, String)> = store
+            let is_retry = kind == "retry_need";
+            let row: Option<(String, Option<String>)> = core
+                .store()?
                 .db
                 .query_row(
-                    "SELECT kind,item,step,payload FROM needs_you WHERE id=?1 AND project=?2 AND answered_at IS NULL",
+                    "SELECT kind, answered_at FROM needs_you WHERE id=?1 AND project=?2",
                     params![need_id, project],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            let (nkind, item, step, payload_str) = row.context("open need not found")?;
-            let payload: Value = serde_json::from_str(&payload_str).unwrap_or(Value::Null);
-            drop(store);
-            // Execute the unified idempotent retry FIRST so a failed retry never closes the open need card.
-            if choice == "retry" {
-                if nkind == "circuit_breaker" {
-                    core.store()?.db.execute(
-                        "UPDATE project SET paused=0,paused_until=NULL WHERE name=?1",
-                        [project],
-                    )?;
-                } else if let Some(run_id) = payload["run"].as_i64() {
-                    let retry_note = (nkind == "conflict").then(|| {
-                        let target = payload["target"].as_str().unwrap_or("main");
-                        format!("Rebase onto `{target}`, resolve all merge conflicts cleanly, re-run checks, and finish.")
-                    });
-                    super::owner::restart_or_start_run(
-                        core,
-                        run_id,
-                        "Copilot retry",
-                        "copilot retry",
-                        retry_note.as_deref(),
-                        true,
-                    )?;
-                } else if let Some(it) = item.as_deref() {
-                    let _ = enqueue_owner(core, project, it, "plan", &json!({}));
-                } else {
-                    anyhow::bail!("need #{need_id} has no linked run or item to retry");
-                }
-            } else if let (Some(it), Some(_)) = (item.as_deref(), step) {
-                let lock = core.repo_lock(project)?;
-                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-                if super::owner::clean_main(repo).is_ok() {
-                    let full = repo.join(format!(".factory/items/{it}.md"));
-                    if let Ok(raw) = std::fs::read_to_string(&full) {
-                        if let Ok(mut parsed) = Item::parse(&raw) {
-                            let body = records::frontmatter::split(&raw)?.1.to_string();
-                            parsed.status = Status::Parked;
-                            let _ = std::fs::write(&full, parsed.render(&body)?);
-                            let _ = crate::views::run(repo, false);
-                            let _ = super::run::commit(
-                                repo,
-                                &format!("Copilot: park {it}"),
-                                &[".factory"],
-                            );
-                        }
-                    }
-                }
+            let Some((nkind, answered_at)) = row else {
+                anyhow::bail!("need #{need_id} not found");
+            };
+            if answered_at.is_some() {
+                return Ok(format!("Need #{need_id} was already resolved"));
             }
-            core.store()?.db.execute(
-                "UPDATE needs_you SET answered_at=?2, answer=?3 WHERE id=?1",
-                params![need_id, crate::state::now(), choice],
-            )?;
-            core.notify();
-            Ok(format!("Resolved need #{need_id} ({choice})"))
+            let _ = core.store()?.db.execute(
+                "UPDATE needs_you SET shown_at=coalesce(shown_at,?2) WHERE id=?1",
+                params![need_id, crate::state::now()],
+            );
+            let mapped = if is_retry {
+                match nkind.as_str() {
+                    "conflict" => "rebase_retry",
+                    "circuit_breaker" => "resume",
+                    "budget_cap" => "clear_cap",
+                    "direction" | "review" | "irreversible" | "health" => "approve",
+                    _ => "retry",
+                }
+            } else {
+                match nkind.as_str() {
+                    "stalled" => "stop",
+                    "circuit_breaker" | "budget_cap" => "dismiss",
+                    _ => "park",
+                }
+            };
+            let mut ans_payload = json!({ "id": need_id, "answer": mapped });
+            if mapped == "park" {
+                ans_payload["note"] = json!(act["note"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Parked by Copilot"));
+            }
+            crate::api::dispatch(core, "answer", &ans_payload)?;
+            Ok(format!("Resolved need #{need_id} ({mapped})"))
         }
         "revamp_app" => {
             let req = act["request"]
@@ -2131,55 +2022,57 @@ fn execute_one_copilot_action(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .context("revamp request required")?;
-            let run_id = enqueue_owner(
+            match enqueue_owner(
                 core,
                 project,
                 "@blueprint",
                 "blueprint",
                 &json!({"revamp": true, "revamp_request": req}),
-            )?;
-            Ok(format!("Started full app revamp blueprint (run #{run_id})"))
+            ) {
+                Ok(run_id) => Ok(format!("Started full app revamp blueprint (run #{run_id})")),
+                Err(e) if e.to_string().contains("already queued") => {
+                    Ok("A blueprint revamp is already running for this project".into())
+                }
+                Err(e) => Err(e),
+            }
         }
         "propose_wave" => {
-            let run_id = enqueue_owner(
-                core,
-                project,
-                "@research",
-                "research",
-                &json!({"goal":"Propose 4 next-wave improvements across Feature/UX, UI Polish, Security/Reliability, and Efficiency.","count":4}),
-            )?;
-            Ok(format!("Started next-wave critic (run #{run_id})"))
+            match crate::api::dispatch(core, "propose_wave", &json!({ "project": project })) {
+                Ok(r) => Ok(format!(
+                    "Started next-wave critic (run #{})",
+                    r["run"].as_i64().unwrap_or(0)
+                )),
+                Err(e) if e.to_string().contains("already queued") => {
+                    Ok("Next-wave research is already running for this project".into())
+                }
+                Err(e) => Err(e),
+            }
         }
         "pause_project" | "resume_project" => {
-            let pause = i64::from(kind == "pause_project");
-            core.store()?.db.execute(
-                "UPDATE project SET paused=?2 WHERE name=?1",
-                params![project, pause],
-            )?;
-            core.notify();
-            Ok(if pause == 1 {
-                "Paused autonomous work for project".into()
+            if kind == "pause_project" {
+                crate::api::dispatch(core, "pause", &json!({ "project": project }))?;
+                Ok("Paused autonomous work for project".into())
             } else {
-                "Resumed autonomous work for project".into()
-            })
+                crate::api::dispatch(
+                    core,
+                    "resume",
+                    &json!({ "project": project, "immediate": true }),
+                )?;
+                Ok("Resumed autonomous work for project".into())
+            }
         }
         "start_dev_server" => {
-            let cfg = ProjectConfig::load(repo).ok();
-            let cmd = cfg
-                .as_ref()
-                .and_then(|c| c.preview.as_ref())
-                .map(|pv| pv.command.as_str());
-            let url = cfg
-                .as_ref()
-                .and_then(|c| c.preview.as_ref())
-                .and_then(|pv| pv.url.as_deref());
-            let proc_val = core
-                .processes
-                .lock()
-                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
-                .start_dev_server(project, repo, cmd, url)?;
+            let proc_val =
+                crate::api::dispatch(core, "start_dev_server", &json!({ "project": project }))?;
             let shown_url = proc_val["url"].as_str().unwrap_or("starting…");
             Ok(format!("Started dev server ({shown_url})"))
+        }
+        "stop_dev_server" => {
+            let r = crate::api::dispatch(core, "stop_dev_server", &json!({ "project": project }))?;
+            Ok(format!(
+                "Stopped dev server ({} stopped)",
+                r["stopped"].as_u64().unwrap_or(0)
+            ))
         }
         "run_command" => {
             let cmd = act["command"]
@@ -2188,11 +2081,11 @@ fn execute_one_copilot_action(
                 .filter(|s| !s.is_empty())
                 .context("command required")?;
             let label = act["label"].as_str().unwrap_or("Copilot command");
-            let proc_val = core
-                .processes
-                .lock()
-                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
-                .spawn(project, repo, label, cmd, false, None)?;
+            let proc_val = crate::api::dispatch(
+                core,
+                "terminal_run",
+                &json!({ "project": project, "command": cmd, "label": label }),
+            )?;
             Ok(format!("Launched `{cmd}` (process #{})", proc_val["id"]))
         }
         "save_memory" => {
@@ -2201,35 +2094,16 @@ fn execute_one_copilot_action(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .context("memory note required")?;
-            let lock = core.repo_lock(project)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            super::owner::clean_main(repo)?;
-            let mem_path = repo.join(crate::config::MEMORY_PATH);
-            let mut existing =
-                std::fs::read_to_string(&mem_path).unwrap_or_else(|_| "# Project Memory\n".into());
-            if !existing.ends_with('\n') {
-                existing.push('\n');
-            }
-            existing.push_str(&format!("- {note}\n"));
-            std::fs::write(&mem_path, existing)?;
-            super::run::commit(repo, "Copilot: save project memory", &[".factory"])?;
+            crate::api::dispatch(
+                core,
+                "save_memory",
+                &json!({ "project": project, "note": note, "source": "copilot" }),
+            )?;
             Ok(format!("Saved to project memory: {note}"))
         }
         "open_browser" => {
-            let cfg = ProjectConfig::load(repo).ok();
-            let cmd = cfg
-                .as_ref()
-                .and_then(|c| c.preview.as_ref())
-                .map(|pv| pv.command.as_str());
-            let url = cfg
-                .as_ref()
-                .and_then(|c| c.preview.as_ref())
-                .and_then(|pv| pv.url.as_deref());
-            let proc_val = core
-                .processes
-                .lock()
-                .map_err(|_| anyhow::anyhow!("process lock poisoned"))?
-                .start_dev_server(project, repo, cmd, url)?;
+            let proc_val =
+                crate::api::dispatch(core, "start_dev_server", &json!({ "project": project }))?;
             let shown_url = proc_val["url"].as_str().unwrap_or("").to_string();
             ensure!(!shown_url.is_empty(), "dev server URL not available yet");
             let _ = std::process::Command::new("open").arg(&shown_url).spawn();
@@ -2237,7 +2111,14 @@ fn execute_one_copilot_action(
         }
         "browser_test" => {
             const CDP_JS: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
-            let script_path = std::env::temp_dir().join("holt-browser-cdp.mjs");
+            let uniq = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let script_path = std::env::temp_dir().join(format!(
+                "holt-browser-cdp-{}-{uniq}.mjs",
+                std::process::id()
+            ));
             std::fs::write(&script_path, CDP_JS)?;
             let mut spec = json!({
                 "cwd": repo.display().to_string(),
@@ -2246,6 +2127,14 @@ fn execute_one_copilot_action(
             });
             if let Some(u) = act["url"].as_str() {
                 spec["url"] = json!(u);
+            } else if let Some(live_url) = core
+                .processes
+                .lock()
+                .ok()
+                .and_then(|pm| pm.active_dev_server_url(project))
+            {
+                // Reuse the already-running project dev server instead of spawning a colliding one.
+                spec["url"] = json!(live_url);
             }
             if let Some(sc) = act["start_command"].as_str() {
                 spec["start_command"] = json!(sc);
@@ -2262,6 +2151,7 @@ fn execute_one_copilot_action(
                 let _ = stdin.write_all(spec.to_string().as_bytes());
             }
             let out = child.wait_with_output()?;
+            let _ = std::fs::remove_file(&script_path);
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let parsed: Value = serde_json::from_str(&stdout)
                 .unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
@@ -2387,7 +2277,14 @@ fn execute_one_copilot_action(
             let spec_path = repo.join(spec_rel);
             ensure!(spec_path.is_file(), "E2E spec not found at {spec_rel}");
             const CDP_JS: &str = include_str!("../../../adapters/src/browser_cdp.mjs");
-            let script_path = std::env::temp_dir().join("holt-browser-cdp.mjs");
+            let uniq = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let script_path = std::env::temp_dir().join(format!(
+                "holt-browser-cdp-e2e-{}-{uniq}.mjs",
+                std::process::id()
+            ));
             std::fs::write(&script_path, CDP_JS)?;
             let out = std::process::Command::new("node")
                 .arg(&script_path)
@@ -2396,6 +2293,7 @@ fn execute_one_copilot_action(
                 .current_dir(repo)
                 .output()
                 .context("run node for E2E spec")?;
+            let _ = std::fs::remove_file(&script_path);
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let parsed: Value = serde_json::from_str(&stdout)
                 .unwrap_or_else(|_| json!({"ok": false, "raw": stdout}));
@@ -2466,100 +2364,21 @@ fn execute_one_copilot_action(
             }
         }
         "deploy" => {
-            let requested = act["provider"]
-                .as_str()
-                .unwrap_or("auto")
-                .to_ascii_lowercase();
+            let requested = act["provider"].as_str().unwrap_or("auto");
             let prod = act["prod"].as_bool().unwrap_or(false);
-            let has_bin = |bin: &str| {
-                std::process::Command::new("which")
-                    .arg(bin)
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-            };
-            let chosen = match requested.as_str() {
-                "vercel" | "cloudflare" | "wrangler" | "fly" | "flyctl" => requested.as_str(),
-                _ => {
-                    if has_bin("vercel") {
-                        "vercel"
-                    } else if has_bin("wrangler") {
-                        "wrangler"
-                    } else if has_bin("flyctl") {
-                        "flyctl"
-                    } else {
-                        "none"
-                    }
-                }
-            };
-            if chosen == "none" {
-                return Ok(
-                    "No deploy CLI installed yet. Install one once to enable live URL deploys: `npm i -g vercel && vercel login` (Vercel) or `npm i -g wrangler && wrangler login` (Cloudflare Pages).".into()
-                );
-            }
-            let out = match chosen {
-                "vercel" => {
-                    let mut args = vec!["--yes"];
-                    if prod {
-                        args.push("--prod");
-                    }
-                    std::process::Command::new("vercel")
-                        .args(&args)
-                        .current_dir(repo)
-                        .output()
-                        .context("run vercel")?
-                }
-                "cloudflare" | "wrangler" => {
-                    if repo.join("wrangler.toml").is_file() || repo.join("wrangler.jsonc").is_file()
-                    {
-                        std::process::Command::new("wrangler")
-                            .args(["deploy"])
-                            .current_dir(repo)
-                            .output()
-                            .context("run wrangler deploy")?
-                    } else {
-                        let pub_dir = if repo.join("dist").is_dir() {
-                            "dist"
-                        } else if repo.join("public").is_dir() {
-                            "public"
-                        } else {
-                            "."
-                        };
-                        std::process::Command::new("wrangler")
-                            .args(["pages", "deploy", pub_dir, "--project-name", project])
-                            .current_dir(repo)
-                            .output()
-                            .context("run wrangler pages deploy")?
-                    }
-                }
-                _ => std::process::Command::new("flyctl")
-                    .args(["deploy"])
-                    .current_dir(repo)
-                    .output()
-                    .context("run flyctl deploy")?,
-            };
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let live_url = combined
-                .split_whitespace()
-                .find(|tok| tok.starts_with("https://"))
-                .map(|s| s.trim_end_matches(['.', ',', ')', ']']).to_string());
-            if out.status.success() {
-                if let Some(u) = live_url {
-                    Ok(format!("Deployed live via {chosen}: {u}"))
-                } else {
-                    Ok(format!(
-                        "Deployed via {chosen}: {}",
-                        combined.trim().chars().take(300).collect::<String>()
-                    ))
-                }
+            let res = crate::api::dispatch(
+                core,
+                "deploy_project",
+                &json!({ "project": project, "provider": requested, "prod": prod }),
+            )?;
+            let chosen = res["provider"].as_str().unwrap_or(requested);
+            if let Some(u) = res["url"].as_str() {
+                Ok(format!("Deployed live via {chosen}: {u}"))
             } else {
-                anyhow::bail!(
-                    "{chosen} deploy failed: {}",
-                    combined.trim().chars().take(400).collect::<String>()
-                );
+                Ok(format!(
+                    "Deployed via {chosen}: {}",
+                    res["output"].as_str().unwrap_or("ok")
+                ))
             }
         }
         "provision_db" => {
@@ -2581,6 +2400,8 @@ fn execute_one_copilot_action(
                 .context("stage required")?;
             let models: Vec<String> = act["models"]
                 .as_array()
+                .or_else(|| act["workers"].as_array())
+                .or_else(|| act["chain"].as_array())
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|v| v.as_str().map(String::from))
@@ -2588,61 +2409,11 @@ fn execute_one_copilot_action(
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .context("models array required")?;
-            // Ensure routed models are allowed for this stage in machine config.
-            if let Ok(mlock) = core.repo_lock("@machine") {
-                if let Ok(_mguard) = mlock.lock() {
-                    if let Ok(mut machine) = MachineConfig::load(&core.home) {
-                        let mut changed = false;
-                        for w in &models {
-                            let agent_name = w.split(':').next().unwrap_or(w);
-                            if let Some(a) = machine.agents.get_mut(agent_name) {
-                                if let Some(stages) = &mut a.stages {
-                                    if !stages.iter().any(|s| s == stage_name) {
-                                        stages.push(stage_name.to_string());
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                        if changed {
-                            let _ = machine.save(&core.home);
-                        }
-                    }
-                }
-            }
-            let lock = core.repo_lock(project)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            super::owner::clean_main(repo)?;
-            let cfg_path = repo.join(crate::config::PATH);
-            let raw = std::fs::read_to_string(&cfg_path)?;
-            let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
-            let map = doc.as_mapping_mut().context("config root mapping")?;
-            let mut route_map = map
-                .get(serde_yaml_ng::Value::String("route".into()))
-                .and_then(|v| v.as_mapping())
-                .cloned()
-                .unwrap_or_default();
-            route_map.insert(
-                serde_yaml_ng::Value::String(stage_name.into()),
-                serde_yaml_ng::Value::Sequence(
-                    models
-                        .iter()
-                        .cloned()
-                        .map(serde_yaml_ng::Value::String)
-                        .collect(),
-                ),
-            );
-            map.insert(
-                serde_yaml_ng::Value::String("route".into()),
-                serde_yaml_ng::Value::Mapping(route_map),
-            );
-            records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
-            let _ = super::run::commit(
-                repo,
-                &format!("Copilot: route {stage_name}"),
-                &[crate::config::PATH],
-            );
-            core.notify();
+            crate::api::dispatch(
+                core,
+                "set_project_route",
+                &json!({ "project": project, "stage": stage_name, "workers": models }),
+            )?;
             Ok(format!(
                 "Updated `{stage_name}` route to [{}]",
                 models.join(", ")
@@ -2651,61 +2422,31 @@ fn execute_one_copilot_action(
         "toggle_model" => {
             let agent_name = act["agent"]
                 .as_str()
+                .or_else(|| act["name"].as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .context("agent name required")?;
             let enabled = act["enabled"].as_bool().unwrap_or(true);
-            let lock = core.repo_lock("@machine")?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("machine lock"))?;
-            let mut machine = MachineConfig::load(&core.home)?;
-            let agent = machine
-                .agents
-                .get_mut(agent_name)
-                .context("unknown agent")?;
-            agent.enabled = enabled;
-            machine.save(&core.home)?;
-            core.notify();
+            crate::api::dispatch(
+                core,
+                "set_agent_enabled",
+                &json!({ "name": agent_name, "enabled": enabled }),
+            )?;
             Ok(format!(
                 "{} model `{agent_name}`",
                 if enabled { "Enabled" } else { "Disabled" }
             ))
         }
         "set_workflow" => {
-            let lock = core.repo_lock(project)?;
-            let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            super::owner::clean_main(repo)?;
-            let cfg_path = repo.join(crate::config::PATH);
-            let raw = std::fs::read_to_string(&cfg_path)?;
-            let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
-            let map = doc.as_mapping_mut().context("config root mapping")?;
-            let mut wf = map
-                .get(serde_yaml_ng::Value::String("workflow".into()))
-                .and_then(|v| v.as_mapping())
-                .cloned()
-                .unwrap_or_default();
-            if let Some(prof) = act["profile"].as_str() {
-                wf.insert(
-                    serde_yaml_ng::Value::String("profile".into()),
-                    serde_yaml_ng::Value::String(prof.into()),
-                );
+            let mut params = act.clone();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("type");
+                obj.insert("project".into(), json!(project));
+                if let Some(r) = obj.remove("recipe") {
+                    obj.entry("default_recipe".to_string()).or_insert(r);
+                }
             }
-            if let Some(rec) = act["recipe"].as_str() {
-                wf.insert(
-                    serde_yaml_ng::Value::String("default_recipe".into()),
-                    serde_yaml_ng::Value::String(rec.into()),
-                );
-            }
-            map.insert(
-                serde_yaml_ng::Value::String("workflow".into()),
-                serde_yaml_ng::Value::Mapping(wf),
-            );
-            records::write_atomic(&cfg_path, &serde_yaml_ng::to_string(&doc)?)?;
-            let _ = super::run::commit(
-                repo,
-                "Copilot: update workflow settings",
-                &[crate::config::PATH],
-            );
-            core.notify();
+            crate::api::dispatch(core, "set_project_workflow", &params)?;
             Ok("Updated project workflow settings".into())
         }
         "update_direction" => {
