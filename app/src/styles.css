@@ -3121,3 +3121,224 @@ body.mode-assistant .page {
   justify-content: space-between;
   gap: 12px;
 }
+
+/* Simple vs Factory sidebar mode toggle (sharp rectangular segmented switch) */
+.ui-mode-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: 8px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.16);
+}
+.ui-mode-seg button {
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font: 10.5px var(--mono);
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+.ui-mode-seg button:hover {
+  color: var(--ink);
+}
+.ui-mode-seg button.active {
+  background: var(--panel-2, rgba(255, 255, 255, 0.08));
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+/* Workspace composer mode & Command scope segmented tabs (sharp rectangular, zero pills) */
+.composer-mode-seg,
+.cx-scope-seg,
+.preview-vp-seg {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.16);
+}
+.composer-mode-seg button,
+.composer-bottom .composer-mode-seg button,
+.cx-scope-seg button,
+.preview-vp-seg button {
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 10.5px var(--mono);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.composer-mode-seg button:last-child,
+.cx-scope-seg button:last-child,
+.preview-vp-seg button:last-child {
+  border-right: 0;
+}
+.composer-mode-seg button:hover,
+.cx-scope-seg button:hover,
+.preview-vp-seg button:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.04);
+}
+.composer-mode-seg button.active,
+.cx-scope-seg button.active,
+.preview-vp-seg button.active {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 -2px 0 var(--amber);
+}
+
+/* Inline Live Activity Strip (visible even when rail is hidden or preview is open) */
+.live-activity-strip {
+  flex: none;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-left: 2px solid var(--blue);
+  border-radius: 4px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.live-activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.live-activity-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: 11px var(--mono);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-activity-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.live-activity-line {
+  font: 11px var(--mono);
+  color: var(--quiet);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-activity-line strong {
+  color: var(--blue);
+  font-weight: 500;
+  margin-right: 6px;
+}
+
+/* Embedded Live Preview Split Pane in Factory Workspace */
+.factory-layout.preview-open {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 46%);
+}
+.live-preview-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.preview-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rule);
+  background: rgba(0, 0, 0, 0.14);
+  flex-wrap: wrap;
+}
+.preview-url-box {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.22);
+  font: 10.5px var(--mono);
+  color: var(--quiet);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  background: #11100e;
+  overflow: auto;
+  padding: 0;
+}
+.preview-stage.is-framed {
+  padding: 12px;
+}
+.live-preview-frame {
+  border: 0;
+  background: #ffffff;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.live-preview-frame.vp-tablet {
+  width: min(768px, 100%);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.live-preview-frame.vp-mobile {
+  width: min(390px, 100%);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.preview-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+body.has-wallpaper .live-preview-pane,
+body.has-wallpaper .live-activity-strip {
+  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
+}
+
+@media (max-width: 1020px) {
+  .factory-layout.preview-open {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(260px, 44%);
+  }
+}

@@ -88,6 +88,9 @@ async function mountApp() {
     analyze_workflow: { profile: 'web', workflow_prompt: '# Project Workflow' },
     preview_branch: { worktree: '/tmp/wt', branch: 'holt/d-1', url: 'file:///tmp/wt/index.html', command: 'open index.html', opened: true, has_html: true, preview_html: '<h1>Hello</h1>' },
     start_dev_server: { id: 1, label: 'Local server (:4173)', url: 'http://127.0.0.1:4173', running: true },
+    stop_dev_server: { ok: true, stopped: 1 },
+    quick_task: { id: 'D-2', run: 14, fast_lane: true },
+    assistant_history: { threads: [{ id: 't1', title: 'Main' }], active_thread: 't1', messages: [] },
     open_url: { opened: 'http://127.0.0.1:4173' },
     terminal_run: { id: 2, label: 'Open browser', running: false },
     tweak_item: { run: 12, step: 2 },
@@ -250,4 +253,51 @@ test('Settings view renders all sections, System Doctor & Cleanup, and Stalled c
   await hooks.handleAction({ dataset: { view: 'factory' } });
   assert.match(node('#main').innerHTML, /Getting Started · Launchpad/);
   assert.match(node('#main').innerHTML, /Return loop:/);
+});
+
+test('Live preview pane, Live activity strip, Quick Edit mode, Unified Chat scope, and Simple/Factory mode work cleanly', async () => {
+  const { node, hooks, calls } = await mountApp();
+
+  // Live Activity Strip appears when a build run is actively running.
+  hooks.state.runs[0].status = 'running';
+  hooks.state.telemetry.events.unshift({ id: 2, at: '2026-12-15T09:56:00Z', run: 10, kind: 'tool', detail: '[tool:write_file] src/search.js' });
+  hooks.render(true);
+  assert.match(node('#main').innerHTML, /live-activity-strip/);
+  assert.match(node('#main').innerHTML, /write_file/);
+  assert.match(node('#main').innerHTML, /src\/search\.js/);
+
+  // Toggle embedded Live Preview split pane + viewport switcher + stop server.
+  await hooks.handleAction({ dataset: { action: 'toggle-live-preview' } });
+  assert.ok(calls.some(([, a]) => a.method === 'start_dev_server' && a.params.project === 'demo'));
+  assert.match(node('#main').innerHTML, /id="live-preview-iframe"/);
+  assert.match(node('#main').innerHTML, /http:\/\/127\.0\.0\.1:4173/);
+  await hooks.handleAction({ dataset: { action: 'set-preview-viewport', vp: 'mobile' } });
+  assert.match(node('#main').innerHTML, /vp-mobile/);
+  await hooks.handleAction({ dataset: { action: 'stop-live-preview' } });
+  assert.ok(calls.some(([, a]) => a.method === 'stop_dev_server' && a.params.project === 'demo'));
+  await hooks.handleAction({ dataset: { action: 'close-live-preview' } });
+  assert.doesNotMatch(node('#main').innerHTML, /id="live-preview-iframe"/);
+
+  // Project Copilot Quick Edit mode + 1-click bridge to Command scoped to project.
+  hooks.state.selected = '__copilot__';
+  await hooks.handleAction({ dataset: { action: 'set-copilot-mode', mode: 'quick' } });
+  assert.match(node('#main').innerHTML, /Fast lane · quick checks \+ auto-merge/);
+  assert.match(node('#main').innerHTML, /Run Edit/);
+
+  await hooks.handleAction({ dataset: { action: 'open-in-command' } });
+  assert.equal(hooks.state.view, 'assistant');
+  assert.equal(hooks.state.assistantScope, 'demo');
+  assert.match(node('#main').innerHTML, /All Projects/);
+  assert.match(node('#main').innerHTML, /data-scope="demo"/);
+
+  // Simple vs Factory mode toggle streamlines sidebar cleanly.
+  await hooks.handleAction({ dataset: { action: 'set-ui-mode', mode: 'simple' } });
+  assert.equal(hooks.state.uiMode, 'simple');
+  assert.equal(node('#project-nav-label').hidden, true);
+  assert.equal(node('#resource-nav-label').hidden, true);
+  assert.match(node('#main-nav').innerHTML, /Workspace/);
+  await hooks.handleAction({ dataset: { action: 'set-ui-mode', mode: 'factory' } });
+  assert.equal(hooks.state.uiMode, 'factory');
+  assert.equal(node('#project-nav-label').hidden, false);
+  assert.match(node('#main-nav').innerHTML, /Factory/);
 });

@@ -25,11 +25,15 @@
       <span class="project-caret muted">→</span>
     </button>
     <nav id="main-nav" aria-label="Workspace"></nav>
-    <div class="navlabel">Project</div>
+    <div class="navlabel" id="project-nav-label">Project</div>
     <nav id="project-nav" aria-label="Project"></nav>
-    <div class="navlabel">Resources</div>
+    <div class="navlabel" id="resource-nav-label">Resources</div>
     <nav id="resource-nav" aria-label="Resources"></nav>
     <div class="sidebar-bottom">
+      <div class="ui-mode-seg" id="ui-mode-seg" role="group" aria-label="Workspace complexity">
+        <button type="button" data-action="set-ui-mode" data-mode="simple" title="Focused view: Workspace, Command, Models & Settings">Simple</button>
+        <button type="button" data-action="set-ui-mode" data-mode="factory" class="active" title="Full multi-stage factory cockpit">Factory</button>
+      </div>
       <div class="machine">
         <div class="between">
           <span class="inline" id="connection"><span class="dot"></span><span id="machine-state">Connecting…</span></span>

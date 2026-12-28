@@ -3755,12 +3755,20 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .to_str()
                 .context("item path")?;
             foreman::run::commit(&path, &format!("Owner: quick task {id}"), &[".factory"])?;
+            let fast_lane = p["fast_lane"].as_bool().unwrap_or(true);
             let run_id = core.store()?.enqueue(&name, &id, 1)?;
+            if fast_lane {
+                let req_path = core.home.join("requests").join(format!("{run_id}.json"));
+                let _ = records::write_atomic(
+                    &req_path,
+                    &json!({ "fast_lane": true, "quick_task": true }).to_string(),
+                );
+            }
             core.store()?.owner_start(run_id)?;
             core.store()?
                 .event(Some(&name), "quick_task", &format!("{id}: {title}"))?;
             core.notify();
-            Ok(json!({"id": id, "run": run_id}))
+            Ok(json!({"id": id, "run": run_id, "fast_lane": fast_lane}))
         }
         "comment_line" => {
             let (name, path) = project(core, p)?;
@@ -7388,6 +7396,26 @@ fn execute_assistant_action(
                 &json!({ "project": p, "delete_files": delete_files }),
             )?;
             Ok(format!("removed project `{p}`"))
+        }
+        "quick_edit" | "quick_task" => {
+            let p = require_proj()?;
+            let prompt = action["prompt"]
+                .as_str()
+                .or_else(|| action["note"].as_str())
+                .or_else(|| action["title"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("prompt required")?;
+            let r = dispatch(
+                core,
+                "quick_task",
+                &json!({ "project": p, "prompt": prompt, "fast_lane": true }),
+            )?;
+            Ok(format!(
+                "dispatched fast-lane edit {} (run #{}) in {p}",
+                r["id"].as_str().unwrap_or(""),
+                r["run"].as_i64().unwrap_or(0)
+            ))
         }
         "create_and_build" => {
             let p = require_proj()?;

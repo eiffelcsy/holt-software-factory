@@ -1203,17 +1203,27 @@ pub fn execute(
         );
     }
     tidy(&worktree, &branch)?;
-    let checks = match check_for(&worktree, "quick", core, id)
-        .and_then(|_| check_for(&worktree, "standard", core, id))
-        .and_then(|out| {
-            web_smoke_check(&worktree, core, id, &run.project).map(|smoke| {
-                if smoke.is_empty() {
-                    out
-                } else {
-                    format!("{out}\n{smoke}")
-                }
+    let is_fast_lane =
+        std::fs::read_to_string(core.home.join("requests").join(format!("{id}.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v["fast_lane"] == true);
+    let check_result = if is_fast_lane {
+        check_for(&worktree, "quick", core, id)
+    } else {
+        check_for(&worktree, "quick", core, id)
+            .and_then(|_| check_for(&worktree, "standard", core, id))
+            .and_then(|out| {
+                web_smoke_check(&worktree, core, id, &run.project).map(|smoke| {
+                    if smoke.is_empty() {
+                        out
+                    } else {
+                        format!("{out}\n{smoke}")
+                    }
+                })
             })
-        }) {
+    };
+    let checks = match check_result {
         Ok(checks) => checks,
         // A redirect may have requeued (or already re-dispatched) this run while its
         // killed check unwound; that failure belongs to an attempt that no longer owns it.
@@ -1256,7 +1266,7 @@ pub fn execute(
         &checks,
     )?;
     super::verification::record(&worktree, &checks)?;
-    if super::review::request(core, id)? {
+    if !is_fast_lane && super::review::request(core, id)? {
         return Ok(());
     }
     core.change(id, "passed", &summary)?;

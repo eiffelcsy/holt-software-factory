@@ -236,7 +236,15 @@ const state = {
   copilotDraft: '',
   copilotAttachments: [],
   copilotFast: false,
+  copilotMode: 'copilot',
   copilotModel: (typeof localStorage !== 'undefined' && localStorage.getItem('holt.copilotModel')) || 'auto',
+  uiMode: (typeof localStorage !== 'undefined' && localStorage.getItem('holt.uiMode')) || 'factory',
+  previewOpen: false,
+  previewUrl: '',
+  previewViewport: 'desktop',
+  previewRev: 0,
+  previewLoading: false,
+  _lastMergedSig: '',
   seenReplyRuns: new Set(),
   initialAnswersLoaded: false,
   cmdPaletteQuery: '',
@@ -386,6 +394,9 @@ function resetProjectScopedState() {
   state.routes = {};
   state.answers = [];
   state.kickoffDrafts = {};
+  state.previewUrl = '';
+  state.previewLoading = false;
+  state._lastMergedSig = '';
   state._lastMainHtml = '';
 }
 
@@ -441,6 +452,17 @@ async function refresh(doRender = true, forceRender = false) {
     state.usage = usage || [];
     state.pending = Number(pending || 0);
     state.config = config || { agents: {}, accounts: {}, limits: { max_parallel_runs: 8 } };
+    if (state.project) {
+      const mergedSig = state.runs
+        .filter(r => r.project === state.project && r.stage === 'build' && r.status === 'merged')
+        .map(r => r.id)
+        .join(',');
+      if (state._lastMergedSig && mergedSig !== state._lastMergedSig && state.previewOpen) {
+        state.previewRev += 1;
+        toast('Build merged — live preview refreshed.');
+      }
+      state._lastMergedSig = mergedSig;
+    }
     if (!state.updateChecked) {
       state.updateChecked = true;
       api('check_update', {}).then(res => {
@@ -530,29 +552,50 @@ function pendingApprovalIdeas() {
 function renderNav() {
   const activeWorkers = state.runs.filter(r => ['running', 'starting', 'checking'].includes(r.status)).length;
   const needCount = projectNeeds().length + pendingApprovalIdeas().length;
-  const sections = [
-    ['main-nav', [
-      ['factory', 'Factory', 'factory', ''],
-      ['next', 'Next', 'next', needCount ? `<span class="navcount amber">${needCount}</span>` : ''],
-      ['runs', 'Runs', 'runs', `<span class="navcount ${activeWorkers ? 'blue' : ''}">${isPaused() ? '—' : activeWorkers}</span>`],
-      ['usage', 'Usage', 'usage', ''],
-    ]],
-    ['project-nav', [
-      ['direction', 'Direction', 'direction', ''],
-      ['workflow', 'Workflow', 'workflow', ''],
-    ]],
-    ['resource-nav', [
-      ['models', 'Models', 'models', ''],
-      ['routing', 'Routing', 'route', ''],
-      ['settings', 'Settings', 'settings', state.updateInfo?.update_available ? '<span class="navcount amber">1</span>' : ''],
-    ]],
-  ];
+  const simple = state.uiMode === 'simple';
+  const sections = simple
+    ? [
+        ['main-nav', [
+          ['factory', 'Workspace', 'factory', ''],
+          ...(needCount > 0 ? [['next', 'Next', 'next', `<span class="navcount amber">${needCount}</span>`]] : []),
+          ['models', 'Models', 'models', ''],
+          ['settings', 'Settings', 'settings', state.updateInfo?.update_available ? '<span class="navcount amber">1</span>' : ''],
+        ]],
+        ['project-nav', []],
+        ['resource-nav', []],
+      ]
+    : [
+        ['main-nav', [
+          ['factory', 'Factory', 'factory', ''],
+          ['next', 'Next', 'next', needCount ? `<span class="navcount amber">${needCount}</span>` : ''],
+          ['runs', 'Runs', 'runs', `<span class="navcount ${activeWorkers ? 'blue' : ''}">${isPaused() ? '—' : activeWorkers}</span>`],
+          ['usage', 'Usage', 'usage', ''],
+        ]],
+        ['project-nav', [
+          ['direction', 'Direction', 'direction', ''],
+          ['workflow', 'Workflow', 'workflow', ''],
+        ]],
+        ['resource-nav', [
+          ['models', 'Models', 'models', ''],
+          ['routing', 'Routing', 'route', ''],
+          ['settings', 'Settings', 'settings', state.updateInfo?.update_available ? '<span class="navcount amber">1</span>' : ''],
+        ]],
+      ];
   for (const [id, entries] of sections) {
     const el = $('#' + id);
     if (!el) continue;
+    el.hidden = entries.length === 0;
     el.innerHTML = entries.map(([v, label, ic, badge]) =>
       `<button type="button" class="navbtn ${state.view === v ? 'active' : ''}" data-view="${v}" ${state.view === v ? 'aria-current="page"' : ''}>${icon(ic)}${label}${badge}</button>`
     ).join('');
+  }
+  if ($('#project-nav-label')) $('#project-nav-label').hidden = simple;
+  if ($('#resource-nav-label')) $('#resource-nav-label').hidden = simple;
+  const seg = $('#ui-mode-seg');
+  if (seg && seg.querySelectorAll) {
+    seg.querySelectorAll('button[data-mode]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.mode === (simple ? 'simple' : 'factory'));
+    });
   }
   const proj = currentProject();
   if ($('#project-name')) $('#project-name').textContent = proj ? proj.name : 'No project';
@@ -726,6 +769,84 @@ function renderLaunchpadChecklist(compact = false) {
   </section>`;
 }
 
+function activeLocalServerUrl() {
+  const procs = state.telemetry?.processes || [];
+  const running = procs.find(
+    p => p.running && p.project === state.project && p.url && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(p.url)
+  );
+  return running?.url || state.previewUrl || '';
+}
+
+function renderLiveActivityStrip() {
+  const activeRun = projectRuns().find(r =>
+    !['copilot', 'ask'].includes(r.stage) &&
+    ['starting', 'running', 'checking', 'merging'].includes(r.status)
+  );
+  if (!activeRun) return '';
+  const evs = (state.telemetry?.events || [])
+    .filter(ev => ev.run === activeRun.id && ev.detail)
+    .slice(0, 2);
+  const lines = evs.length
+    ? evs.map(ev => {
+        const raw = String(ev.detail || '');
+        const tool = raw.match(/^\[tool:([^\]]+)\]\s*(.*)$/);
+        if (tool) return `<div class="live-activity-line"><strong>${esc(tool[1])}</strong>${esc(tool[2])}</div>`;
+        const think = raw.match(/^\[think\]\s*(.*)$/);
+        if (think) return `<div class="live-activity-line"><strong>thinking</strong>${esc(think[1])}</div>`;
+        return `<div class="live-activity-line"><strong>${esc(ev.kind || 'step')}</strong>${esc(raw.slice(0, 140))}</div>`;
+      }).join('')
+    : `<div class="live-activity-line"><strong>${esc(activeRun.status)}</strong>${esc(activeRun.summary || `Working on ${activeRun.item} (${activeRun.stage})…`)}</div>`;
+  return `<div class="live-activity-strip" aria-live="polite">
+    <div class="live-activity-head">
+      <div class="live-activity-meta">
+        <span class="dot blue live"></span>
+        <span><strong>${esc(activeRun.item)}</strong> · ${esc(activeRun.stage)}${activeRun.step ? `/${activeRun.step}` : ''}</span>
+        <span class="muted">${esc(modelDisplayName(activeRun.agent || routeModel(activeRun.stage)))}</span>
+        ${activeRun.started ? `<span class="muted" data-live-since="${esc(activeRun.started)}">${fmtDur(activeRun.started, null)}</span>` : ''}
+      </div>
+      <div class="flex" style="gap:6px;flex-shrink:0">
+        <button type="button" class="small subtle" data-action="open-run" data-id="${activeRun.id}">Live log ↗</button>
+        <button type="button" class="small danger" data-action="stop-run" data-id="${activeRun.id}">Stop</button>
+      </div>
+    </div>
+    <div class="live-activity-lines">${lines}</div>
+  </div>`;
+}
+
+function renderLivePreviewPane() {
+  const url = activeLocalServerUrl();
+  const vp = state.previewViewport || 'desktop';
+  const cacheUrl = url ? `${url}${url.includes('?') ? '&' : '?'}_holt_rev=${state.previewRev}` : '';
+  return `<aside class="live-preview-pane" aria-label="Embedded live app preview">
+    <div class="preview-bar">
+      <div class="preview-url-box" title="${esc(url || 'Starting local dev server…')}">
+        <span class="dot ${url ? 'green live' : 'amber'}"></span>
+        <span class="truncate">${esc(url || (state.previewLoading ? 'Starting local server…' : 'Server not running'))}</span>
+      </div>
+      <div class="preview-vp-seg" role="group" aria-label="Preview viewport">
+        <button type="button" class="${vp === 'desktop' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="desktop">Desktop</button>
+        <button type="button" class="${vp === 'tablet' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="tablet">Tablet</button>
+        <button type="button" class="${vp === 'mobile' ? 'active' : ''}" data-action="set-preview-viewport" data-vp="mobile">Mobile</button>
+      </div>
+      <div class="flex" style="gap:4px">
+        ${url ? `<button type="button" class="small subtle" data-action="reload-live-preview" title="Reload preview">${icon('refresh')}</button>` : ''}
+        ${url ? `<button type="button" class="small subtle" data-action="open-external-url" data-url="${esc(url)}" title="Open in system browser">${icon('external')}</button>` : ''}
+        ${url ? `<button type="button" class="small danger" data-action="stop-live-preview" title="Stop dev server">Stop</button>` : ''}
+        <button type="button" class="small ghost" data-action="close-live-preview" title="Close preview">×</button>
+      </div>
+    </div>
+    <div class="preview-stage ${vp !== 'desktop' ? 'is-framed' : ''}">
+      ${url
+        ? `<iframe id="live-preview-iframe" class="live-preview-frame vp-${esc(vp)}" data-preview-src="${esc(cacheUrl)}" src="${esc(cacheUrl)}" title="Live preview of ${esc(state.project || 'app')}"></iframe>`
+        : `<div class="preview-empty">
+            <span class="dot amber live"></span>
+            <div>${state.previewLoading ? 'Starting your local dev server…' : 'Dev server is stopped.'}</div>
+            ${!state.previewLoading ? `<button type="button" class="primary small" data-action="toggle-live-preview">${icon('play')} Start live preview</button>` : ''}
+          </div>`}
+    </div>
+  </aside>`;
+}
+
 function renderFactory() {
   if (!state.project) {
     return pageHead('Your ideas, <span class="serif">in motion.</span>', 'Add a local Git repository to start your autonomous software factory.')
@@ -737,13 +858,15 @@ function renderFactory() {
   const ideasCount = state.items.filter(i => itemStage(i) === 'idea').length;
   const readyCount = state.items.filter(i => itemStage(i) === 'ready').length;
   const isCopilot = state.selected === '__copilot__';
+  const simple = state.uiMode === 'simple';
   const copilotActive = projectRuns().some(r => r.stage === 'copilot' && ['queued', 'starting', 'running', 'checking'].includes(r.status));
   const rightControls = `
     <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center">
       ${dirNeed ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}
       <span class="status-chip ${isPaused() ? '' : 'live'}"><span class="dot"></span>${isPaused() ? 'Paused' : 'Running'}</span>
-      <button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>
-      <button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>
+      <button type="button" class="small ${state.previewOpen ? 'primary' : 'subtle'}" data-action="toggle-live-preview" title="Toggle embedded live app preview">${icon('external')} ${state.previewOpen ? 'Preview on' : 'Preview'}</button>
+      ${!simple ? `<button type="button" class="small ghost" data-action="open-checkpoints" title="View shipped versions & restore">${icon('clock')} Checkpoints</button>` : ''}
+      ${!simple ? `<button type="button" class="small ghost mono" data-action="open-palette" title="Command palette (⌘K)">⌘K</button>` : ''}
       <button type="button" class="small ${isPaused() ? 'primary' : 'subtle'}" data-action="toggle-project">${icon(isPaused() ? 'play' : 'pause')} ${isPaused() ? 'Start' : 'Pause'}</button>
     </div>
   `;
@@ -782,14 +905,15 @@ function renderFactory() {
       <div class="muted" style="font-size:11.5px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(snippet)}</div>
     </div>`;
   })() : '';
+  const liveActivityStrip = !activePrepRun ? renderLiveActivityStrip() : '';
 
   return topBar
     + launchpadBanner
-    + `<div class="factory-layout ${state.railOpen ? '' : 'rail-collapsed'}">
+    + `<div class="factory-layout ${state.previewOpen ? 'preview-open' : (state.railOpen ? '' : 'rail-collapsed')}">
         <section class="workspace">
-          ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
+          ${prepBanner}${liveActivityStrip}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
         </section>
-        ${state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
+        ${state.previewOpen ? renderLivePreviewPane() : (state.railOpen ? `<aside class="rail" aria-label="Copilot, features and live run">
           <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
             <button type="button" class="chat-row copilot-row ${isCopilot ? 'active' : ''}" data-feature="__copilot__" style="border-bottom:0">
               <span class="agent-avatar brain" style="width:26px;height:26px;flex-shrink:0">${mark}</span>
@@ -813,7 +937,7 @@ function renderFactory() {
             </div>
           </section>
           ${renderLiveRunCard(isCopilot ? null : f)}
-        </aside>` : ''}
+        </aside>` : '')}
       </div>`;
 }
 
@@ -936,12 +1060,13 @@ function renderCopilotThread() {
       ${icon('spark')}
       <strong>Project Copilot</strong>
       <span class="spacer"></span>
+      <button type="button" class="small ghost" data-action="open-in-command" title="Open this project in full-screen Command chat">Command ↗</button>
       ${turns.length ? `<button type="button" class="small ghost" data-action="clear-copilot">Clear</button>` : ''}
       <select id="copilot-model-select" class="copilot-model-select" aria-label="Copilot model" title="Choose which model powers Project Copilot">
         <option value="auto" ${state.copilotModel === 'auto' ? 'selected' : ''}>Auto (${esc(modelDisplayName(autoModel))})</option>
         ${copilotChoices.map(w => `<option value="${esc(w)}" ${state.copilotModel === w ? 'selected' : ''}>${esc(modelDisplayName(w))}</option>`).join('')}
       </select>
-      <button type="button" class="small ghost" data-action="toggle-rail">${state.railOpen ? 'Hide panel' : 'Show panel'}</button>
+      ${!state.previewOpen ? `<button type="button" class="small ghost" data-action="toggle-rail">${state.railOpen ? 'Hide panel' : 'Show panel'}</button>` : ''}
     </div>
     <div class="thread">
       ${!turns.length ? `<div class="message">
@@ -997,11 +1122,15 @@ function renderCopilotThread() {
     <form class="composer" id="copilot-composer">
       <label class="sr-only" for="copilot-text">Message Project Copilot</label>
       ${state.copilotAttachments.length ? `<div class="attach-chips">${state.copilotAttachments.map((at, idx) => `<span class="attach-chip"><span>🖼 ${esc(at.name)}</span><button type="button" data-action="remove-attachment" data-target="copilot" data-idx="${idx}">×</button></span>`).join('')}</div>` : ''}
-      <textarea id="copilot-text" name="message" placeholder="Ask anything about the whole project, paste a screenshot (⌘V), troubleshoot a stuck run, tweak multiple features, or add & build new ones…" required>${esc(state.copilotDraft)}</textarea>
+      <textarea id="copilot-text" name="message" placeholder="${state.copilotMode === 'quick' ? `Describe a fast-lane code edit for ${esc(state.project || 'this project')} — builds in an isolated worktree, runs quick checks, and merges straight to main…` : 'Ask anything about the whole project, paste a screenshot (⌘V), troubleshoot a stuck run, tweak multiple features, or add & build new ones…'}" required>${esc(state.copilotDraft)}</textarea>
       <div class="composer-bottom">
-        <button type="button" class="small ghost" data-action="pick-attachment" data-target="copilot">📎 Attach screenshot</button>
-        <span class="muted">Model: <strong>${esc(activeModel)}</strong> · Enter to send</span>
-        <button type="submit" class="primary inline">Send ${icon('arrow')}</button>
+        <div class="composer-mode-seg" role="group" aria-label="Composer mode">
+          <button type="button" class="${state.copilotMode !== 'quick' ? 'active' : ''}" data-action="set-copilot-mode" data-mode="copilot">Copilot</button>
+          <button type="button" class="${state.copilotMode === 'quick' ? 'active' : ''}" data-action="set-copilot-mode" data-mode="quick" title="Fast-lane direct edit: isolated worktree, quick checks, direct merge">Quick Edit</button>
+        </div>
+        <button type="button" class="small ghost" data-action="pick-attachment" data-target="copilot">📎 Screenshot</button>
+        <span class="muted">${state.copilotMode === 'quick' ? 'Fast lane · quick checks + auto-merge' : `Model: <strong>${esc(activeModel)}</strong>`}</span>
+        <button type="submit" class="primary inline">${state.copilotMode === 'quick' ? 'Run Edit' : 'Send'} ${icon('arrow')}</button>
       </div>
     </form>
   </div>`;
@@ -1051,7 +1180,7 @@ function renderThread(f) {
       <button type="button" class="textbtn" style="min-height:20px" data-action="open-feature-modal" data-id="${esc(f.id)}"><strong>${esc(f.title)}</strong></button>
       <span class="spacer"></span>
       <button type="button" class="small subtle" data-action="open-feature-modal" data-id="${esc(f.id)}">Full page ↗</button>
-      <button type="button" class="small ghost" data-action="toggle-rail">${state.railOpen ? 'Hide panel' : 'Show panel'}</button>
+      ${!state.previewOpen ? `<button type="button" class="small ghost" data-action="toggle-rail">${state.railOpen ? 'Hide panel' : 'Show panel'}</button>` : ''}
       ${tag(stageLabel(stage), done ? 'green' : isIdea ? 'amber' : 'blue')}
     </div>
     <div class="pipeline">${steps.map((s, i) =>
@@ -2637,7 +2766,10 @@ function renderAssistant() {
       <header class="cx-head" data-tauri-drag-region>
         <span class="cx-head-title" data-tauri-drag-region>${esc(activeTitle)}</span>
         <div class="flex" style="gap:10px;align-items:center">
-          <span class="mono muted" style="font-size:10px">scope: ${esc(scopeLabel)}</span>
+          <div class="cx-scope-seg" role="group" aria-label="Chat scope">
+            <button type="button" class="${scopeVal === 'all' ? 'active' : ''}" data-action="assistant-set-scope" data-scope="all">All Projects</button>
+            ${state.project ? `<button type="button" class="${scopeVal === state.project ? 'active' : ''}" data-action="assistant-set-scope" data-scope="${esc(state.project)}">${esc(state.project)}</button>` : ''}
+          </div>
           ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
         </div>
       </header>
@@ -2832,10 +2964,19 @@ function render(force = false) {
   const wasNearBottom = prevThread
     ? (prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight) < 40
     : true;
+  const prevIframe = sameView ? (main.querySelector?.('#live-preview-iframe') || null) : null;
+  const prevIframeSrc = prevIframe?.dataset?.previewSrc || '';
   state._lastMainHtml = nextHtml;
   state._lastMainSig = stableSig;
   state._lastMainView = state.view;
   main.innerHTML = nextHtml;
+  if (prevIframe && prevIframeSrc) {
+    const nextIframe = main.querySelector?.('#live-preview-iframe');
+    if (nextIframe && nextIframe.dataset?.previewSrc === prevIframeSrc && nextIframe.replaceWith) {
+      prevIframe.className = nextIframe.className;
+      nextIframe.replaceWith(prevIframe);
+    }
+  }
   main.querySelectorAll?.('details')?.forEach((el) => {
     const k = detailsKey(el);
     if (k && state.openDetails.has(`${state.view}:${k}`)) {
@@ -3738,6 +3879,77 @@ async function handleAction(el) {
     await openCheckpointsModal();
   } else if (a === 'open-deploy') {
     await openDeployModal();
+  } else if (a === 'set-ui-mode') {
+    const mode = d.mode === 'simple' ? 'simple' : 'factory';
+    state.uiMode = mode;
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem('holt.uiMode', mode); } catch {}
+    if (mode === 'simple' && !['factory', 'assistant', 'next', 'models', 'settings'].includes(state.view)) {
+      state.view = 'factory';
+    }
+    render(true);
+  } else if (a === 'set-copilot-mode') {
+    state.copilotMode = d.mode === 'quick' ? 'quick' : 'copilot';
+    render(true);
+    $('#copilot-text')?.focus?.();
+  } else if (a === 'open-in-command') {
+    state.assistantScope = state.project || 'all';
+    state.view = 'assistant';
+    render(true);
+    $('#assistant-input')?.focus?.();
+  } else if (a === 'assistant-set-scope') {
+    state.assistantScope = d.scope || 'all';
+    render(true);
+  } else if (a === 'toggle-live-preview') {
+    if (!state.project) return;
+    if (state.previewOpen && activeLocalServerUrl()) {
+      state.previewOpen = false;
+      render(true);
+      return;
+    }
+    state.previewOpen = true;
+    state.previewLoading = true;
+    render(true);
+    try {
+      let srv = (state.telemetry?.processes || []).find(
+        p => p.running && p.project === state.project && p.url && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(p.url)
+      );
+      if (!srv) {
+        srv = await api('start_dev_server', { project: state.project });
+        if (srv?.id) state.termProcId = srv.id;
+        if (!srv?.url && srv?.id) {
+          for (let i = 0; i < 8; i++) {
+            await new Promise(r => setTimeout(r, 250));
+            const listed = await api('terminal_list', { project: state.project }).catch(() => null);
+            const found = (listed?.processes || []).find(p => p.id === srv.id);
+            if (found?.url) { srv = found; break; }
+            if (found && !found.running) break;
+          }
+        }
+      }
+      if (srv?.url) {
+        state.previewUrl = srv.url;
+        try { if (typeof localStorage !== 'undefined') localStorage.setItem('holt.previewed', '1'); } catch {}
+      } else {
+        toast('Dev server started — waiting for localhost URL (check Terminal drawer).');
+      }
+    } finally {
+      state.previewLoading = false;
+      await refresh(true, true);
+    }
+  } else if (a === 'close-live-preview') {
+    state.previewOpen = false;
+    render(true);
+  } else if (a === 'reload-live-preview') {
+    state.previewRev += 1;
+    render(true);
+  } else if (a === 'set-preview-viewport') {
+    state.previewViewport = ['desktop', 'tablet', 'mobile'].includes(d.vp) ? d.vp : 'desktop';
+    render(true);
+  } else if (a === 'stop-live-preview') {
+    await api('stop_dev_server', { project: state.project });
+    state.previewUrl = '';
+    toast('Stopped dev server.');
+    await refresh(true, true);
   } else if (a === 'toggle-routing-demo') {
     state.routingDemo = !state.routingDemo;
     render(true);
@@ -4892,13 +5104,26 @@ document.addEventListener('submit', async e => {
       const sendBtn = form.querySelector('button[type=submit]');
       if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Sending…'; }
       try {
-        const attachments = state.copilotAttachments.map(a => a.path);
-        await api('copilot_ask', { project: state.project, question: msg, agent: state.copilotModel, attachments });
-        state.copilotDraft = '';
-        state.copilotAttachments = [];
-        if (ta) { ta.value = ''; ta.blur(); }
-        toast('Project Copilot is on it.');
-        await refresh(true, true);
+        if (state.copilotMode === 'quick') {
+          const attNote = state.copilotAttachments.length
+            ? `\n\nAttached reference screenshots:\n${state.copilotAttachments.map(a => `- ${a.path}`).join('\n')}`
+            : '';
+          const res = await api('quick_task', { project: state.project, prompt: msg + attNote, fast_lane: true });
+          if (res?.id) state.selected = res.id;
+          state.copilotDraft = '';
+          state.copilotAttachments = [];
+          if (ta) { ta.value = ''; ta.blur(); }
+          toast(`Fast-lane Quick Edit ${res?.id || ''} dispatched (quick checks + auto-merge).`);
+          await refresh(true, true);
+        } else {
+          const attachments = state.copilotAttachments.map(a => a.path);
+          await api('copilot_ask', { project: state.project, question: msg, agent: state.copilotModel, attachments });
+          state.copilotDraft = '';
+          state.copilotAttachments = [];
+          if (ta) { ta.value = ''; ta.blur(); }
+          toast('Project Copilot is on it.');
+          await refresh(true, true);
+        }
       } finally {
         if (sendBtn) sendBtn.disabled = false;
       }
