@@ -2376,6 +2376,10 @@ fn run_native_inner(args: &[String]) -> Result<()> {
     let mut empty_build_nudges: u32 = 0;
     let mut last_failed_sig: Option<String> = None;
     let mut repeated_fail_streak: u32 = 0;
+    let mut turn_limit = max_turns;
+    let mut turn_extensions: u32 = 0;
+    let mut wrapup_warned = false;
+    let mut turn: usize = 0;
     if !initial_media.is_empty() {
         let _ = emit(
             &mut out,
@@ -2388,7 +2392,15 @@ fn run_native_inner(args: &[String]) -> Result<()> {
         );
     }
 
-    for _turn in 0..max_turns {
+    while turn < turn_limit {
+        turn += 1;
+        if turn_limit >= 6 && turn + 2 == turn_limit && !wrapup_warned {
+            wrapup_warned = true;
+            messages.push(json!({
+                "role": "user",
+                "content": "You have 2 turns remaining in this step's budget. Finish any remaining edits now, run a quick verification if needed, and return your final summary."
+            }));
+        }
         for note in drain_steering_messages() {
             let _ = emit(
                 &mut out,
@@ -2683,40 +2695,72 @@ fn run_native_inner(args: &[String]) -> Result<()> {
                 }
                 messages.push(json!({"role": "user", "content": parts}));
             }
+            // If we hit turn_limit while still making productive edits, auto-extend once/twice
+            // instead of aborting mid-implementation and forcing a redundant retry.
+            if turn >= turn_limit
+                && writes
+                && wrote_any_file
+                && repeated_fail_streak == 0
+                && turn_extensions < 2
+                && turn_limit < 120
+            {
+                turn_extensions += 1;
+                turn_limit = (turn_limit + 15).min(120);
+                wrapup_warned = false;
+                let _ = emit(
+                    &mut out,
+                    json!({"t": "text", "s": format!("[auto-bump] Extended turn budget to {turn_limit} turns so worker can finish cleanly…")}),
+                );
+            }
             continue;
         }
 
         let truncated = res.finish_reason.as_deref() == Some("length")
             || (content.is_empty() && !res.reasoning.is_empty());
         if truncated {
-            if truncation_nudges < 2 {
+            if truncation_nudges < 3 {
                 truncation_nudges += 1;
-                if truncation_nudges >= 2 && effort_cfg == "auto" {
-                    // Second truncation in a row in auto mode: disable thinking so the model immediately emits tool calls / output.
+                let prev_tok = turn_max_tokens;
+                turn_max_tokens = (turn_max_tokens.saturating_mul(2)).clamp(8_192, 65_536);
+                if truncation_nudges == 1 {
+                    if matches!(
+                        reasoning_effort_param.as_deref(),
+                        Some("xhigh" | "high" | "medium")
+                    ) {
+                        reasoning_effort_param = Some("low".into());
+                    }
+                } else {
+                    // Second+ truncation in a row: force thinking off so the model spends tokens on actual edits/JSON.
                     disable_thinking = true;
+                    reasoning_effort_param = None;
                 }
                 let reason_lbl = if content.is_empty() {
                     "mid-thought"
                 } else {
                     "at max output tokens"
                 };
+                let bump_note = if turn_max_tokens > prev_tok {
+                    format!("raised max_tokens {prev_tok}→{turn_max_tokens}")
+                } else {
+                    format!("max_tokens={turn_max_tokens}")
+                };
                 let _ = emit(
                     &mut out,
-                    json!({"t": "text", "s": format!("[think] Response hit token limit {reason_lbl} (retry {truncation_nudges}/2) — nudging completion…")}),
+                    json!({"t": "text", "s": format!("[auto-bump] Response hit token limit {reason_lbl} ({bump_note}{}, retry {truncation_nudges}/3) — continuing…", if disable_thinking { ", thinking off" } else { "" })}),
                 );
                 messages.push(json!({
                     "role": "user",
                     "content": if writes {
-                        "Your previous response was cut off at the token limit during thinking before emitting any tool call. Stop drafting code in your head and immediately call `write_file`, `batch_write` (1-2 files), or `edit_file` for the first file right now."
+                        "Your previous response was cut off at the token limit during thinking before emitting any tool call. Holt automatically raised your output token limit. Stop drafting code in your head and immediately call `write_file`, `batch_write` (1-2 files), or `edit_file` for the first file right now."
                     } else {
-                        "Your previous response was cut off at the token limit during thinking. Stop analyzing and output ONLY the final requested JSON object right now."
+                        "Your previous response was cut off at the token limit during thinking. Holt automatically raised your output token limit. Stop analyzing and output ONLY the final requested JSON object right now."
                     }
                 }));
                 continue;
             }
             emit(
                 &mut out,
-                json!({"t": "done", "ok": false, "summary": "worker output truncated at token limit before completing edits"}),
+                json!({"t": "done", "ok": false, "summary": format!("worker output truncated at token limit ({turn_max_tokens} max_tokens) before completing edits")}),
             )?;
             return Ok(());
         }
@@ -2747,7 +2791,7 @@ fn run_native_inner(args: &[String]) -> Result<()> {
 
     emit(
         &mut out,
-        json!({"t": "done", "ok": true, "summary": if last_text.is_empty() { "Completed step (reached turn limit)".into() } else { last_text }}),
+        json!({"t": "done", "ok": !writes, "summary": if writes { format!("ran out of turns (reached {turn_limit} turns) before completing edits") } else if last_text.is_empty() { format!("Completed step (reached {turn_limit} turn limit)") } else { last_text }}),
     )?;
     Ok(())
 }

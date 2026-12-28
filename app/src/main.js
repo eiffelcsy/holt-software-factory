@@ -1423,7 +1423,7 @@ function renderNext() {
         ${p.run ? `<button type="button" class="small subtle" data-action="open-run" data-id="${p.run}">View log & details</button>` : ''}
         ${p.run && hasBranch ? `<button type="button" class="${refRun?.status === 'waiting_review' ? 'primary' : 'small'} small" data-action="review-run" data-id="${p.run}">${refRun?.status === 'waiting_review' ? 'Review diff yourself' : 'Inspect diff'}</button>` : ''}
         ${n.item && hasBranch ? `<button type="button" class="small" data-action="preview-item" data-id="${esc(n.item)}">Try preview</button>` : ''}
-        ${p.stage === 'review' && p.run ? `<button type="button" class="small" data-action="retry-review" data-id="${p.run}">Retry review</button>` : `<button type="button" class="${diag ? 'ghost' : 'small'} small" data-action="diagnose" data-need="${n.id}" ${diagnosing ? 'disabled' : ''}>${diagnosing ? 'Diagnosing…' : diag ? 'Re-diagnose' : 'Diagnose'}</button>`}
+        ${p.stage === 'review' && p.run ? `<button type="button" class="small" data-action="retry-review" data-id="${p.run}">Retry review</button>` : `<button type="button" class="${diag ? 'ghost' : 'small'} small" data-action="diagnose" data-need="${n.id}" ${diagnosing ? 'disabled' : ''}>${diagnosing ? 'Diagnosing & fixing…' : diag ? 'Re-diagnose & fix' : 'Diagnose & fix'}</button>`}
         <button type="button" class="primary small" data-action="answer-need" data-need="${n.id}" data-answer="retry">Retry</button>
         <button type="button" class="ghost small" data-action="answer-need" data-need="${n.id}" data-answer="park">Park</button>
       </div></article>`;
@@ -4171,9 +4171,13 @@ async function handleAction(el) {
     toast(`Undid merge for run #${d.id}.`);
     await refresh();
   } else if (a === 'diagnose') {
-    await api('diagnose', { need: Number(d.need) });
-    toast('Smart planner is diagnosing the failure.');
-    await refresh();
+    const res = await api('diagnose', { need: Number(d.need), auto_fix: true });
+    if (res?.auto_fixed) {
+      toast(`Auto-fixed & restarted run #${res.run}: ${res.fix}`);
+    } else {
+      toast('Smart planner is diagnosing and will auto-fix & retry when ready.');
+    }
+    await refresh(true, true);
   } else if (a === 'answer-need') {
     await api('answer', { id: Number(d.need), answer: d.answer });
     toast('Decision recorded.');

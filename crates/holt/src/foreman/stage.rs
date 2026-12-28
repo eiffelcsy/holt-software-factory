@@ -221,13 +221,16 @@ pub fn enqueue_owner(
     stage: &str,
     payload: &Value,
 ) -> Result<i64> {
-    // Asking again replaces a run the owner stopped; a queued or working one still blocks a double request.
+    // Asking again replaces a run the owner stopped or a stale failed stage.
     let mut store = core.store()?;
     let stale = store
         .runs(true)?
         .into_iter()
         .filter(|r| {
-            r.project == project && r.item == item && r.step == 0 && r.status == "interrupted"
+            r.project == project
+                && r.item == item
+                && r.step == 0
+                && matches!(r.status.as_str(), "interrupted" | "failed")
         })
         .map(|r| r.id)
         .collect::<Vec<_>>();
@@ -248,10 +251,7 @@ pub fn diagnose_request(
     run: &Run,
     report: Value,
 ) -> Result<Value> {
-    let branch = run
-        .branch
-        .as_deref()
-        .context("failed build has no branch")?;
+    let target = crate::config::target_branch(repo);
     let mut q = store.db.prepare(
         "SELECT at,kind,from_status,to_status,detail FROM event WHERE run=?1 ORDER BY id",
     )?;
@@ -266,20 +266,35 @@ pub fn diagnose_request(
             }))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let diff = git::git(
-        repo,
-        &["diff", &format!("main...{branch}"), "--", ".", ":!.factory"],
-    )
-    .unwrap_or_default();
-    let work_log = git::git(
-        repo,
-        &[
-            "show",
-            &format!("{branch}:.factory/work/{}.md", branch.replace('/', "-")),
-        ],
-    )
-    .unwrap_or_default();
-    let main = git::git(repo, &["rev-parse", "main"])?.trim().to_string();
+    let (diff, work_log) = if let Some(branch) = run.branch.as_deref() {
+        let d = git::git(
+            repo,
+            &[
+                "diff",
+                &format!("{target}...{branch}"),
+                "--",
+                ".",
+                ":!.factory",
+            ],
+        )
+        .unwrap_or_default();
+        let wl = git::git(
+            repo,
+            &[
+                "show",
+                &format!("{branch}:.factory/work/{}.md", branch.replace('/', "-")),
+            ],
+        )
+        .unwrap_or_default();
+        (d, wl)
+    } else {
+        (String::new(), String::new())
+    };
+    let main = git::git(repo, &["rev-parse", &target])
+        .or_else(|_| git::git(repo, &["rev-parse", "HEAD"]))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     Ok(
         json!({"need":need,"run":run.id,"report":report,"events":events,"diff":diff,"work_log":work_log,"main":main}),
     )
@@ -886,10 +901,54 @@ pub fn execute(
         }
         records::write_atomic(&request_path, &serde_json::to_string(&request)?)?;
     }
-    // A diagnosis changes no records: it is stored on the failed need for the owner to act on.
+    // A diagnosis stores its analysis on the failed need; when auto_fix is enabled, safe causes
+    // (step bugs & bookkeeping) are immediately applied and the failed run is requeued cleanly.
     if r.stage == "diagnose" {
         let need = request["need"].as_i64().context("diagnose need missing")?;
         store_diagnosis(core, need, &output)?;
+        let auto_fix = request["auto_fix"].as_bool().unwrap_or(false);
+        if auto_fix {
+            if let Some(failed_run) = request["run"].as_i64() {
+                let cause = output["cause"].as_str().unwrap_or("");
+                let explanation = output["explanation"].as_str().unwrap_or("").trim();
+                let action_text = output["action"].as_str().unwrap_or("").trim();
+                if matches!(cause, "step" | "bookkeeping") {
+                    let fix_note = format!(
+                        "Auto-diagnosis ({cause}): {explanation}\nApply this fix directly: {action_text}"
+                    );
+                    let tries: u32 = core
+                        .store()
+                        .ok()
+                        .and_then(|s| {
+                            s.db.query_row(
+                                "SELECT tries FROM run WHERE id=?1",
+                                [failed_run],
+                                |row| row.get(0),
+                            )
+                            .ok()
+                        })
+                        .unwrap_or(0);
+                    if tries >= 2 {
+                        super::owner::apply_retry_budget_bump(
+                            &core.home, failed_run, true, true, false, true,
+                        );
+                    }
+                    let _ = super::owner::restart_or_start_run(
+                        core,
+                        failed_run,
+                        &fix_note,
+                        "auto-fixed by diagnosis",
+                        Some(&fix_note),
+                        true,
+                    );
+                    let _ = core.store()?.event(
+                        Some(&r.project),
+                        "diagnose_auto_fixed",
+                        &format!("run #{failed_run} restarted with diagnosis fix ({cause})"),
+                    );
+                }
+            }
+        }
         core.change(id, "passed", "validated diagnosis")?;
         core.change(id, "merging", "storing diagnosis")?;
         core.change(id, "merged", "diagnosis stored")?;
@@ -1943,9 +2002,15 @@ fn execute_one_copilot_action(
                 .as_i64()
                 .or_else(|| act["id"].as_i64())
                 .context("run_id required")?;
-            core.store()?.owner_start(run_id)?;
-            core.notify();
-            Ok(format!("Started run #{run_id}"))
+            let active_id = super::owner::restart_or_start_run(
+                core,
+                run_id,
+                "Copilot started run",
+                "started by copilot",
+                None,
+                false,
+            )?;
+            Ok(format!("Started run #{active_id}"))
         }
         "stop_run" => {
             let run_id = act["run_id"]
@@ -1975,15 +2040,15 @@ fn execute_one_copilot_action(
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            super::owner::requeue(
+            let active_id = super::owner::restart_or_start_run(
                 core,
                 run_id,
                 note.unwrap_or("Copilot retry"),
                 "copilot retry",
                 note,
+                true,
             )?;
-            core.notify();
-            Ok(format!("Restarted run #{run_id}"))
+            Ok(format!("Restarted run #{active_id}"))
         }
         "retry_need" | "park_need" => {
             let need_id = act["need_id"]
@@ -2007,7 +2072,7 @@ fn execute_one_copilot_action(
             let (nkind, item, step, payload_str) = row.context("open need not found")?;
             let payload: Value = serde_json::from_str(&payload_str).unwrap_or(Value::Null);
             drop(store);
-            // Execute the retry/requeue FIRST so a failed retry never closes the open need card.
+            // Execute the unified idempotent retry FIRST so a failed retry never closes the open need card.
             if choice == "retry" {
                 if nkind == "circuit_breaker" {
                     core.store()?.db.execute(
@@ -2019,12 +2084,13 @@ fn execute_one_copilot_action(
                         let target = payload["target"].as_str().unwrap_or("main");
                         format!("Rebase onto `{target}`, resolve all merge conflicts cleanly, re-run checks, and finish.")
                     });
-                    super::owner::requeue(
+                    super::owner::restart_or_start_run(
                         core,
                         run_id,
                         "Copilot retry",
                         "copilot retry",
                         retry_note.as_deref(),
+                        true,
                     )?;
                 } else if let Some(it) = item.as_deref() {
                     let _ = enqueue_owner(core, project, it, "plan", &json!({}));

@@ -2557,31 +2557,32 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "start_run" => {
             let id = p["id"].as_i64().context("run id")?;
-            let store = core.store()?;
-            let run = store
-                .runs(true)?
-                .into_iter()
-                .find(|r| r.id == id)
-                .context("queued run missing")?;
-            ensure!(
-                run.status == "queued",
-                "only a queued run can be started now"
-            );
-            let paused: bool = store.db.query_row(
-                "SELECT paused FROM project WHERE name=?1",
-                [&run.project],
-                |r| r.get(0),
+            let proj_name: String = {
+                let store = core.store()?;
+                let run = store
+                    .runs(false)?
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .context("run missing")?;
+                let paused: bool = store.db.query_row(
+                    "SELECT paused FROM project WHERE name=?1",
+                    [&run.project],
+                    |r| r.get(0),
+                )?;
+                ensure!(!paused, "resume {} before starting a run", run.project);
+                run.project
+            };
+            let active_id = foreman::owner::restart_or_start_run(
+                core,
+                id,
+                "Owner started run",
+                "Starting now (owner override)",
+                None,
+                false,
             )?;
-            ensure!(!paused, "resume {} before starting a run", run.project);
-            store.owner_start(id)?;
-            store.db.execute(
-                "UPDATE run SET summary='Starting now (owner override)' WHERE id=?1",
-                [id],
-            )?;
-            store.event(Some(&run.project), "start_run", &format!("run {id}"))?;
-            drop(store);
-            core.notify();
-            Ok(json!(true))
+            core.store()?
+                .event(Some(&proj_name), "start_run", &format!("run {active_id}"))?;
+            Ok(json!({ "ok": true, "run": active_id }))
         }
         "cancel_stage" => {
             let id = p["id"].as_i64().context("run id")?;
@@ -2764,7 +2765,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "diagnose" => {
             let need_id = p["need"].as_i64().context("need id required")?;
-            let (name, item, request) = {
+            let auto_fix = p["auto_fix"].as_bool().unwrap_or(false);
+            let (name, item, run_id, report_text, mut request) = {
                 let store = core.store()?;
                 let (name, kind, item, payload): (String, String, Option<String>, String) =
                     store.db.query_row(
@@ -2772,7 +2774,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         [need_id],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )?;
-                ensure!(kind == "failed", "only a failed need can be diagnosed");
+                ensure!(
+                    matches!(kind.as_str(), "failed" | "stalled" | "conflict"),
+                    "only a failed, stalled, or conflicted need can be diagnosed"
+                );
                 let payload: Value = serde_json::from_str(&payload)?;
                 let run_id = payload["run"].as_i64().context("failed need has no run")?;
                 let run = store
@@ -2780,11 +2785,19 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     .into_iter()
                     .find(|r| r.id == run_id)
                     .context("failed run missing")?;
-                ensure!(
-                    run.stage == "build" && matches!(run.status.as_str(), "failed" | "needs_owner"),
-                    "only a failed build run can be diagnosed"
+                if !auto_fix {
+                    ensure!(
+                        run.stage == "build"
+                            && matches!(run.status.as_str(), "failed" | "needs_owner"),
+                        "only a failed build run can be diagnosed"
+                    );
+                }
+                let item = item.unwrap_or_else(|| run.item.clone());
+                let report_text = format!(
+                    "{} {}",
+                    payload["report"].as_str().unwrap_or(""),
+                    run.summary.as_deref().unwrap_or("")
                 );
-                let item = item.context("failed need has no item")?;
                 // Replace the auto-queued diagnose (H-15 keeps it waiting on subscriptions) with
                 // this owner-triggered request; a queued or running owner request is still refused.
                 store.db.execute(
@@ -2798,19 +2811,80 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 )?;
                 ensure!(queued == 0, "a diagnosis is already queued");
                 let path = store.project_path(&name)?;
-                let request = foreman::stage::diagnose_request(
+                let req = foreman::stage::diagnose_request(
                     &path,
                     &store,
                     need_id,
                     &run,
                     payload["report"].clone(),
                 )?;
-                (name, item, request)
+                (name, item, run_id, report_text, req)
             };
+            // Instant mechanical auto-fix when user clicks "Diagnose & fix": don't waste a slow LLM
+            // round-trip for known budget/turn/conflict/loop failures — raise limits & restart immediately!
+            if auto_fix {
+                let low = report_text.to_ascii_lowercase();
+                let mechanical_fix = if low.contains("token limit")
+                    || low.contains("truncated")
+                    || low.contains("mid-thought")
+                {
+                    foreman::owner::apply_retry_budget_bump(
+                        &core.home, run_id, true, true, true, false,
+                    );
+                    Some((
+                        "Raised output token budget (2x) & disabled runaway thinking",
+                        "Previous attempt hit the output/thinking token limit. Holt raised max output tokens and disabled verbose thinking — emit direct tool edits immediately.",
+                    ))
+                } else if low.contains("turn limit") || low.contains("ran out of turns") {
+                    foreman::owner::apply_retry_budget_bump(
+                        &core.home, run_id, false, true, false, false,
+                    );
+                    Some((
+                        "Extended turn budget (+20 turns) so worker can finish cleanly",
+                        "Previous attempt ran out of turns. Holt extended your turn budget — continue directly from the remaining changes without re-reading unchanged files.",
+                    ))
+                } else if low.contains("repeated failing tool loop") {
+                    foreman::owner::apply_retry_budget_bump(
+                        &core.home, run_id, true, true, false, true,
+                    );
+                    Some((
+                        "Broke tool loop & escalated to planner route",
+                        "Previous attempt got stuck repeating a failing tool call. Inspect the root error carefully and use a different approach.",
+                    ))
+                } else if low.contains("rebase conflict") || low.contains("merge conflict") {
+                    Some((
+                        "Cleared stale state & queued conflict rebase resolution",
+                        "Rebase cleanly onto the target branch, resolve merge conflicts, re-run verification checks, and finish.",
+                    ))
+                } else {
+                    None
+                };
+                if let Some((fix_summary, fix_note)) = mechanical_fix {
+                    let active_id = foreman::owner::restart_or_start_run(
+                        core,
+                        run_id,
+                        fix_summary,
+                        "auto-fixed by diagnose",
+                        Some(fix_note),
+                        true,
+                    )?;
+                    let _ = core.store()?.event(
+                        Some(&name),
+                        "diagnose_auto_fixed",
+                        &format!("need {need_id} -> run #{active_id}: {fix_summary}"),
+                    );
+                    return Ok(json!({
+                        "run": active_id,
+                        "auto_fixed": true,
+                        "fix": fix_summary,
+                    }));
+                }
+                request["auto_fix"] = json!(true);
+            }
             let id = foreman::stage::enqueue_owner(core, &name, &item, "diagnose", &request)?;
             core.store()?
                 .event(Some(&name), "diagnose", &format!("need {need_id}"))?;
-            Ok(json!({"run":id}))
+            Ok(json!({"run": id, "auto_fixed": false}))
         }
         "retry_review" => Ok(
             json!({"run":foreman::verification::retry(core,p["id"].as_i64().context("build run id required")?)?}),
@@ -5728,7 +5802,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 "choose retry, stop or dismiss"
             );
             if let Some(run_id) = payload["run"].as_i64() {
-                if answer == "stop" || answer == "retry" {
+                if answer == "stop" {
                     let pid: Option<u32> = core
                         .store()?
                         .db
@@ -5738,16 +5812,17 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     if let Some(pid) = pid {
                         foreman::recovery::stop(pid, None);
                     }
-                    if answer == "stop" {
-                        core.change(run_id, "cancelled", "stopped stalled run by owner")?;
-                    } else {
-                        core.store()?.db.execute(
-                            "UPDATE run SET tries=0,pid=NULL,process_token=NULL WHERE id=?1",
-                            [run_id],
-                        )?;
-                        core.change(run_id, "queued", "retrying stalled run by owner")?;
-                    }
+                    core.change(run_id, "cancelled", "stopped stalled run by owner")?;
                     core.notify();
+                } else if answer == "retry" {
+                    foreman::owner::restart_or_start_run(
+                        core,
+                        run_id,
+                        "Retrying stalled run",
+                        "retrying stalled run by owner",
+                        None,
+                        true,
+                    )?;
                 }
             }
         }
@@ -5773,12 +5848,14 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                     } else {
                         format!("Rebase onto `{target}`, resolve merge conflicts in: {files}. Re-run checks and finish.")
                     };
-                    core.store()?.db.execute(
-                        "UPDATE run SET tries=0,pid=NULL,process_token=NULL,retry_note=?2 WHERE id=?1",
-                        params![run_id, note],
+                    foreman::owner::restart_or_start_run(
+                        core,
+                        run_id,
+                        &note,
+                        "rebasing & resolving conflict",
+                        Some(&note),
+                        false,
                     )?;
-                    core.change(run_id, "queued", "rebasing & resolving conflict")?;
-                    core.notify();
                 } else if answer == "park" {
                     core.change(run_id, "cancelled", "conflict parked by owner")?;
                     core.notify();
@@ -5899,12 +5976,13 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                         .filter(|(cause, _)| matches!(cause, foreman::stage::Cause::Step))
                         .map(|(_, explanation)| explanation.as_str())
                 });
-            foreman::owner::requeue(
+            foreman::owner::restart_or_start_run(
                 core,
                 run_id,
                 retry_note.unwrap_or(answer),
                 retry_note.unwrap_or("owner requested retry"),
                 retry_note,
+                true,
             )?;
             if p["escalate"] == true {
                 // The owner sends this step to the frontier: the plan route, started as an owner action (§7.9).
@@ -7216,15 +7294,15 @@ fn execute_assistant_action(
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            foreman::owner::requeue(
+            let active_id = foreman::owner::restart_or_start_run(
                 core,
                 id,
                 note.unwrap_or("Command retry"),
                 "command retry",
                 note,
+                true,
             )?;
-            core.notify();
-            Ok(format!("restarted run #{id}"))
+            Ok(format!("restarted run #{active_id}"))
         }
         "get_run_log" => {
             let id = action["id"]
@@ -9108,5 +9186,274 @@ mod assistant_and_media_tests {
             .unwrap();
         assert_eq!(st, "queued");
         assert!(br.is_none());
+    }
+
+    #[test]
+    fn restart_or_start_run_is_idempotent_and_adopts_active_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/items")).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "holt-test"])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "holt@example.com"])
+            .current_dir(&repo)
+            .status();
+        std::fs::write(repo.join(".factory/config.yaml"), "id_prefix: T\n").unwrap();
+        std::fs::write(repo.join(".factory/direction.md"), "# Test\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status();
+
+        let core = Foreman::open(&home).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path,paused) VALUES(?1,?2,0)",
+                params!["demo", repo.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        let item_id =
+            records::item::new(&repo, "Feature A".into(), Kind::Idea, "test".into()).unwrap();
+
+        // Create a needs_owner run r1 and an already-queued sibling r2 for the same (project, item, step).
+        let r1 = core.store().unwrap().enqueue("demo", &item_id, 1).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='needs_owner', summary='worker crashed' WHERE id=?1",
+                [r1],
+            )
+            .unwrap();
+        let r2 = core.store().unwrap().enqueue("demo", &item_id, 1).unwrap();
+        let ts = now();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES('demo','failed',?1,1,?2,?3,?3)",
+                params![item_id, json!({"run": r1, "report": "worker crashed"}).to_string(), ts],
+            )
+            .unwrap();
+
+        // Calling restart_or_start_run on failed r1 must NOT fail with UNIQUE active_step conflict;
+        // it must adopt active sibling r2 and close the open needs_you card.
+        let active = foreman::owner::restart_or_start_run(
+            &core,
+            r1,
+            "retry from copilot",
+            "retry from copilot",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(active, r2);
+        let open_needs: i64 = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM needs_you WHERE project='demo' AND answered_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open_needs, 0);
+
+        // Calling restart_or_start_run again on r2 (already queued) is idempotent.
+        let again = foreman::owner::restart_or_start_run(
+            &core,
+            r2,
+            "second click",
+            "second click",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(again, r2);
+
+        // start_run RPC and Command Chat retry_run also adopt cleanly without error.
+        let rpc_res = dispatch(&core, "start_run", &json!({ "id": r1 })).unwrap();
+        assert_eq!(rpc_res["ok"], true);
+        assert_eq!(rpc_res["run"], r2);
+        let chat_res = execute_assistant_action(
+            &core,
+            Some("demo"),
+            &json!({ "type": "retry_run", "id": r1 }),
+        );
+        assert_eq!(chat_res["ok"], true, "{chat_res}");
+    }
+
+    #[test]
+    fn diagnose_auto_fix_bumps_token_and_turn_budgets_and_requeues() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".factory/items")).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "holt-test"])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "holt@example.com"])
+            .current_dir(&repo)
+            .status();
+        std::fs::write(repo.join(".factory/config.yaml"), "id_prefix: T\n").unwrap();
+        std::fs::write(repo.join(".factory/direction.md"), "# Test\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status();
+
+        let core = Foreman::open(&home).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "INSERT INTO project(name,path,paused) VALUES(?1,?2,0)",
+                params!["demo", repo.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        let item_id =
+            records::item::new(&repo, "Feature B".into(), Kind::Idea, "test".into()).unwrap();
+
+        // Case 1: Token truncation failure -> Diagnose with auto_fix=true immediately fixes & requeues.
+        let r_tok = core.store().unwrap().enqueue("demo", &item_id, 1).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='needs_owner', summary='worker output truncated at token limit' WHERE id=?1",
+                [r_tok],
+            )
+            .unwrap();
+        let need_tok: i64 = {
+            let store = core.store().unwrap();
+            let ts = now();
+            store
+                .db
+                .execute(
+                    "INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES('demo','failed',?1,1,?2,?3,?3)",
+                    params![
+                        item_id,
+                        json!({"run": r_tok, "report": "worker output truncated at token limit"}).to_string(),
+                        ts
+                    ],
+                )
+                .unwrap();
+            store.db.last_insert_rowid()
+        };
+
+        let res = dispatch(
+            &core,
+            "diagnose",
+            &json!({ "need": need_tok, "auto_fix": true }),
+        )
+        .unwrap();
+        assert_eq!(res["auto_fixed"], true, "{res}");
+        assert_eq!(res["run"], r_tok);
+
+        let status: String = core
+            .store()
+            .unwrap()
+            .db
+            .query_row("SELECT status FROM run WHERE id=?1", [r_tok], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "queued");
+
+        let answered: Option<String> = core
+            .store()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT answered_at FROM needs_you WHERE id=?1",
+                [need_tok],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(answered.is_some());
+
+        let req_raw =
+            std::fs::read_to_string(home.join("requests").join(format!("{r_tok}.json"))).unwrap();
+        let req_json: Value = serde_json::from_str(&req_raw).unwrap();
+        assert_eq!(req_json["auto_bump_tokens"], true);
+        assert_eq!(req_json["auto_disable_thinking"], true);
+        let retry_note: Option<String> = core
+            .store()
+            .unwrap()
+            .db
+            .query_row("SELECT retry_note FROM run WHERE id=?1", [r_tok], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(retry_note.unwrap_or_default().contains("token"));
+
+        // Case 2: Turn exhaustion failure -> Diagnose with auto_fix=true bumps turns & requeues.
+        let r_turn = core.store().unwrap().enqueue("demo", &item_id, 2).unwrap();
+        core.store()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE run SET status='needs_owner', summary='ran out of turns (reached 35 turns)' WHERE id=?1",
+                [r_turn],
+            )
+            .unwrap();
+        let need_turn: i64 = {
+            let store = core.store().unwrap();
+            let ts = now();
+            store
+                .db
+                .execute(
+                    "INSERT INTO needs_you(project,kind,item,step,payload,created,shown_at) VALUES('demo','failed',?1,2,?2,?3,?3)",
+                    params![
+                        item_id,
+                        json!({"run": r_turn, "report": "ran out of turns (reached 35 turns)"}).to_string(),
+                        ts
+                    ],
+                )
+                .unwrap();
+            store.db.last_insert_rowid()
+        };
+
+        let res2 = dispatch(
+            &core,
+            "diagnose",
+            &json!({ "need": need_turn, "auto_fix": true }),
+        )
+        .unwrap();
+        assert_eq!(res2["auto_fixed"], true, "{res2}");
+        assert_eq!(res2["run"], r_turn);
+        let req_raw2 =
+            std::fs::read_to_string(home.join("requests").join(format!("{r_turn}.json"))).unwrap();
+        let req_json2: Value = serde_json::from_str(&req_raw2).unwrap();
+        assert_eq!(req_json2["auto_bump_turns"], true);
     }
 }

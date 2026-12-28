@@ -233,6 +233,48 @@ fn run_agent(
             model_env.push(("HOLT_MAX_TURNS".into(), mt.to_string()));
         }
     }
+    // Self-adapting retry budget: read any auto-bump flags written by Diagnose / unified retry
+    // (or detect prior token/turn exhaustion on retries) so retries don't hit the exact same wall.
+    let req_meta: serde_json::Value =
+        std::fs::read_to_string(core.home.join("requests").join(format!("{id}.json")))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(serde_json::Value::Null);
+    let prev_summary = run.summary.as_deref().unwrap_or("").to_ascii_lowercase();
+    let bump_tokens = req_meta["auto_bump_tokens"].as_bool().unwrap_or(false)
+        || (run.tries > 0
+            && (prev_summary.contains("token limit") || prev_summary.contains("truncated")));
+    let bump_turns = req_meta["auto_bump_turns"].as_bool().unwrap_or(false)
+        || (run.tries > 0
+            && (prev_summary.contains("turn limit") || prev_summary.contains("ran out of turns")));
+    let force_no_think = req_meta["auto_disable_thinking"].as_bool().unwrap_or(false)
+        || (run.tries >= 2
+            && (prev_summary.contains("token limit") || prev_summary.contains("mid-thought")));
+    if bump_tokens {
+        let cur = model_env
+            .iter()
+            .find(|(k, _)| k == "HOLT_MAX_OUTPUT_TOKENS")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .unwrap_or(32_768);
+        let raised = (cur.max(16_384).saturating_mul(2)).min(65_536);
+        model_env.retain(|(k, _)| k != "HOLT_MAX_OUTPUT_TOKENS");
+        model_env.push(("HOLT_MAX_OUTPUT_TOKENS".into(), raised.to_string()));
+    }
+    if bump_turns {
+        let cur = model_env
+            .iter()
+            .find(|(k, _)| k == "HOLT_MAX_TURNS")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .unwrap_or(45);
+        let extra = 20u64.saturating_mul(u64::from(run.tries.max(1)));
+        let raised = (cur.saturating_add(extra)).min(120);
+        model_env.retain(|(k, _)| k != "HOLT_MAX_TURNS");
+        model_env.push(("HOLT_MAX_TURNS".into(), raised.to_string()));
+    }
+    if force_no_think {
+        model_env.retain(|(k, _)| k != "HOLT_REASONING_EFFORT");
+        model_env.push(("HOLT_REASONING_EFFORT".into(), "none".into()));
+    }
     model_env.push((
         "HOLT_GUARDRAILS".into(),
         if machine.safety.block_destructive_commands {

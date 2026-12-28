@@ -366,6 +366,182 @@ pub(crate) fn requeue(
     Ok(())
 }
 
+/// Persist adaptive retry budget bumps (`auto_bump_tokens`, `auto_bump_turns`, `auto_disable_thinking`,
+/// optional `plan` escalation) into `~/.holt/requests/{run_id}.json`.
+pub(crate) fn apply_retry_budget_bump(
+    home: &Path,
+    run_id: i64,
+    bump_tokens: bool,
+    bump_turns: bool,
+    disable_thinking: bool,
+    escalate_plan: bool,
+) {
+    let file = home.join("requests").join(format!("{run_id}.json"));
+    let mut req: serde_json::Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    if bump_tokens {
+        req["auto_bump_tokens"] = serde_json::json!(true);
+    }
+    if bump_turns {
+        req["auto_bump_turns"] = serde_json::json!(true);
+    }
+    if disable_thinking {
+        req["auto_disable_thinking"] = serde_json::json!(true);
+    }
+    if escalate_plan {
+        req["route"] = serde_json::json!("plan");
+    }
+    let _ = records::write_atomic(&file, &req.to_string());
+}
+
+/// Resolves any stale open `needs_you` cards linked to `run_id` or `(project, item, step)` so
+/// UI Next cards and Runs page never stay out of sync after a restart from UI, Copilot, or Command.
+pub(crate) fn resolve_open_needs_for_run(
+    core: &Foreman,
+    project: &str,
+    item: &str,
+    step: u32,
+    run_id: i64,
+    answer: &str,
+) {
+    if let Ok(store) = core.store() {
+        let ts = now();
+        let _ = store.db.execute(
+            "UPDATE needs_you SET answer=?1, answered_at=?2 WHERE project=?3 AND answered_at IS NULL AND kind IN ('failed','stalled','conflict') AND (json_extract(payload,'$.run')=?4 OR (item=?5 AND step=?6))",
+            rusqlite::params![answer, ts, project, run_id, item, step],
+        );
+    }
+}
+
+/// Canonical, serialized, idempotent start/retry entrypoint shared by the UI, Project Copilot,
+/// Command Chat, and Diagnose Auto-Fix. Never creates duplicate runs or throws UNIQUE constraint
+/// conflicts when two callers restart the same feature/step.
+pub(crate) fn restart_or_start_run(
+    core: &Foreman,
+    run_id: i64,
+    note: &str,
+    detail: &str,
+    retry_note: Option<&str>,
+    auto_bump: bool,
+) -> Result<i64> {
+    let target = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .context("run missing")?;
+    let lock = core.repo_lock(&target.project)?;
+    let _guard = lock
+        .lock()
+        .map_err(|_| anyhow::anyhow!("repo lock poisoned"))?;
+
+    // Re-read inside the project lock so concurrent UI + Copilot calls serialize cleanly.
+    let run = core
+        .store()?
+        .runs(false)?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .context("run missing")?;
+
+    // 1. Already active: adopt idempotently without creating a duplicate or erroring.
+    if matches!(
+        run.status.as_str(),
+        "starting" | "running" | "checking" | "passed" | "merging"
+    ) {
+        resolve_open_needs_for_run(core, &run.project, &run.item, run.step, run_id, "retry");
+        core.notify();
+        return Ok(run_id);
+    }
+
+    // 2. Already queued: just mark owner-started, clear stale needs, and wake scheduler.
+    if run.status == "queued" {
+        if let Some(rn) = retry_note.filter(|s| !s.trim().is_empty()) {
+            let _ = core.store()?.db.execute(
+                "UPDATE run SET retry_note=?2 WHERE id=?1",
+                rusqlite::params![run_id, rn],
+            );
+        }
+        core.store()?.owner_start(run_id)?;
+        let _ = core.store()?.db.execute(
+            "UPDATE run SET summary='Starting now (owner override)' WHERE id=?1",
+            [run_id],
+        );
+        resolve_open_needs_for_run(core, &run.project, &run.item, run.step, run_id, "retry");
+        core.notify();
+        return Ok(run_id);
+    }
+
+    // 3. Another active run already exists for the same (project, item, step) — adopt it instead of conflicting!
+    let existing_active: Option<(i64, String)> = core
+        .store()?
+        .db
+        .query_row(
+            "SELECT id, status FROM run WHERE project=?1 AND item=?2 AND step=?3 AND id!=?4 AND status NOT IN ('merged','cancelled','needs_owner','failed') ORDER BY id DESC LIMIT 1",
+            rusqlite::params![run.project, run.item, run.step, run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((active_id, active_status)) = existing_active {
+        if active_status == "queued" {
+            let _ = core.store()?.owner_start(active_id);
+        }
+        resolve_open_needs_for_run(core, &run.project, &run.item, run.step, run_id, "retry");
+        resolve_open_needs_for_run(core, &run.project, &run.item, run.step, active_id, "retry");
+        core.notify();
+        return Ok(active_id);
+    }
+
+    // 4. Auto-detect budget exhaustion on retries so we don't repeat the exact same failure wall.
+    let combined_err = format!(
+        "{} {}",
+        run.summary.as_deref().unwrap_or(""),
+        retry_note.unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    let hit_tokens = combined_err.contains("token limit")
+        || combined_err.contains("truncated")
+        || combined_err.contains("mid-thought");
+    let hit_turns =
+        combined_err.contains("turn limit") || combined_err.contains("ran out of turns");
+    if auto_bump || hit_tokens || hit_turns {
+        apply_retry_budget_bump(
+            &core.home,
+            run_id,
+            auto_bump || hit_tokens,
+            auto_bump || hit_turns,
+            hit_tokens,
+            false,
+        );
+    }
+
+    let enriched_note = match retry_note {
+        Some(rn) if !rn.trim().is_empty() => Some(rn.to_string()),
+        _ if hit_tokens => Some(
+            "Previous attempt hit the output/thinking token limit. Holt automatically raised max output tokens and reduced thinking overhead — keep reasoning concise and emit direct tool edits immediately."
+                .into(),
+        ),
+        _ if hit_turns => Some(
+            "Previous attempt ran out of turns. Holt automatically extended your turn budget — pick up directly from the remaining changes and avoid redundant file reads."
+                .into(),
+        ),
+        _ => None,
+    };
+
+    // Clear any stale sibling row stuck in transitional `failed` state so `active_step` cannot conflict.
+    let _ = core.store()?.db.execute(
+        "UPDATE run SET status='cancelled', ended=?4, pid=NULL, process_token=NULL WHERE project=?1 AND item=?2 AND step=?3 AND id!=?5 AND status='failed'",
+        rusqlite::params![run.project, run.item, run.step, now(), run_id],
+    );
+
+    requeue(core, run_id, note, detail, enriched_note.as_deref())?;
+    resolve_open_needs_for_run(core, &run.project, &run.item, run.step, run_id, "retry");
+    core.notify();
+    Ok(run_id)
+}
+
 /// Send line comments back to the worker: cancel the queued review and requeue the build.
 pub fn request_changes(core: &Foreman, id: i64, note: &str, expected_diff: &str) -> Result<()> {
     ensure!(!note.trim().is_empty(), "review note required");
