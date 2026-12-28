@@ -1,12 +1,17 @@
 # Holt
 
-A lean, agent-agnostic software factory for macOS: it researches, plans, schedules, builds, and verifies software with any coding agent or OpenAI-compatible API gateway, tracks usage across models, and puts you in control through a clean architectural UI and a full-screen **Command Chat**.
+A lean, agent-agnostic software factory for macOS: it researches, plans, schedules, builds, and verifies software with any coding CLI (`codex`, `claude`, `agy`, `gemini`) or OpenAI-compatible API gateway (OpenRouter, OpenAI, DeepSeek, Gemini, Ollama, LM Studio), tracks real usage across models, streams live thinking & commands right inside each chat, and lets you preview your app live while builds merge.
 
-> Preview status: core factory loop, custom gateways, Command Chat, Voice/Image APIs, smoked-stone translucent UI, and GitHub Actions CI/CD are working. Public Developer ID signing, notarization, and auto-updates remain on the roadmap.
+## Quick Install (macOS)
 
-## Clone and build
+**Option 1 — One-line installer (latest GitHub Release):**
+```sh
+curl -fsSL https://raw.githubusercontent.com/eiffelcsy/holt-software-factory/main/scripts/install.sh | sh
+```
+Or download `Holt.dmg` from [GitHub Releases](https://github.com/eiffelcsy/holt-software-factory/releases) and drag **Holt** into **Applications**. On first launch, Holt automatically installs and starts its local background daemon and walks you through a 3-step guided setup (connect an API or CLI → pick or create a project → choose Simple or Factory mode).
 
-Prerequisites: macOS 11+, Rust stable, Cargo, Node.js 22+, Git, and Xcode Command Line Tools. Optional provider CLIs (`agy`, `codex`, `claude`, `gemini`, `gh`) or any OpenAI-compatible API endpoint may be connected.
+**Option 2 — Build from source:**
+Prerequisites: macOS 11+, Rust stable, Cargo, Node.js 22+, Git, and Xcode Command Line Tools.
 
 ```sh
 git clone https://github.com/eiffelcsy/holt-software-factory.git
@@ -16,7 +21,7 @@ rm -rf /Applications/Holt.app && cp -R "$HOME/Applications/Holt.app" /Applicatio
 open -a /Applications/Holt.app
 ```
 
-`scripts/build-app.sh` builds the Rust core + Tauri shell, signs and installs `~/Applications/Holt.app`, packages `dist/Holt-local.zip`, and automatically restarts the `dev.holt.foreman` LaunchAgent if loaded.
+`scripts/build-app.sh` builds the Rust core + Tauri shell, signs and installs `~/Applications/Holt.app`, packages `dist/Holt-local.zip` + `dist/Holt.dmg`, and restarts the `dev.holt.foreman` LaunchAgent. Updates are available directly inside **Settings → Updates** (one-click self-update for both Release installs and source clones).
 
 ## Verification & CI/CD
 

@@ -56,7 +56,15 @@ fi
 ln -s "$install" "$preview"
 codesign --verify --deep --strict "$preview"
 ditto -c -k --keepParent --noextattr --norsrc "$bundle" dist/Holt-local.zip
+if test "${HOLT_SKIP_DMG:-0}" != "1" && command -v hdiutil >/dev/null 2>&1; then
+    dmg_stage="$package_dir/dmg"
+    mkdir -p "$dmg_stage"
+    ditto --noextattr --norsrc "$bundle" "$dmg_stage/Holt.app"
+    ln -s /Applications "$dmg_stage/Applications"
+    rm -f dist/Holt.dmg
+    hdiutil create -volname "Holt" -srcfolder "$dmg_stage" -ov -format UDZO dist/Holt.dmg >/dev/null
+fi
 if test "${HOLT_SKIP_DAEMON_RESTART:-0}" != "1" && command -v launchctl >/dev/null 2>&1; then
     launchctl kickstart -k "gui/$(id -u)/dev.holt.foreman" >/dev/null 2>&1 || true
 fi
-printf 'Installed %s; packaged %s/dist/Holt-local.zip\n' "$install" "$(pwd)"
+printf 'Installed %s; packaged %s/dist/Holt-local.zip%s\n' "$install" "$(pwd)" "$(test -f dist/Holt.dmg && printf ' and dist/Holt.dmg' || true)"

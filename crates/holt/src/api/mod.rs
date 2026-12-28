@@ -1711,15 +1711,81 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             .map(|status| json!({"status":status,"keychain_present":present,"endpoint_host":endpoint.as_deref().and_then(|url| url::Url::parse(url).ok()).and_then(|url| url.host_str().map(String::from)),"test":"validated Keychain presence and HTTPS endpoint; this button makes no paid request"}))
         }
         "add_project" => {
-            let path = git::root(Path::new(required(p, "path")?))?.canonicalize()?;
-            let name = p["name"]
-                .as_str()
-                .unwrap_or(
-                    path.file_name()
-                        .and_then(|s| s.to_str())
-                        .context("project name")?,
-                )
-                .to_string();
+            let raw_path = required(p, "path")?.trim();
+            let expanded_path = if let Some(rest) = raw_path.strip_prefix("~/") {
+                if let Ok(home_dir) = std::env::var("HOME") {
+                    PathBuf::from(home_dir).join(rest)
+                } else {
+                    PathBuf::from(raw_path)
+                }
+            } else if raw_path == "~" {
+                PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| raw_path.into()))
+            } else {
+                PathBuf::from(raw_path)
+            };
+            let path = match git::root(&expanded_path) {
+                Ok(root) => root.canonicalize()?,
+                Err(git_err) => {
+                    // If the user selected an existing non-git folder (and didn't disable auto_init),
+                    // initialize a clean git repo automatically so newcomers never hit a raw git error.
+                    let auto_init = p["auto_init"].as_bool().unwrap_or(true);
+                    if auto_init && expanded_path.is_dir() {
+                        let canonical = expanded_path.canonicalize()?;
+                        git::git(&canonical, &["init", "-b", "main"])?;
+                        if git::git(&canonical, &["config", "user.name"])
+                            .unwrap_or_default()
+                            .trim()
+                            .is_empty()
+                        {
+                            let _ = git::git(&canonical, &["config", "user.name", "Holt Owner"]);
+                        }
+                        if git::git(&canonical, &["config", "user.email"])
+                            .unwrap_or_default()
+                            .trim()
+                            .is_empty()
+                        {
+                            let _ =
+                                git::git(&canonical, &["config", "user.email", "owner@holt.local"]);
+                        }
+                        if git::git(&canonical, &["rev-parse", "--verify", "HEAD"]).is_err() {
+                            let _ = git::git(&canonical, &["add", "."]);
+                            let _ = git::git(
+                                &canonical,
+                                &["commit", "--allow-empty", "-m", "Initial commit (Holt)"],
+                            );
+                        }
+                        canonical
+                    } else {
+                        return Err(git_err);
+                    }
+                }
+            };
+            let explicit_name = p["name"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let name = if let Some(n) = explicit_name {
+                n.to_string()
+            } else {
+                let raw_folder = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .context("project name")?;
+                let sanitized: String = raw_folder
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                            c
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect::<String>()
+                    .trim_matches('-')
+                    .to_string();
+                if sanitized.is_empty() {
+                    "project".to_string()
+                } else {
+                    sanitized
+                }
+            };
             ensure!(
                 !name.is_empty()
                     && name
@@ -4507,8 +4573,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "daemon_version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "build_id": crate::BUILD_ID,
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -9890,5 +9957,29 @@ mod assistant_and_media_tests {
             .unwrap();
         assert!(!paused);
         assert!(paused_until.is_none());
+    }
+
+    #[test]
+    fn add_project_auto_initializes_non_git_folder_and_sanitizes_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let plain_folder = dir.path().join("My Cool App");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&plain_folder).unwrap();
+        std::fs::write(plain_folder.join("index.html"), "<h1>Hello</h1>").unwrap();
+
+        let core = Foreman::open(&home).unwrap();
+        let res = dispatch(
+            &core,
+            "add_project",
+            &json!({ "path": plain_folder.to_string_lossy().as_ref() }),
+        )
+        .unwrap();
+        assert_eq!(res["name"], "My-Cool-App");
+        assert!(plain_folder.join(".git").exists());
+        assert!(plain_folder.join(".factory/config.yaml").exists());
+
+        let ver = dispatch(&core, "daemon_version", &json!({})).unwrap();
+        assert!(ver["build_id"].as_str().is_some_and(|s| !s.is_empty()));
     }
 }

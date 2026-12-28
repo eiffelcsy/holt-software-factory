@@ -7,6 +7,36 @@ fn show_main_now(app: tauri::AppHandle) {
     show_main(&app);
 }
 #[tauri::command]
+async fn pick_folder() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("osascript")
+                .args([
+                    "-e",
+                    "POSIX path of (choose folder with prompt \"Choose a project folder for Holt\")",
+                ])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                // User cancelled dialog (exit code 1, -128)
+                return Ok(None);
+            }
+            let chosen = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
+            Ok((!chosen.is_empty()).then_some(chosen))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn api(method: String, params: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         holt::api::call(&method, params).map_err(|e| format!("{e:#}"))
@@ -289,12 +319,15 @@ fn main() {
                 })
                 .build(app)?;
             show_main(app.handle());
-            // Auto-start or upgrade the local foreman on launch if it isn't running or its version
+            // Auto-start or upgrade the local foreman on launch if it isn't running or its build_id/version
             // differs from this Holt.app bundle, preventing stale-daemon `unknown method` errors.
             let boot_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let needs_restart = match holt::api::call("daemon_version", serde_json::json!({})) {
-                    Ok(v) => v["version"].as_str() != Some(env!("CARGO_PKG_VERSION")),
+                    Ok(v) => {
+                        v["version"].as_str() != Some(env!("CARGO_PKG_VERSION"))
+                            || v["build_id"].as_str() != Some(holt::BUILD_ID)
+                    }
                     Err(_) => true,
                 };
                 if needs_restart {
@@ -318,7 +351,8 @@ fn main() {
             start_foreman,
             subscribe,
             open_main,
-            show_main_now
+            show_main_now,
+            pick_folder
         ])
         .build(tauri::generate_context!())
         .expect("Holt could not start")

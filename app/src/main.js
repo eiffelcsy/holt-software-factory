@@ -191,6 +191,35 @@ const PRESETS = [
   { name: 'gemini', label: 'Gemini', detail: 'Gemini CLI · subscription', adapter: 'holt-agent-gemini', account: 'gemini-subscription' },
 ];
 
+const API_PRESETS = [
+  { id: 'openrouter', label: 'OpenRouter', url: 'https://openrouter.ai/api/v1', hint: '100+ models, 1 key' },
+  { id: 'openai', label: 'OpenAI', url: 'https://api.openai.com/v1', hint: 'GPT-5 / o3 / Codex' },
+  { id: 'deepseek', label: 'DeepSeek', url: 'https://api.deepseek.com/v1', hint: 'Fast, low-cost builder' },
+  { id: 'gemini-api', label: 'Gemini API', url: 'https://generativelanguage.googleapis.com/v1beta/openai', hint: 'Google AI Studio key' },
+  { id: 'moonshot', label: 'Moonshot / Kimi', url: 'https://api.moonshot.cn/v1', hint: 'Kimi K2 & long context' },
+  { id: 'groq', label: 'Groq', url: 'https://api.groq.com/openai/v1', hint: 'Ultra-fast inference' },
+  { id: 'ollama', label: 'Ollama (Local)', url: 'http://localhost:11434/v1', hint: 'Free · no key needed', local: true },
+  { id: 'lmstudio', label: 'LM Studio', url: 'http://localhost:1234/v1', hint: 'Local server · no key', local: true },
+];
+
+const STARTER_TEMPLATES = [
+  {
+    name: 'habit-pulse',
+    label: 'Habit & Focus Tracker',
+    pitch: 'Build a clean local-first daily habit tracker and Pomodoro focus timer with streak stats, keyboard shortcuts, and JSON export.',
+  },
+  {
+    name: 'pocket-ledger',
+    label: 'Personal Finance Ledger',
+    pitch: 'Build a fast local expense & cashflow tracker with instant search, category breakdown charts, recurring bills, and CSV export.',
+  },
+  {
+    name: 'api-workbench',
+    label: 'REST API Workbench',
+    pitch: 'Build a sleek lightweight HTTP request tester with saved collections, environment variables, formatted JSON responses, and history.',
+  },
+];
+
 let activeHsClose = null;
 let activeVoiceSession = null;
 const VIEW_ORDER = ['assistant', 'factory', 'next', 'runs', 'usage', 'direction', 'workflow', 'models', 'routing', 'settings'];
@@ -446,13 +475,24 @@ async function refresh(doRender = true, forceRender = false) {
       state.needs = needs || [];
       return;
     }
-    const [runs, needs, usage, pending, config] = await Promise.all([
+    const nowMs = Date.now();
+    const needSlowConfig = forceRender
+      || !state._lastSlowFetch
+      || (nowMs - state._lastSlowFetch) > 10000
+      || ['models', 'routing', 'settings', 'assistant'].includes(state.view);
+    const needUsage = forceRender
+      || !state._lastUsageFetch
+      || (nowMs - state._lastUsageFetch) > 15000
+      || state.view === 'usage';
+    const [runs, needs, pending, usage, config] = await Promise.all([
       api('runs'),
       api('needs_you'),
-      api('usage'),
       api('pending_needs'),
-      api('machine_config'),
+      needUsage ? api('usage') : Promise.resolve(state.usage),
+      needSlowConfig ? api('machine_config') : Promise.resolve(state.config),
     ]);
+    if (needSlowConfig) state._lastSlowFetch = nowMs;
+    if (needUsage) state._lastUsageFetch = nowMs;
     state.runs = runs || [];
     state.needs = needs || [];
     state.usage = usage || [];
@@ -490,7 +530,7 @@ async function refresh(doRender = true, forceRender = false) {
       const [items, telemetry, routes, answers] = await Promise.all([
         api('items', { project: targetProject }),
         api('ui_snapshot', { project: targetProject }),
-        api('route_snapshot', { project: targetProject }),
+        needSlowConfig || !Object.keys(state.routes || {}).length ? api('route_snapshot', { project: targetProject }) : Promise.resolve(state.routes),
         api('answers', { project: targetProject }),
       ]);
       // Discard stale fetch if the user switched projects mid-request.
@@ -935,9 +975,20 @@ function renderLivePreviewPane() {
 
 function renderFactory() {
   if (!state.project) {
-    return pageHead('Your ideas, <span class="serif">in motion.</span>', 'Add a local Git repository to start your autonomous software factory.')
+    const enabledCount = Object.values(state.config?.agents || {}).filter(a => a?.enabled).length;
+    return pageHead('Your ideas, <span class="serif">in motion.</span>', 'Connect a model and create or open a project — Holt handles planning, isolated builds, checks, and live preview.')
       + renderLaunchpadChecklist(false)
-      + `<section class="panel pad"><div class="empty"><p style="margin-bottom:16px">No project is registered yet.</p><button type="button" class="primary" data-action="add-project-modal">${icon('plus')} Add a project</button></div></section>`;
+      + `<section class="panel pad">
+          <div class="empty" style="padding:28px 18px">
+            <div style="font-size:15px;font-weight:550;color:var(--ink);margin-bottom:6px">${enabledCount ? 'Model connected — ready for your first project.' : 'Get started in 60 seconds.'}</div>
+            <p class="muted" style="max-width:460px;margin:0 auto 18px;font-size:12.5px;line-height:1.6">${enabledCount ? 'Build a brand-new app from a short prompt or open any local folder (Holt initializes Git automatically if needed).' : 'Walk through our 3-step setup to connect an OpenAI-compatible API key or CLI, pick a folder, and ship your first change.'}</p>
+            <div class="flex" style="justify-content:center;gap:8px;flex-wrap:wrap">
+              <button type="button" class="primary" data-action="open-onboarding">${icon('spark')} ${enabledCount ? 'Open Setup Wizard' : 'Start 3-Step Setup'}</button>
+              <button type="button" class="subtle" data-action="add-project-modal">${icon('plus')} New app from idea</button>
+              <button type="button" class="ghost" data-action="open-existing-project">${icon('branch')} Open existing folder</button>
+            </div>
+          </div>
+        </section>`;
   }
   const f = selectedItem();
   const dirNeed = projectNeeds().find(n => n.kind === 'direction');
@@ -3082,6 +3133,12 @@ function render(force = false) {
   state._lastMainSig = stableSig;
   state._lastMainView = state.view;
   main.innerHTML = nextHtml;
+  if (!sameView && main.classList) {
+    main.classList.remove('view-entering');
+    void main.offsetWidth;
+    main.classList.add('view-entering');
+    setTimeout(() => main.classList?.remove('view-entering'), 240);
+  }
   if (prevIframe && prevIframeSrc) {
     const nextIframe = main.querySelector?.('#live-preview-iframe');
     if (nextIframe && nextIframe.dataset?.previewSrc === prevIframeSrc && nextIframe.replaceWith) {
@@ -3423,7 +3480,7 @@ function openProjectModal(mode = 'new') {
         <div class="new-app-opts-body">
           <div class="split">
             <label class="field-lg"><span>Platform / Stack</span><select name="stack"><option>Let Holt choose</option><option>Web app (HTML/CSS/JS, zero dependencies)</option><option>Web app (Vite + React + TypeScript)</option><option>Chrome Extension (Manifest V3)</option><option>Backend API (Node / Python / Rust)</option><option>CLI tool (Rust / Node)</option></select></label>
-            <label class="field-lg"><span>Folder path</span><input name="path" placeholder="Auto: ~/Documents/<app-name>"></label>
+            <label class="field-lg"><span>Folder path</span><div class="flex" style="gap:6px"><input name="path" id="new-app-path-input" style="flex:1;min-width:0" placeholder="Auto: ~/Documents/<app-name>"><button type="button" class="small subtle" data-action="pick-folder" data-target="new-app-path-input">Browse…</button></div></label>
           </div>
           <label class="field-lg"><span>Visual vibe / aesthetic</span><input name="ui_style" placeholder="e.g. Warm Japanese stationery, dark Linear studio, retro neon arcade"></label>
           <label class="field-lg"><span>Must-have features</span><textarea name="must_haves" rows="2" placeholder="Optional specific features you already want included…"></textarea></label>
@@ -3438,8 +3495,15 @@ function openProjectModal(mode = 'new') {
   ` : `
     <form id="add-project-form" class="new-app-flow">
       <div class="new-app-hero">
-        <label class="field-lg"><span>Existing repository path</span><input name="path" required placeholder="/Users/you/projects/my-app" autofocus></label>
-        <label class="field-lg"><span>Project name (optional)</span><input name="name" placeholder="Defaults to folder name"></label>
+        <label class="field-lg">
+          <span>Existing folder or Git repository</span>
+          <div class="flex" style="gap:6px">
+            <input name="path" id="existing-repo-path-input" required style="flex:1;min-width:0" placeholder="/Users/you/projects/my-app" autofocus>
+            <button type="button" class="small subtle" data-action="pick-folder" data-target="existing-repo-path-input" data-name-target="existing-repo-name-input">Browse…</button>
+          </div>
+          <small class="muted" style="font-size:11px;margin-top:4px;display:block">Any local folder works — Holt automatically initializes Git if it isn’t a repo yet.</small>
+        </label>
+        <label class="field-lg"><span>Project name (optional)</span><input name="name" id="existing-repo-name-input" placeholder="Defaults to folder name"></label>
       </div>
       ${enabledModels.length ? `<div class="model-trio" style="grid-template-columns:1fr 1fr">
         <label class="trio-card">
@@ -3595,17 +3659,32 @@ function renderEndpointModelsUI(container, allowPick = false) {
   }
 }
 
+function formatEndpointError(err) {
+  const msg = String(err?.message || err || 'Connection failed');
+  const lower = msg.toLowerCase();
+  if (lower.includes('401') || lower.includes('403') || lower.includes('unauthorized') || lower.includes('invalid api key')) {
+    return 'Authentication failed (401/403) — double-check your API key and make sure it has active credit.';
+  }
+  if (lower.includes('connection refused') || lower.includes('failed to connect') || lower.includes('could not resolve')) {
+    return 'Could not reach this endpoint — check the Base URL (or start Ollama / LM Studio if connecting locally).';
+  }
+  if (lower.includes('404')) {
+    return 'Endpoint responded with 404 on /models — verify the /v1 path, or enter the exact model ID manually below.';
+  }
+  return msg;
+}
+
 async function detectEndpointModels(opts, container, allowPick, triggerBtn) {
   if (triggerBtn) {
     triggerBtn.disabled = true;
-    triggerBtn.textContent = 'Detecting…';
+    triggerBtn.textContent = 'Testing…';
   }
   try {
     const res = await api('list_endpoint_models', opts);
     const models = Array.isArray(res?.models) ? res.models : [];
     if (!models.length) {
-      container.innerHTML = `<p class="muted" style="font-size:12px;margin-top:6px">Endpoint responded but returned 0 models. Enter the exact model ID manually.</p>`;
-      return;
+      container.innerHTML = `<div class="ep-status-banner is-warn">Connected, but /models returned 0 entries. Enter an exact model ID below to continue.</div>`;
+      return { ok: true, count: 0 };
     }
     endpointDiscoveryState = {
       endpoint_key: res.endpoint_key,
@@ -3615,18 +3694,27 @@ async function detectEndpointModels(opts, container, allowPick, triggerBtn) {
       showHidden: true,
     };
     renderEndpointModelsUI(container, allowPick);
+    const banner = document.createElement?.('div');
+    if (banner) {
+      banner.className = 'ep-status-banner is-ok';
+      banner.textContent = `✓ Connected — ${models.length} model(s) ready. Checked models work across Builder, Reviewer & Copilot.`;
+      container.prepend?.(banner);
+    }
     if (opts.name) {
       api('machine_config').then(cfg => {
         if (cfg) { state.config = cfg; render(true); }
       }).catch(() => {});
     }
-    toast(`Detected ${models.length} model(s) from endpoint — checked models are enabled across Builder, Reviewer & Copilot.`);
+    toast(`Connected! Detected ${models.length} model(s).`);
+    return { ok: true, count: models.length };
   } catch (e) {
-    container.innerHTML = `<p class="muted" style="font-size:12px;margin-top:6px">${esc(e.message || e)}</p>`;
+    const friendly = formatEndpointError(e);
+    container.innerHTML = `<div class="ep-status-banner is-err">✗ ${esc(friendly)}</div>`;
+    return { ok: false, error: friendly };
   } finally {
     if (triggerBtn) {
       triggerBtn.disabled = false;
-      triggerBtn.textContent = 'Detect models';
+      triggerBtn.textContent = 'Test & detect';
     }
   }
 }
@@ -3634,32 +3722,41 @@ async function detectEndpointModels(opts, container, allowPick, triggerBtn) {
 function openProviderModal() {
   endpointDiscoveryState = null;
   showModal('Connect an OpenAI-compatible API', `
-    <p class="quiet" style="font-size:12px;margin-bottom:16px">Your API key is stored in macOS Keychain — never in config files, logs, or Git. Local servers like <code>http://localhost:11434/v1</code> (Ollama / LM Studio) work without a key.</p>
+    <p class="quiet" style="font-size:12px;margin-bottom:12px">Pick a provider preset or enter any OpenAI-compatible URL. Keys stay in macOS Keychain — never in config files or Git.</p>
+    <div class="provider-preset-grid" id="provider-preset-grid">
+      ${API_PRESETS.map(pr => `<button type="button" class="provider-preset-btn" data-api-preset="${esc(pr.id)}"><strong>${esc(pr.label)}</strong><small>${esc(pr.hint)}</small></button>`).join('')}
+    </div>
     <form id="provider-form">
-      <label class="field"><span>Connection name</span><input name="name" required maxlength="64" placeholder="e.g. muse-glimmer-1.5" autofocus></label>
-      <label class="field"><span>Base URL</span><div class="flex" style="gap:8px"><input name="base_url" type="url" required style="flex:1" placeholder="https://api.deepseek.com/v1 or http://localhost:11434/v1"><button type="button" class="small subtle" id="detect-provider-models">Detect models</button></div></label>
-      <label class="field"><span>API key <span class="muted">(optional for localhost)</span></span><input name="api_key" type="password" autocomplete="new-password"></label>
+      <label class="field"><span>Connection name</span><input name="name" required maxlength="64" placeholder="e.g. openrouter, deepseek, ollama" autofocus></label>
+      <label class="field"><span>Base URL</span><div class="flex" style="gap:8px"><input name="base_url" type="url" required style="flex:1" placeholder="https://api.deepseek.com/v1 or http://localhost:11434/v1"><button type="button" class="small subtle" id="detect-provider-models">Test &amp; detect</button></div></label>
+      <label class="field"><span>API key <span class="muted">(optional for localhost)</span></span><input name="api_key" type="password" autocomplete="new-password" placeholder="sk-..."></label>
       <div id="provider-models-results"></div>
       <label class="field" style="margin-top:8px"><span>Default / exact model ID <span class="muted">(optional if you checked detected models above)</span></span><input name="model" placeholder="leave blank to use checked models, or enter e.g. deepseek-chat"></label>
-      <div class="split">
-        <label class="field"><span>Vision / Visual QA</span><select name="vision"><option value="auto" selected>Auto-detect (with text fallback)</option><option value="true">Enabled (receives screenshots &amp; frames)</option><option value="false">Disabled (text only)</option></select></label>
-        <label class="field"><span>Reasoning effort</span><select name="reasoning_effort"><option value="auto" selected>Auto</option><option value="none">None / off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">X-High</option></select></label>
-      </div>
-      <div class="split">
-        <label class="field"><span>Context window (tokens)</span><input name="context_window" type="number" min="0" placeholder="auto (e.g. 1000000)"></label>
-        <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" placeholder="auto (32768 build / 16384 review)"></label>
-      </div>
-      <div class="split">
-        <label class="field"><span>Input price ($ / 1M tokens)</span><input name="price_input" placeholder="optional"></label>
-        <label class="field"><span>Cached input ($ / 1M)</span><input name="price_cached_input" placeholder="optional"></label>
-        <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" placeholder="optional"></label>
-      </div>
+      <details style="margin:10px 0 12px">
+        <summary class="mono muted" style="cursor:pointer;font-size:11px">Advanced capabilities &amp; pricing (optional)</summary>
+        <div style="margin-top:10px">
+          <div class="split">
+            <label class="field"><span>Vision / Visual QA</span><select name="vision"><option value="auto" selected>Auto-detect (with text fallback)</option><option value="true">Enabled (receives screenshots &amp; frames)</option><option value="false">Disabled (text only)</option></select></label>
+            <label class="field"><span>Reasoning effort</span><select name="reasoning_effort"><option value="auto" selected>Auto</option><option value="none">None / off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">X-High</option></select></label>
+          </div>
+          <div class="split">
+            <label class="field"><span>Context window (tokens)</span><input name="context_window" type="number" min="0" placeholder="auto (e.g. 1000000)"></label>
+            <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" placeholder="auto (32768 build / 16384 review)"></label>
+          </div>
+          <div class="split">
+            <label class="field"><span>Input price ($ / 1M tokens)</span><input name="price_input" placeholder="optional"></label>
+            <label class="field"><span>Cached input ($ / 1M)</span><input name="price_cached_input" placeholder="optional"></label>
+            <label class="field"><span>Output price ($ / 1M tokens)</span><input name="price_output" placeholder="optional"></label>
+          </div>
+        </div>
+      </details>
       ${state.project
         ? `<label class="field"><span>Assign to project route</span><select name="route"><option value="build" selected>Build (workhorse)</option><option value="build_review">Build and review</option><option value="plan">Planning only</option><option value="review">Review only</option><option value="0">Save connection only</option></select></label>`
         : `<p class="muted" style="font-size:11.5px;margin:4px 0 12px">No project yet — this endpoint will be saved globally and ready for any project you create.</p><input type="hidden" name="route" value="0">`}
-      <button type="submit" class="primary small">Save to Keychain & connect</button>
+      <button type="submit" class="primary small">Save to Keychain &amp; connect</button>
     </form>
   `);
+  $('#modal')?.classList?.add('modal-wide');
   const detectBtn = $('#detect-provider-models');
   detectBtn?.addEventListener('click', () => {
     const form = $('#provider-form');
@@ -3668,6 +3765,25 @@ function openProviderModal() {
     const box = $('#provider-models-results');
     if (!base_url) { toast('Enter a Base URL first.'); return; }
     detectEndpointModels({ base_url, api_key }, box, true, detectBtn);
+  });
+  $('#provider-preset-grid')?.querySelectorAll?.('[data-api-preset]')?.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pr = API_PRESETS.find(x => x.id === btn.dataset.apiPreset);
+      if (!pr) return;
+      $('#provider-preset-grid')?.querySelectorAll?.('[data-api-preset]')?.forEach(b => b.classList.toggle('active', b === btn));
+      const form = $('#provider-form');
+      if (!form) return;
+      const nameEl = form.querySelector('input[name="name"]');
+      const urlEl = form.querySelector('input[name="base_url"]');
+      const keyEl = form.querySelector('input[name="api_key"]');
+      if (nameEl) nameEl.value = pr.id;
+      if (urlEl) urlEl.value = pr.url;
+      if (pr.local) {
+        detectEndpointModels({ base_url: pr.url, api_key: '' }, $('#provider-models-results'), true, detectBtn);
+      } else {
+        keyEl?.focus?.();
+      }
+    });
   });
 }
 
@@ -3956,7 +4072,42 @@ async function handleAction(el) {
   if (a === 'menu') { document.querySelector('.sidebar')?.classList.toggle('open'); }
   else if (a === 'close-modal') { stopLiveFeed(); $('#modal')?.close(); }
   else if (a === 'refresh') { await refresh(); toast('Refreshed.'); }
-  else if (a === 'project' || a === 'add-project-modal') { openProjectModal(); }
+  else if (a === 'project' || a === 'add-project-modal') { openProjectModal('new'); }
+  else if (a === 'open-existing-project') { openProjectModal('existing'); }
+  else if (a === 'open-onboarding') { showOnboardingModal(1); }
+  else if (a === 'onboard-step') { showOnboardingModal(Number(d.step || 1)); }
+  else if (a === 'onboard-finish') {
+    const mode = d.mode === 'simple' ? 'simple' : 'factory';
+    state.uiMode = mode;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('holt.uiMode', mode);
+        localStorage.setItem('holt.onboarded', '1');
+      }
+    } catch {}
+    $('#modal')?.close();
+    state.view = 'factory';
+    toast(`Holt ready in ${mode === 'simple' ? 'Simple' : 'Factory'} mode.`);
+    render(true);
+  }
+  else if (a === 'pick-folder') {
+    try {
+      const picked = await window.__TAURI__?.core?.invoke?.('pick_folder');
+      if (picked) {
+        const input = d.target ? $(`#${d.target}`) : null;
+        if (input) input.value = picked;
+        if (d.nameTarget) {
+          const nameInput = $(`#${d.nameTarget}`);
+          if (nameInput && !nameInput.value.trim()) {
+            const base = picked.split('/').filter(Boolean).pop() || '';
+            nameInput.value = base.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+          }
+        }
+      }
+    } catch (e) {
+      toast(e?.message || String(e) || 'Could not open folder picker');
+    }
+  }
   else if (a === 'provider-modal') { openProviderModal(); }
   else if (a === 'toggle-project' || a === 'pause-all') {
     if (!state.project) return;
@@ -5020,8 +5171,8 @@ async function handleAction(el) {
         <div>${icon('workflow')}<strong>2. Delegate fast</strong><p>Smart planner picks the workflow; cheap workers build in parallel.</p></div>
         <div>${icon('external')}<strong>3. Preview & ship</strong><p>Try the branch locally, tweak in one line, or merge cleanly.</p></div>
       </div>
-      <p class="muted mono" style="margin-top:16px">Shortcuts: ⌘1–9 switch views · ⌘N new idea · ⌘Enter send in composer</p>
-    `, `<button type="button" class="primary small" data-action="close-modal">Got it</button>`);
+      <p class="muted mono" style="margin-top:16px">Shortcuts: ⌘1–9 switch views · ⌘⇧P live preview · ⌘K command palette · ⌘N new idea · ⌘⇧M dictate</p>
+    `, `<button type="button" class="subtle small" data-action="open-onboarding">Open 3-Step Setup</button><button type="button" class="primary small" data-action="close-modal">Got it</button>`);
   }
 }
 
@@ -5559,6 +5710,11 @@ window.addEventListener('keydown', e => {
     $('#composer')?.requestSubmit();
     return;
   }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+    e.preventDefault();
+    handleAction({ dataset: { action: 'toggle-live-preview' } });
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
     if (e.key.toLowerCase() === 'n') {
       e.preventDefault();
@@ -5570,16 +5726,203 @@ window.addEventListener('keydown', e => {
   }
 });
 
-function showOnboardingModal() {
+function showOnboardingModal(step = 1) {
   if (typeof document === 'undefined' || !$('#modal')) return;
-  showModal('Welcome to Holt', `
-    <p style="font-size:12.5px;line-height:1.65;margin-bottom:14px">Holt runs autonomous coding loops in isolated Git worktrees using your CLI subscriptions or custom OpenAI-compatible endpoints.</p>
-    <div class="panel" style="margin-bottom:14px">
-      <div class="model-row" style="padding:10px 14px"><span class="letter">1</span><div><strong>Connect a model</strong><small>Sign in with Codex / Antigravity / Claude CLI or add any custom API endpoint.</small></div><span></span><span></span><span></span></div>
-      <div class="model-row" style="padding:10px 14px"><span class="letter">2</span><div><strong>Add a Git project</strong><small>Point Holt at a repository or create a new project from the top project switcher.</small></div><span></span><span></span><span></span></div>
-      <div class="model-row" style="padding:10px 14px"><span class="letter">3</span><div><strong>Review &amp; ship</strong><small>Approve Direction, inspect diffs and live previews in Next, and merge cleanly to main.</small></div><span></span><span></span><span></span></div>
-    </div>
-  `, '<button type="button" class="small ghost" data-action="close-modal">Later</button><button type="button" class="primary small" data-action="onboard-models">Connect model</button>');
+  const enabledList = enabledAgents();
+  const hasModel = enabledList.length > 0;
+  const hasProject = (state.projects || []).length > 0;
+  const activeStep = Math.max(1, Math.min(3, Number(step) || 1));
+
+  const stepper = `<div class="onboard-stepper" role="tablist">
+    ${[
+      [1, '01', 'Connect AI', hasModel],
+      [2, '02', 'First Project', hasProject],
+      [3, '03', 'Workspace Style', false],
+    ].map(([n, num, label, done]) => `
+      <button type="button" class="onboard-step-btn ${activeStep === n ? 'active' : ''} ${done ? 'is-done' : ''}" data-action="onboard-step" data-step="${n}">
+        <span class="mono">${done ? '✓' : num}</span>
+        <span>${label}</span>
+      </button>`).join('')}
+  </div>`;
+
+  let body = '';
+  let foot = '';
+  if (activeStep === 1) {
+    body = `
+      ${hasModel
+        ? `<div class="ep-status-banner is-ok" style="margin-bottom:14px">✓ ${enabledList.length} model(s) connected (${esc(enabledList.slice(0, 3).map(modelDisplayName).join(', '))}${enabledList.length > 3 ? '…' : ''}). You’re ready for Step 2, or add another provider below.</div>`
+        : `<p class="quiet" style="font-size:12.5px;line-height:1.55;margin-bottom:12px">Connect any OpenAI-compatible API key (stored safely in macOS Keychain) or enable an installed coding CLI.</p>`}
+      <div class="section-label">Quick-connect an API provider</div>
+      <div class="provider-preset-grid" id="onboard-preset-grid">
+        ${API_PRESETS.slice(0, 8).map(pr => `<button type="button" class="provider-preset-btn" data-ob-preset="${esc(pr.id)}"><strong>${esc(pr.label)}</strong><small>${esc(pr.hint)}</small></button>`).join('')}
+      </div>
+      <form id="onboard-api-form" class="panel pad" style="margin-bottom:14px">
+        <div class="split">
+          <label class="field"><span>Connection name</span><input name="name" required maxlength="64" placeholder="e.g. openrouter or deepseek"></label>
+          <label class="field"><span>Base URL</span><input name="base_url" type="url" required placeholder="https://openrouter.ai/api/v1"></label>
+        </div>
+        <div class="flex" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+          <label class="field" style="flex:1;min-width:180px;margin-bottom:0"><span>API key <span class="muted">(optional for Ollama/LM Studio)</span></span><input name="api_key" type="password" autocomplete="new-password" placeholder="sk-..."></label>
+          <button type="button" class="small subtle" id="onboard-test-btn">Test connection</button>
+          <button type="submit" class="primary small">Connect &amp; save</button>
+        </div>
+        <div id="onboard-api-status"></div>
+      </form>
+      <div class="section-label">Or connect a local subscription CLI</div>
+      <div class="onboard-cli-grid">
+        ${PRESETS.map(pr => {
+          const connected = Boolean(state.config?.agents?.[pr.name]?.enabled);
+          return `<div class="panel pad between" style="padding:9px 12px;gap:8px">
+            <div style="min-width:0"><strong style="font-size:12px">${esc(pr.label)}</strong><small class="muted" style="display:block;font-size:10.5px">${esc(pr.detail)}</small></div>
+            ${connected ? tag('Connected', 'green') : `<button type="button" class="small subtle" data-connect-preset="${esc(pr.name)}">Connect</button>`}
+          </div>`;
+        }).join('')}
+      </div>
+    `;
+    foot = `<button type="button" class="small ghost" data-action="close-modal">Skip for now</button><button type="button" class="${hasModel ? 'primary' : 'subtle'} small" data-action="onboard-step" data-step="2">Continue to Project ${icon('arrow')}</button>`;
+  } else if (activeStep === 2) {
+    body = `
+      ${hasProject
+        ? `<div class="ep-status-banner is-ok" style="margin-bottom:14px">✓ Active project ready: <strong>${esc(state.project)}</strong>. Continue to Step 3 or add another workspace below.</div>`
+        : `<p class="quiet" style="font-size:12.5px;line-height:1.55;margin-bottom:12px">Start fresh from a prompt (or starter template), or open any existing folder on your Mac.</p>`}
+      <div class="section-label">Option A — Start a new app from an idea</div>
+      <div class="onboard-tpl-row">
+        ${STARTER_TEMPLATES.map((t, idx) => `<button type="button" class="small subtle" data-ob-tpl="${idx}">${esc(t.label)}</button>`).join('')}
+      </div>
+      <form id="onboard-new-app-form" class="panel pad" style="margin-bottom:14px">
+        <div class="split">
+          <label class="field"><span>App name</span><input name="name" required placeholder="e.g. pocket-ledger"></label>
+          <label class="field"><span>Folder (optional)</span><div class="flex" style="gap:6px"><input name="path" id="ob-new-path" style="flex:1;min-width:0" placeholder="Auto: ~/Documents/<name>"><button type="button" class="small subtle" data-action="pick-folder" data-target="ob-new-path">Browse…</button></div></label>
+        </div>
+        <label class="field"><span>What should Holt build?</span><textarea name="pitch" rows="2" required placeholder="Describe your app in 1–2 sentences…"></textarea></label>
+        <button type="submit" class="primary small">Create project &amp; start kickoff ${icon('arrow')}</button>
+      </form>
+      <div class="section-label">Option B — Open an existing folder or Git repo</div>
+      <form id="onboard-existing-form" class="panel pad">
+        <div class="flex" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+          <label class="field" style="flex:1;min-width:220px;margin-bottom:0"><span>Local folder path <span class="muted">(auto-initializes Git if needed)</span></span><input name="path" id="ob-exist-path" required placeholder="/Users/you/projects/my-app"></label>
+          <button type="button" class="small subtle" data-action="pick-folder" data-target="ob-exist-path">Browse…</button>
+          <button type="submit" class="subtle small">Open folder</button>
+        </div>
+      </form>
+    `;
+    foot = `<button type="button" class="small ghost" data-action="onboard-step" data-step="1">← Back</button><button type="button" class="${hasProject ? 'primary' : 'subtle'} small" data-action="onboard-step" data-step="3">Choose workspace style ${icon('arrow')}</button>`;
+  } else {
+    body = `
+      <p class="quiet" style="font-size:12.5px;line-height:1.55;margin-bottom:14px">Pick how much surface you want on day one. You can switch between <strong>Simple</strong> and <strong>Factory</strong> anytime from the bottom-left sidebar toggle.</p>
+      <div class="split" style="gap:12px">
+        <div class="panel pad onboard-mode-card">
+          <div class="between" style="margin-bottom:8px"><strong>Simple Mode</strong>${tag('Recommended', 'green')}</div>
+          <p class="muted" style="font-size:12px;line-height:1.55;margin-bottom:14px">Distraction-free Workspace, Project Copilot, Quick Edit fast lane, Embedded Live Preview, and Command Chat. Hides advanced routing and factory controls until you want them.</p>
+          <button type="button" class="primary full small" data-action="onboard-finish" data-mode="simple">Launch in Simple Mode ${icon('arrow')}</button>
+        </div>
+        <div class="panel pad onboard-mode-card">
+          <div class="between" style="margin-bottom:8px"><strong>Factory Mode</strong>${tag('Power User', 'blue')}</div>
+          <p class="muted" style="font-size:12px;line-height:1.55;margin-bottom:14px">Full autonomous factory cockpit with Direction, Workflow recipes, Stage-by-Stage Model Routing, Usage Clocks, Runs timeline, and Next-Wave Research.</p>
+          <button type="button" class="subtle full small" data-action="onboard-finish" data-mode="factory">Launch in Factory Mode ${icon('arrow')}</button>
+        </div>
+      </div>
+    `;
+    foot = `<button type="button" class="small ghost" data-action="onboard-step" data-step="2">← Back</button><button type="button" class="small ghost" data-action="close-modal">Close</button>`;
+  }
+
+  showModal('Welcome to Holt · Quick Setup', stepper + body, foot);
+  $('#modal')?.classList?.add('modal-wide');
+
+  if (activeStep === 1) {
+    const form = $('#onboard-api-form');
+    const statusBox = $('#onboard-api-status');
+    const testBtn = $('#onboard-test-btn');
+    $('#onboard-preset-grid')?.querySelectorAll?.('[data-ob-preset]')?.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pr = API_PRESETS.find(x => x.id === btn.dataset.obPreset);
+        if (!pr || !form) return;
+        $('#onboard-preset-grid')?.querySelectorAll?.('[data-ob-preset]')?.forEach(b => b.classList.toggle('active', b === btn));
+        form.querySelector('input[name="name"]').value = pr.id;
+        form.querySelector('input[name="base_url"]').value = pr.url;
+        if (pr.local) {
+          detectEndpointModels({ base_url: pr.url, api_key: '' }, statusBox, false, testBtn);
+        } else {
+          form.querySelector('input[name="api_key"]')?.focus?.();
+        }
+      });
+    });
+    testBtn?.addEventListener('click', () => {
+      if (!form) return;
+      const base_url = form.querySelector('input[name="base_url"]')?.value?.trim() || '';
+      const api_key = form.querySelector('input[name="api_key"]')?.value?.trim() || '';
+      if (!base_url) { toast('Pick a provider or enter a Base URL first.'); return; }
+      detectEndpointModels({ base_url, api_key }, statusBox, false, testBtn);
+    });
+    form?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const name = form.querySelector('input[name="name"]')?.value?.trim() || '';
+      const base_url = form.querySelector('input[name="base_url"]')?.value?.trim() || '';
+      const api_key = form.querySelector('input[name="api_key"]')?.value?.trim() || '';
+      if (!name || !base_url) return;
+      const subBtn = form.querySelector('button[type="submit"]');
+      if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Connecting…'; }
+      try {
+        await api('add_custom_model', { name, base_url, api_key, route: '0', project: state.project || '' });
+        await refresh(true, true);
+        toast(`Connected ${name}!`);
+        showOnboardingModal(2);
+      } catch (e) {
+        if (statusBox) statusBox.innerHTML = `<div class="ep-status-banner is-err">✗ ${esc(formatEndpointError(e))}</div>`;
+      } finally {
+        if (subBtn) { subBtn.disabled = false; subBtn.textContent = 'Connect & save'; }
+      }
+    });
+  } else if (activeStep === 2) {
+    const newForm = $('#onboard-new-app-form');
+    $('#modal')?.querySelectorAll?.('[data-ob-tpl]')?.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tpl = STARTER_TEMPLATES[Number(btn.dataset.obTpl)];
+        if (!tpl || !newForm) return;
+        newForm.querySelector('input[name="name"]').value = tpl.name;
+        newForm.querySelector('textarea[name="pitch"]').value = tpl.pitch;
+      });
+    });
+    newForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const name = newForm.querySelector('input[name="name"]')?.value?.trim() || '';
+      const pitch = newForm.querySelector('textarea[name="pitch"]')?.value?.trim() || '';
+      const path = newForm.querySelector('input[name="path"]')?.value?.trim() || '';
+      if (!name || !pitch) return;
+      const subBtn = newForm.querySelector('button[type="submit"]');
+      if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Creating…'; }
+      try {
+        const res = await api('bootstrap_new_project', { name, pitch, path, interactive: true });
+        if (res?.name) { state.project = res.name; resetProjectScopedState(); }
+        await refresh(true, true);
+        toast(`Created ${res?.name || name}!`);
+        showOnboardingModal(3);
+      } catch (e) {
+        toast(e?.message || String(e), true);
+      } finally {
+        if (subBtn) { subBtn.disabled = false; subBtn.textContent = 'Create project & start kickoff →'; }
+      }
+    });
+    const existForm = $('#onboard-existing-form');
+    existForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const path = existForm.querySelector('input[name="path"]')?.value?.trim() || '';
+      if (!path) return;
+      const subBtn = existForm.querySelector('button[type="submit"]');
+      if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Opening…'; }
+      try {
+        const res = await api('add_project', { path, auto_init: true });
+        if (res?.name) { state.project = res.name; resetProjectScopedState(); }
+        await refresh(true, true);
+        toast(`Added ${res?.name || 'project'}!`);
+        showOnboardingModal(3);
+      } catch (e) {
+        toast(e?.message || String(e), true);
+      } finally {
+        if (subBtn) { subBtn.disabled = false; subBtn.textContent = 'Open folder'; }
+      }
+    });
+  }
 }
 
 window.__TAURI__?.event?.listen?.('holt://refresh', () => { refresh(true, true); });

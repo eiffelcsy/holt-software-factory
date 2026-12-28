@@ -1,6 +1,8 @@
 //! Holt's library: everything the `holt` binary does, so the app (H-10) and tests reuse it.
 //! Module map and boundaries: docs/architecture.md. What to build in each: .factory/items/.
 
+pub const BUILD_ID: &str = env!("HOLT_BUILD_ID");
+
 pub mod adapter;
 pub mod api;
 pub mod check;

@@ -302,4 +302,18 @@ test('Live preview pane, collapsible in-chat Thinking trace, Quick Edit mode, Un
   assert.equal(hooks.state.uiMode, 'factory');
   assert.equal(node('#project-nav-label').hidden, false);
   assert.match(node('#main-nav').innerHTML, /Factory/);
+
+  // Guided 3-step onboarding wizard + 1-click API provider presets + Browse folder picker.
+  await hooks.handleAction({ dataset: { action: 'open-onboarding' } });
+  assert.match(node('#modal').innerHTML, /Welcome to Holt · Quick Setup/);
+  assert.match(node('#modal').innerHTML, /OpenRouter/);
+  assert.match(node('#modal').innerHTML, /Ollama \(Local\)/);
+  await hooks.handleAction({ dataset: { action: 'onboard-step', step: '2' } });
+  assert.match(node('#modal').innerHTML, /Habit &amp; Focus Tracker/);
+  assert.match(node('#modal').innerHTML, /data-action="pick-folder"/);
+  await hooks.handleAction({ dataset: { action: 'onboard-step', step: '3' } });
+  assert.match(node('#modal').innerHTML, /Simple Mode/);
+  assert.match(node('#modal').innerHTML, /Factory Mode/);
+  await hooks.handleAction({ dataset: { action: 'onboard-finish', mode: 'simple' } });
+  assert.equal(hooks.state.uiMode, 'simple');
 });

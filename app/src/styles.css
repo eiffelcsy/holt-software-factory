@@ -358,13 +358,14 @@ select{background:#292722;border:1px solid var(--line);border-radius:3px;padding
 .route-body label{display:flex;align-items:center;justify-content:space-between;gap:15px;font-size:11px}
 .route-body p{font-size:11px;color:var(--muted)}
 
-dialog{padding:0;border:1px solid var(--line);border-radius:7px;background:var(--base);color:var(--ink);width:min(880px,94vw);max-height:88vh;overflow:auto}
+dialog{padding:0;border:1px solid var(--line);border-radius:7px;background:var(--base);color:var(--ink);width:min(880px,94vw);max-height:88vh;overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}
 dialog:modal{overscroll-behavior:contain}
 dialog::backdrop{background:#0a0909c9;backdrop-filter:blur(4px);overflow:hidden;overscroll-behavior:contain}
-.modal-head{padding:17px 22px;border-bottom:1px solid var(--rule);display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:var(--base);z-index:2}
+.modal-head{flex:none;padding:15px 22px;border-bottom:1px solid var(--rule);display:flex;align-items:center;justify-content:space-between;background:var(--base);z-index:2}
 .modal-head h1{font-size:16px;font-weight:550;letter-spacing:-.2px}
-.modal-body{padding:22px}
-.modal-foot{padding:15px 22px;border-top:1px solid var(--rule);display:flex;justify-content:flex-end;gap:8px;position:sticky;bottom:0;background:var(--base)}
+.modal-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:20px 22px}
+.modal-foot{flex:none;padding:13px 22px;border-top:1px solid var(--rule);display:flex;justify-content:flex-end;gap:8px;background:var(--base)}
 .preview-frame{width:100%;min-height:420px;border:1px solid var(--line);border-radius:4px;background:#fff}
 .code{font:11px/1.75 var(--mono);color:var(--quiet);white-space:pre-wrap;overflow-wrap:anywhere}
 .diffadd,.diff-add{color:#9ec494;background:#94b4770f}
@@ -1944,7 +1945,7 @@ body.has-wallpaper dialog::backdrop {
 }
 body.has-wallpaper .modal-head,
 body.has-wallpaper .modal-foot {
-  background: rgba(18, 14, 10, 0.34);
+  background: rgba(18, 14, 10, 0.72);
   border-color: var(--rule);
 }
 body.has-wallpaper .toast {
@@ -1977,22 +1978,37 @@ body.has-wallpaper .hs-trigger:hover {
   border-color: var(--line);
 }
 
-/* Crisp, restrained architectural motion */
+/* Crisp, restrained architectural motion — plays ONLY on view switch, never during background polls */
 @keyframes holtFadeSettle {
-  from { opacity: 0; transform: translateY(5px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
-main > *,
-.factory-layout > .workspace > .panel,
-.feature-row {
-  animation: holtFadeSettle 210ms var(--holt-ease) both;
+@keyframes modalReveal {
+  from { opacity: 0; transform: translateY(6px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes backdropFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+main.view-entering > * {
+  animation: holtFadeSettle 190ms var(--holt-ease) both;
+}
+dialog[open] {
+  animation: modalReveal 175ms var(--holt-ease) both;
+}
+dialog[open]::backdrop {
+  animation: backdropFade 175ms var(--holt-ease) both;
 }
 button,
 .navbtn,
 .tabs button,
 .feature-row,
 .rail-item {
-  transition: background 150ms var(--holt-ease), border-color 150ms var(--holt-ease), color 150ms var(--holt-ease), transform 120ms var(--holt-ease);
+  transition: background 140ms var(--holt-ease), border-color 140ms var(--holt-ease), color 140ms var(--holt-ease), transform 90ms var(--holt-ease);
+}
+button:active:not(:disabled) {
+  transform: translateY(0.5px);
 }
 
 /* Appearance modal swatches */
@@ -3493,6 +3509,121 @@ body.has-wallpaper .live-preview-pane,
 body.has-wallpaper .trace-disclosure {
   backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
+}
+
+/* Guided 3-step onboarding wizard & 1-click API provider presets (sharp rectangular geometry) */
+.onboard-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.onboard-step-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.16);
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.onboard-step-btn:hover {
+  border-color: var(--line);
+  color: var(--ink);
+}
+.onboard-step-btn.active {
+  border-color: var(--amber);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+.onboard-step-btn.is-done .mono {
+  color: var(--green);
+}
+.provider-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.provider-preset-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.16);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.provider-preset-btn strong {
+  font-size: 11.5px;
+  font-weight: 550;
+}
+.provider-preset-btn small {
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.provider-preset-btn:hover {
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.04);
+}
+.provider-preset-btn.active {
+  border-color: var(--amber);
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+.onboard-cli-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.onboard-tpl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.onboard-mode-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.ep-status-banner {
+  margin-top: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.ep-status-banner.is-ok {
+  border-left: 2px solid var(--green);
+  background: rgba(114, 185, 134, 0.08);
+  color: #a7ddb6;
+}
+.ep-status-banner.is-warn {
+  border-left: 2px solid var(--amber);
+  background: rgba(224, 168, 92, 0.08);
+  color: #ebd09d;
+}
+.ep-status-banner.is-err {
+  border-left: 2px solid var(--red);
+  background: rgba(209, 109, 106, 0.09);
+  color: #f0a8a6;
+}
+@media (max-width: 720px) {
+  .provider-preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .onboard-cli-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 1020px) {
