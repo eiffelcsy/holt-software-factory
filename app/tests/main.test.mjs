@@ -99,6 +99,8 @@ async function mountApp() {
     run_diff: { run: { id: 10 }, diff: '+const safe = "<script>x</script>";' },
     approve_review: true,
     set_agent_enabled: true,
+    write_machine_config: true,
+    agents_status: { antigravity: { installed: true, signed_in: true }, codex: { installed: true, signed_in: true } },
     get_appearance: { preset: 'temple', panel_blur: 14, main_blur: 8, tint: 62, tone: 'warm', active_wallpaper: null, wallpapers: [] },
     check_update: { update_available: false, current: '0.2.0' },
     doctor: { checks: [{ label: 'Git', status: 'ok', detail: '2.45' }], summary: { ok: 1, warn: 0, err: 0 }, home_mb: 1.2 },
@@ -303,11 +305,16 @@ test('Live preview pane, collapsible in-chat Thinking trace, Quick Edit mode, Un
   assert.equal(node('#project-nav-label').hidden, false);
   assert.match(node('#main-nav').innerHTML, /Factory/);
 
-  // Guided 3-step onboarding wizard + 1-click API provider presets + Browse folder picker.
+  // Guided 3-step onboarding wizard + 1-click API provider presets + CLI preset connect + backdrop lock + Browse folder picker.
   await hooks.handleAction({ dataset: { action: 'open-onboarding' } });
   assert.match(node('#modal').innerHTML, /Welcome to Holt · Quick Setup/);
   assert.match(node('#modal').innerHTML, /OpenRouter/);
   assert.match(node('#modal').innerHTML, /Ollama \(Local\)/);
+  assert.match(node('#modal').innerHTML, /data-action="connect-preset" data-preset="antigravity" data-from-onboard="1"/);
+  assert.equal(node('#modal').dataset.lockBackdrop, '1');
+  await hooks.handleAction({ dataset: { action: 'connect-preset', preset: 'antigravity', fromOnboard: '1' } });
+  assert.ok(calls.some(([, a]) => a.method === 'write_machine_config' && a.params.agents?.antigravity?.enabled === true));
+  assert.match(node('#modal').innerHTML, /Welcome to Holt · Quick Setup/);
   await hooks.handleAction({ dataset: { action: 'onboard-step', step: '2' } });
   assert.match(node('#modal').innerHTML, /Habit &amp; Focus Tracker/);
   assert.match(node('#modal').innerHTML, /data-action="pick-folder"/);

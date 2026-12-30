@@ -3186,6 +3186,8 @@ function showModal(title, body, foot = '', keepLive = false) {
   const m = $('#modal');
   if (!m) return;
   m.classList?.remove('modal-wide');
+  if (m.dataset) delete m.dataset.lockBackdrop;
+  m.setAttribute?.('closedby', 'any');
   m.returnValue = '';
   m.innerHTML = `<div class="modal-head"><h1 id="modal-title">${esc(title)}</h1><button type="button" class="iconbtn ghost" data-action="close-modal" aria-label="Close dialog">${icon('close')}</button></div><div id="modal-error" class="error-strip" role="alert" hidden></div><div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}`;
   if (!m.open) m.showModal();
@@ -5066,13 +5068,15 @@ async function handleAction(el) {
   } else if (a === 'connect-preset') {
     const p = PRESETS.find(x => x.name === d.preset);
     if (!p) return;
+    const fromOnboard = d.fromOnboard === '1';
     const cfg = structuredClone(state.config);
     cfg.accounts = cfg.accounts || {};
     cfg.agents = cfg.agents || {};
     if (!cfg.accounts[p.account]) cfg.accounts[p.account] = { windows: ['5h', '7d'], reserve: 0, guess: { '5h': 200000000, '7d': 2000000000 } };
     cfg.agents[p.name] = { adapter: p.adapter, accounts: [p.account], enabled: true };
     await api('write_machine_config', cfg);
-    await refresh();
+    state.config = cfg;
+    await refresh(true, true);
     state.agentStatuses = await api('agents_status').catch(() => state.agentStatuses || {});
     const st = state.agentStatuses?.[p.name];
     const installCmds = {
@@ -5087,6 +5091,23 @@ async function handleAction(el) {
       gemini: 'gemini',
       antigravity: 'agy login',
     };
+    if (fromOnboard) {
+      let noticeHtml = '';
+      if (st && !st.installed) {
+        const cmd = installCmds[p.name] || '';
+        noticeHtml = `<div class="ep-status-banner is-warn">Added <strong>${esc(p.label)}</strong>, but the CLI binary wasn’t found on PATH.${cmd ? ` Install: <code>${esc(cmd)}</code>` : ''}</div>`;
+      } else if (st && !st.signed_in) {
+        const cmd = loginCmds[p.name] || p.name;
+        noticeHtml = `<div class="ep-status-banner is-warn">Added <strong>${esc(p.label)}</strong>, but sign-in is required. Run <code>${esc(cmd)}</code> in Terminal.</div>`;
+      } else {
+        toast(`Connected ${p.label}.`);
+      }
+      showOnboardingModal(1);
+      if (noticeHtml && $('#onboard-cli-status')) {
+        $('#onboard-cli-status').innerHTML = noticeHtml;
+      }
+      return;
+    }
     if (st && !st.installed) {
       const cmd = installCmds[p.name] || '';
       showModal(`${p.label} CLI not found`, `
@@ -5107,7 +5128,7 @@ async function handleAction(el) {
   } else if (a === 'remove-custom') {
     await api('remove_custom_model', { name: d.name });
     toast(`Removed ${d.name}.`);
-    await refresh();
+    await refresh(true, true);
   } else if (a === 'remove-agent') {
     const cfg = structuredClone(state.config);
     const removedAccounts = new Set(cfg.agents?.[d.name]?.accounts || []);
@@ -5701,7 +5722,10 @@ if (modalEl && !('closedBy' in HTMLDialogElement.prototype)) {
   };
   let pressedOutside = false;
   modalEl.addEventListener('pointerdown', e => { pressedOutside = outside(e, modalEl); });
-  modalEl.addEventListener('pointerup', e => { if (pressedOutside && outside(e, modalEl)) modalEl.close(); });
+  modalEl.addEventListener('pointerup', e => {
+    if (modalEl.dataset?.lockBackdrop === '1') return;
+    if (pressedOutside && outside(e, modalEl)) modalEl.close();
+  });
 }
 
 window.addEventListener('keydown', e => {
@@ -5769,12 +5793,13 @@ function showOnboardingModal(step = 1) {
         <div id="onboard-api-status"></div>
       </form>
       <div class="section-label">Or connect a local subscription CLI</div>
+      <div id="onboard-cli-status" style="margin-bottom:8px"></div>
       <div class="onboard-cli-grid">
         ${PRESETS.map(pr => {
           const connected = Boolean(state.config?.agents?.[pr.name]?.enabled);
           return `<div class="panel pad between" style="padding:9px 12px;gap:8px">
             <div style="min-width:0"><strong style="font-size:12px">${esc(pr.label)}</strong><small class="muted" style="display:block;font-size:10.5px">${esc(pr.detail)}</small></div>
-            ${connected ? tag('Connected', 'green') : `<button type="button" class="small subtle" data-connect-preset="${esc(pr.name)}">Connect</button>`}
+            ${connected ? tag('Connected', 'green') : `<button type="button" class="small subtle" data-action="connect-preset" data-preset="${esc(pr.name)}" data-from-onboard="1">Connect</button>`}
           </div>`;
         }).join('')}
       </div>
@@ -5827,7 +5852,10 @@ function showOnboardingModal(step = 1) {
   }
 
   showModal('Welcome to Holt · Quick Setup', stepper + body, foot);
-  $('#modal')?.classList?.add('modal-wide');
+  const modalNode = $('#modal');
+  modalNode?.classList?.add('modal-wide');
+  if (modalNode?.dataset) modalNode.dataset.lockBackdrop = '1';
+  modalNode?.setAttribute?.('closedby', 'closerequest');
 
   if (activeStep === 1) {
     const form = $('#onboard-api-form');
