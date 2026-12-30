@@ -47,6 +47,19 @@ fn memory(text: &str) -> Result<(&'static str, &str)> {
     Ok((kind, &rest[end + 5..]))
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Preference,
+    Lesson,
+    Reference,
+}
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Knowledge {
+    pub r#type: Kind,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,17 +91,4 @@ mod tests {
         assert!(!d.path().join(".factory/knowledge/MEMORY.md").exists());
         assert!(memory("---\ntype: other\n---\nx").is_err());
     }
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Preference,
-    Lesson,
-    Reference,
-}
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Knowledge {
-    pub r#type: Kind,
 }

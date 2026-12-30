@@ -4398,12 +4398,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .spawn();
                     opened = true;
                 }
+                #[cfg(target_os = "macos")]
                 if let Some(target) = &url {
-                    #[cfg(target_os = "macos")]
-                    {
-                        let _ = std::process::Command::new("open").arg(target).spawn();
-                        opened = true;
-                    }
+                    let _ = std::process::Command::new("open").arg(target).spawn();
+                    opened = true;
                 }
             }
             let preview_html = if index_file.exists() {
