@@ -842,6 +842,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     if let Some(v) = p.get("max_turns") {
                         ovr.max_turns = v.as_u64().filter(|&n| n > 0);
                     }
+                    if let Some(v) = p.get("hide_from_stages") {
+                        ovr.hide_from_stages = v.as_bool();
+                    }
                     if ovr == crate::config::ModelOverride::default() {
                         agent.model_overrides.remove(model_id);
                     } else {
@@ -866,6 +869,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 }
                 if let Some(v) = p.get("max_turns") {
                     agent.max_turns = v.as_u64().filter(|&n| n > 0);
+                }
+                if let Some(v) = p.get("hide_from_stages") {
+                    agent.hide_from_stages = v.as_bool();
                 }
             }
             if let Some(arr) = p.get("models").and_then(Value::as_array) {
@@ -1436,6 +1442,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         enabled_models.clone()
                     },
                     model_overrides: std::collections::BTreeMap::new(),
+                    hide_from_stages: None,
                 },
             );
             let ep_key = normalize_endpoint_key(&endpoint);
@@ -4597,6 +4604,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
+        "update_status" => Ok(read_update_status(&core.home)),
         "get_appearance" => Ok(get_appearance_payload(&core.home)?),
         "save_appearance" => {
             let lock = core.repo_lock("@machine")?;
@@ -4769,6 +4777,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             if let Some(b) = p["on_merged"].as_bool() {
                 cfg.notifications.on_merged = b;
+            }
+            if let Some(b) = p["on_phase_complete"].as_bool() {
+                cfg.notifications.on_phase_complete = b;
             }
             if let Some(v) = p.get("quiet_start_hour") {
                 cfg.notifications.quiet_start_hour = v.as_u64().map(|n| (n as u8) % 24);
@@ -6847,6 +6858,7 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
                     "max_output_tokens": a.max_output_tokens,
                     "max_turns": a.max_turns,
                     "model_overrides": a.model_overrides,
+                    "hide_from_stages": a.hide_from_stages,
                 }),
             )
         })
@@ -8053,7 +8065,7 @@ fn trigger_self_update(home: &Path) -> Result<Value> {
         }));
     }
     // Binary-only macOS install without a local git clone: download the GitHub Release zip,
-    // verify SHA-256 when provided, and swap Holt.app with backup/rollback.
+    // verify SHA-256 when provided, strip quarantine, and swap Holt.app with backup/rollback.
     let info = check_github_update();
     let dl_url = info["download_url"]
         .as_str()
@@ -8063,32 +8075,49 @@ fn trigger_self_update(home: &Path) -> Result<Value> {
         .as_str()
         .filter(|u| u.starts_with("https://"))
         .unwrap_or("");
+    let latest_tag = info["latest"].as_str().unwrap_or("latest");
     let log_path = home.join("update.log");
     let verify_step = if !sha_url.is_empty() {
         format!(
-            "curl -sSL {} -o \"$tmp/Holt.zip.sha256\" && expected=$(awk '{{print $1}}' \"$tmp/Holt.zip.sha256\") && actual=$(shasum -a 256 \"$tmp/Holt.zip\" | awk '{{print $1}}') && test \"$expected\" = \"$actual\"; ",
+            "echo '[update] Verifying SHA-256 checksum...'; \
+             curl -fsSL {} -o \"$tmp/Holt.zip.sha256\"; \
+             expected=$(awk '{{print $1}}' \"$tmp/Holt.zip.sha256\"); \
+             actual=$(shasum -a 256 \"$tmp/Holt.zip\" | awk '{{print $1}}'); \
+             if [ \"$expected\" != \"$actual\" ]; then echo \"[update] ERROR: SHA-256 mismatch (expected $expected, got $actual)\"; exit 1; fi; ",
             shell_quote(sha_url)
         )
     } else {
         String::new()
     };
     let script = format!(
-        "set -eu; tmp=$(mktemp -d /tmp/holt-upd.XXXXXX); trap 'rm -rf \"$tmp\"' EXIT; \
-         curl -sSL {} -o \"$tmp/Holt.zip\"; {verify_step}\
+        "set -eu; echo \"[update] Starting Holt update to {}...\"; \
+         tmp=$(mktemp -d /tmp/holt-upd.XXXXXX); trap 'rm -rf \"$tmp\"' EXIT; \
+         echo \"[update] Downloading {}...\"; \
+         curl -fsSL {} -o \"$tmp/Holt.zip\"; {verify_step}\
+         echo '[update] Extracting Holt.app...'; \
          ditto -xk \"$tmp/Holt.zip\" \"$tmp/ext\"; \
-         app=$(find \"$tmp/ext\" -maxdepth 3 -name 'Holt.app' | head -n 1); test -n \"$app\"; \
+         app=$(find \"$tmp/ext\" -maxdepth 3 -name 'Holt.app' | head -n 1); \
+         if [ -z \"$app\" ]; then echo '[update] ERROR: Holt.app not found in zip archive'; exit 1; fi; \
          dest=\"/Applications/Holt.app\"; \
          if [ ! -w /Applications ]; then mkdir -p \"$HOME/Applications\"; dest=\"$HOME/Applications/Holt.app\"; fi; \
+         echo \"[update] Installing to $dest...\"; \
          bak=\"$tmp/Holt.app.bak\"; \
          if [ -d \"$dest\" ]; then cp -R \"$dest\" \"$bak\"; fi; \
          rm -rf \"$dest\"; \
-         if ! cp -R \"$app\" \"$dest\"; then if [ -d \"$bak\" ]; then cp -R \"$bak\" \"$dest\"; fi; exit 1; fi; \
-         (pkill -x Holt || true); sleep 1; open -a \"$dest\"; \
-         launchctl kickstart -k \"gui/$(id -u)/dev.holt.foreman\" >/dev/null 2>&1 || true",
+         if ! cp -R \"$app\" \"$dest\"; then echo '[update] ERROR: copy failed, rolling back'; if [ -d \"$bak\" ]; then cp -R \"$bak\" \"$dest\"; fi; exit 1; fi; \
+         xattr -dr com.apple.quarantine \"$dest\" >/dev/null 2>&1 || true; \
+         echo '[update] Relaunching Holt...'; \
+         pkill -f 'Holt.app/Contents/MacOS/Holt' >/dev/null 2>&1 || true; \
+         sleep 1; \
+         open -a \"$dest\"; \
+         echo '[update] DONE: Relaunched Holt successfully.'; \
+         (sleep 1; launchctl kickstart -k \"gui/$(id -u)/dev.holt.foreman\" >/dev/null 2>&1 || true) &",
+        latest_tag,
+        dl_url,
         shell_quote(dl_url)
     );
     let cmd = format!(
-        "nohup sh -c {} > {} 2>&1 &",
+        "nohup sh -c {} > {} 2>&1 </dev/null &",
         shell_quote(&script),
         shell_quote(&log_path.display().to_string())
     );
@@ -8100,8 +8129,27 @@ fn trigger_self_update(home: &Path) -> Result<Value> {
     Ok(json!({
         "started": true,
         "mode": "release_zip",
+        "latest": latest_tag,
         "log": log_path.display().to_string(),
     }))
+}
+
+fn read_update_status(home: &Path) -> Value {
+    let log_path = home.join("update.log");
+    let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail: Vec<&str> = lines.iter().rev().take(12).rev().copied().collect();
+    let failed = lines
+        .iter()
+        .any(|l| l.contains("ERROR:") || l.contains("curl:") || l.contains("failed"));
+    let done = lines.iter().any(|l| l.contains("DONE:"));
+    json!({
+        "ok": true,
+        "done": done,
+        "failed": failed,
+        "lines": tail,
+        "last_line": tail.last().copied().unwrap_or(""),
+    })
 }
 
 fn shell_quote(s: &str) -> String {
@@ -8149,28 +8197,31 @@ fn check_github_update() -> Value {
         if o.status.success() {
             if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {
                 if let Some(tag) = v["tag_name"].as_str() {
-                    let asset_url = v["assets"]
-                        .as_array()
-                        .and_then(|arr| {
-                            arr.iter().find_map(|a| {
-                                let name = a["name"].as_str().unwrap_or("");
-                                if name.ends_with(".zip") || name.ends_with(".dmg") {
-                                    a["browser_download_url"].as_str().map(String::from)
-                                } else {
-                                    None
-                                }
+                    let assets = v["assets"].as_array();
+                    // Prefer .zip asset first (used by one-click self-updater) before falling back to .dmg.
+                    let chosen_asset = assets.and_then(|arr| {
+                        arr.iter()
+                            .find(|a| a["name"].as_str().unwrap_or("").ends_with(".zip"))
+                            .or_else(|| {
+                                arr.iter()
+                                    .find(|a| a["name"].as_str().unwrap_or("").ends_with(".dmg"))
                             })
-                        })
+                    });
+                    let asset_name = chosen_asset.and_then(|a| a["name"].as_str()).unwrap_or("");
+                    let asset_url = chosen_asset
+                        .and_then(|a| a["browser_download_url"].as_str())
+                        .map(String::from)
                         .or_else(|| v["html_url"].as_str().map(String::from));
-                    let sha256_url = v["assets"].as_array().and_then(|arr| {
-                        arr.iter().find_map(|a| {
-                            let name = a["name"].as_str().unwrap_or("");
-                            if name.ends_with(".sha256") {
-                                a["browser_download_url"].as_str().map(String::from)
-                            } else {
-                                None
-                            }
-                        })
+                    let expected_sha_name = format!("{asset_name}.sha256");
+                    let sha256_url = assets.and_then(|arr| {
+                        arr.iter()
+                            .find(|a| a["name"].as_str() == Some(expected_sha_name.as_str()))
+                            .or_else(|| {
+                                arr.iter()
+                                    .find(|a| a["name"].as_str().unwrap_or("").ends_with(".sha256"))
+                            })
+                            .and_then(|a| a["browser_download_url"].as_str())
+                            .map(String::from)
                     });
                     let newer = is_newer_version(current, tag);
                     let zip_self_update = asset_url
@@ -8343,6 +8394,7 @@ fn export_sanitized_settings(cfg: &MachineConfig) -> Value {
                 "max_turns": a.max_turns,
                 "models": a.models,
                 "model_overrides": a.model_overrides,
+                "hide_from_stages": a.hide_from_stages,
             }),
         );
     }

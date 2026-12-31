@@ -400,19 +400,41 @@ pub(super) fn finish(
             &format!("Holt · {} shipped", r.project),
             &format!("{} step {} is ready to test.", r.item, r.step),
         );
-        // Instant Auto Next Wave: if all planned/building features are now done and auto-research is on,
-        // immediately trigger the 4-lens next-wave critic instead of waiting for the periodic timer.
-        if let Ok(cfg) = crate::config::ProjectConfig::load(repo) {
-            if cfg.research.is_some() {
-                if let Ok(items) = crate::records::item::load(repo) {
-                    let any_remaining = items.iter().any(|(_, it)| {
-                        matches!(
-                            it.status,
-                            crate::records::item::Status::Planned
-                                | crate::records::item::Status::Building
-                        )
-                    });
-                    if !any_remaining {
+        // Check if every feature in the current plan/phase is now shipped!
+        if let Ok(items) = crate::records::item::load(repo) {
+            let any_remaining = items.iter().any(|(_, it)| {
+                matches!(
+                    it.status,
+                    crate::records::item::Status::Planned | crate::records::item::Status::Building
+                )
+            });
+            let shipped_count = items
+                .iter()
+                .filter(|(_, it)| {
+                    matches!(
+                        it.status,
+                        crate::records::item::Status::Built | crate::records::item::Status::Shipped
+                    )
+                })
+                .count();
+            if !any_remaining && shipped_count > 0 {
+                let msg = format!(
+                    "All {} feature{} built and shipped! Open Holt to preview your app.",
+                    shipped_count,
+                    if shipped_count == 1 { "" } else { "s" }
+                );
+                let _ = core
+                    .store()
+                    .and_then(|s| s.event(Some(&r.project), "phase_complete", &msg));
+                super::notify_event(
+                    &core.home,
+                    "phase_complete",
+                    &format!("🎉 {} — Phase complete!", r.project),
+                    &msg,
+                );
+                // Instant Auto Next Wave: if auto-research is enabled, immediately propose next wave.
+                if let Ok(cfg) = crate::config::ProjectConfig::load(repo) {
+                    if cfg.research.is_some() {
                         let _ = super::stage::enqueue(
                             core,
                             &r.project,

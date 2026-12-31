@@ -2712,43 +2712,68 @@ body.mode-assistant .page {
   .cx-rail { display: none; }
 }
 
-.command-icon-btn {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  min-height: 0;
-  display: grid;
-  place-items: center;
-  flex: none;
+.command-hero-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  text-align: left;
   border-radius: 4px;
-  border: 1px solid rgba(229, 179, 102, 0.45);
-  background: linear-gradient(180deg, rgba(229, 179, 102, 0.18), rgba(229, 179, 102, 0.08));
-  color: #f3ca7e;
+  border: 1px solid rgba(235, 185, 104, 0.52);
+  border-left: 3px solid #e5b366;
+  background: linear-gradient(135deg, rgba(235, 185, 104, 0.22), rgba(196, 138, 56, 0.09));
+  color: #fff3d6;
   cursor: pointer;
-  box-shadow: 0 1px 8px rgba(229, 179, 102, 0.14), inset 0 1px 0 rgba(255, 232, 185, 0.14);
-  -webkit-app-region: no-drag;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+  box-shadow: 0 2px 14px rgba(229, 179, 102, 0.14), inset 0 1px 0 rgba(255, 236, 194, 0.16);
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
-.command-icon-btn:hover {
-  border-color: rgba(243, 202, 126, 0.78);
-  background: linear-gradient(180deg, rgba(229, 179, 102, 0.28), rgba(229, 179, 102, 0.14));
-  color: #fff2d4;
-  box-shadow: 0 2px 12px rgba(229, 179, 102, 0.26), inset 0 1px 0 rgba(255, 240, 205, 0.22);
+.command-hero-btn:hover {
+  border-color: rgba(246, 206, 132, 0.85);
+  background: linear-gradient(135deg, rgba(235, 185, 104, 0.32), rgba(196, 138, 56, 0.16));
+  box-shadow: 0 4px 18px rgba(229, 179, 102, 0.24), inset 0 1px 0 rgba(255, 242, 210, 0.24);
   transform: translateY(-0.5px);
 }
-.command-icon-btn:active {
+.command-hero-btn:active {
   transform: translateY(0);
 }
-.command-icon-btn.active {
-  border-color: #e5b366;
-  background: linear-gradient(180deg, rgba(229, 179, 102, 0.34), rgba(229, 179, 102, 0.18));
-  color: #fff6e0;
-  box-shadow: 0 0 0 1px rgba(229, 179, 102, 0.35), 0 2px 14px rgba(229, 179, 102, 0.32);
+.command-hero-btn.active {
+  border-color: #f3ca7e;
+  background: linear-gradient(135deg, rgba(235, 185, 104, 0.36), rgba(196, 138, 56, 0.20));
+  box-shadow: 0 0 0 1px rgba(243, 202, 126, 0.35), 0 4px 18px rgba(229, 179, 102, 0.28);
 }
-.command-icon-btn svg {
-  width: 15px;
-  height: 15px;
-  display: block;
+.command-hero-icon {
+  flex: none;
+  color: #f5cf86;
+}
+.command-hero-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.command-hero-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #fff5de;
+  line-height: 1.15;
+}
+.command-hero-copy small {
+  font-size: 10px;
+  color: rgba(255, 232, 185, 0.72);
+  line-height: 1.15;
+}
+.command-hero-kbd {
+  flex: none;
+  font: 10px var(--mono);
+  color: rgba(255, 234, 190, 0.85);
+  border: 1px solid rgba(235, 185, 104, 0.34);
+  background: rgba(20, 15, 10, 0.32);
+  border-radius: 3px;
+  padding: 2px 5px;
 }
 
 .cx-rail {
@@ -3341,7 +3366,7 @@ body.mode-assistant .page {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   padding-left: 10px;
   border-left: 1.5px solid var(--rule);
 }
@@ -3350,7 +3375,7 @@ body.mode-assistant .page {
   align-items: baseline;
   gap: 7px;
   font-size: 11.5px;
-  line-height: 1.48;
+  line-height: 1.44;
   min-width: 0;
 }
 .trace-line.is-think {
@@ -3382,18 +3407,35 @@ body.mode-assistant .page {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
-.trace-line[data-trace-typing="1"] .trace-txt::after {
-  content: "▍";
-  display: inline-block;
-  margin-left: 2px;
-  color: var(--blue);
-  animation: traceBlink 0.7s step-end infinite;
-}
 .trace-time {
   flex-shrink: 0;
   font: 10px var(--mono);
   color: var(--muted);
   margin-left: auto;
+}
+.phase-celebration {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  margin-bottom: 12px;
+  border-radius: 4px;
+  border: 1px solid rgba(114, 198, 138, 0.42);
+  border-left: 3px solid #72c68a;
+  background: linear-gradient(135deg, rgba(114, 198, 138, 0.13), rgba(229, 179, 102, 0.08));
+}
+.phase-celebration-copy strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+.phase-celebration-copy span {
+  font-size: 12px;
+  color: var(--quiet);
 }
 .trace-live-tail {
   display: inline-flex;

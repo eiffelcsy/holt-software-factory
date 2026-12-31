@@ -567,6 +567,7 @@ pub struct NotificationConfig {
     pub on_stalled: bool,
     pub on_failed: bool,
     pub on_merged: bool,
+    pub on_phase_complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_start_hour: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,6 +581,7 @@ impl Default for NotificationConfig {
             on_stalled: true,
             on_failed: true,
             on_merged: false,
+            on_phase_complete: true,
             quiet_start_hour: None,
             quiet_end_hour: None,
         }
@@ -596,6 +598,7 @@ impl NotificationConfig {
             "stalled" => self.on_stalled,
             "failed" | "conflict" | "circuit_breaker" | "budget_cap" => self.on_failed,
             "merged" => self.on_merged,
+            "phase_complete" => self.on_phase_complete,
             _ => self.on_needs_you,
         };
         if !event_allowed {
@@ -704,6 +707,10 @@ pub struct ModelOverride {
     pub max_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u64>,
+    /// When true, hides this model from coding stages (Kickoff/Plan/UI Build/Build/Review/Critic)
+    /// while keeping it available for Image Generation or Voice Dictation APIs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_from_stages: Option<bool>,
 }
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -743,6 +750,9 @@ pub struct Agent {
     /// Independent per-model settings overrides keyed by exact model ID within a custom gateway.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_overrides: BTreeMap<String, ModelOverride>,
+    /// When true, hides this connection from coding stages while keeping it usable for media APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_from_stages: Option<bool>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

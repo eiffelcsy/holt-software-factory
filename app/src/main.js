@@ -284,6 +284,11 @@ const state = {
   globalMemoryDraft: null,
   updateChecked: false,
   updateInfo: null,
+  updatingApp: false,
+  updateProgressText: '',
+  dismissedPhaseBanner: {},
+  seenPhaseCompleteIds: new Set(),
+  phaseEventsSeeded: false,
   onboardingPrompted: false,
   sidePreview: {},
   railOpen: true,
@@ -378,20 +383,50 @@ function modelDisplayName(worker) {
   const idx = s.indexOf(':');
   return idx >= 0 ? s.slice(idx + 1) : s;
 }
-function enabledAgents() {
+function isModelHiddenFromCodingStages(agentName, modelId = '') {
+  const a = state.config?.agents?.[agentName];
+  if (!a) return false;
+  if (modelId) {
+    const ovr = a.model_overrides?.[modelId];
+    if (ovr && typeof ovr.hide_from_stages === 'boolean') return ovr.hide_from_stages;
+    // Smart default: models actively assigned to Image Generation or Voice Dictation APIs
+    // are hidden from coding stages unless the user explicitly enables them.
+    const ig = state.config?.image_gen;
+    if (ig?.provider === 'api' && ig.agent === agentName && ig.model === modelId) return true;
+    const vc = state.config?.voice;
+    if (vc?.enabled && vc.agent === agentName && vc.model === modelId) return true;
+  }
+  return a.hide_from_stages === true;
+}
+function allConnectedModelEntries() {
   const out = [];
   for (const [name, a] of Object.entries(state.config?.agents || {})) {
     if (a.enabled === false) continue;
     if (Array.isArray(a.models) && a.models.length > 0) {
       for (const m of a.models) {
         const trimmed = String(m || '').trim();
-        if (trimmed) out.push(`${name}:${trimmed}`);
+        if (trimmed) {
+          out.push({
+            id: `${name}:${trimmed}`,
+            agent: name,
+            model: trimmed,
+            hidden: isModelHiddenFromCodingStages(name, trimmed),
+          });
+        }
       }
     } else {
-      out.push(name);
+      out.push({
+        id: name,
+        agent: name,
+        model: '',
+        hidden: isModelHiddenFromCodingStages(name, ''),
+      });
     }
   }
   return out;
+}
+function enabledAgents() {
+  return allConnectedModelEntries().filter(x => !x.hidden).map(x => x.id);
 }
 
 async function ensureItemDetail(id) {
@@ -543,6 +578,20 @@ async function refresh(doRender = true, forceRender = false) {
       state.telemetry = telemetry || {};
       state.routes = routes || {};
       state.answers = answers || [];
+      const phaseEvs = (state.telemetry?.events || []).filter(ev => ev.kind === 'phase_complete');
+      if (!state.phaseEventsSeeded) {
+        for (const ev of phaseEvs) {
+          if (ev.id != null) state.seenPhaseCompleteIds.add(ev.id);
+        }
+        state.phaseEventsSeeded = true;
+      } else {
+        for (const ev of phaseEvs) {
+          if (ev.id != null && !state.seenPhaseCompleteIds.has(ev.id)) {
+            state.seenPhaseCompleteIds.add(ev.id);
+            toast(`🎉 Phase complete! ${ev.detail || 'All features are built and shipped.'}`);
+          }
+        }
+      }
       if (!state.initialAnswersLoaded) {
         for (const a of state.answers) {
           if (!['queued', 'starting', 'running', 'checking'].includes(a.status)) {
@@ -833,12 +882,17 @@ function renderInlineThinkingTrace(run, opts = {}) {
   if (!run) return '';
   const isActive = ['queued', 'starting', 'running', 'checking', 'merging'].includes(run.status);
   // Events come from ui_snapshot newest-first; reverse to chronological (oldest -> newest) line-by-line order.
+  // Filter out empty or whitespace-only [think] lines so there is never dead blank space.
   const evs = (state.telemetry?.events || [])
-    .filter(ev => ev.run === run.id && ev.detail)
+    .filter(ev => {
+      if (ev.run !== run.id || !ev.detail) return false;
+      const cleaned = String(ev.detail).replace(/^\[think\]\s*/, '').trim();
+      return cleaned.length > 0;
+    })
     .slice()
     .reverse();
 
-  // Seed historical events on first sight of a finished run so we only typewrite newly arriving live lines.
+  // Seed historical events on first sight of a run so we only typewrite newly arriving live lines.
   if (!state.traceSeededRuns.has(run.id)) {
     state.traceSeededRuns.add(run.id);
     for (const ev of evs) {
@@ -847,6 +901,16 @@ function renderInlineThinkingTrace(run, opts = {}) {
   } else if (!isActive) {
     for (const ev of evs) {
       if (ev.id != null) state.seenTraceIds.add(ev.id);
+    }
+  } else {
+    // If multiple new lines arrived in a single batch, immediately reveal earlier backlog lines
+    // so only the newest line smoothly streams in — never stacking blank placeholder rows.
+    const unseen = evs.filter(ev => ev.id != null && !state.seenTraceIds.has(ev.id));
+    if (unseen.length > 1) {
+      for (let i = 0; i < unseen.length - 1; i++) {
+        state.seenTraceIds.add(unseen[i].id);
+        state.traceRevealPos.delete(unseen[i].id);
+      }
     }
   }
 
@@ -863,13 +927,13 @@ function renderInlineThinkingTrace(run, opts = {}) {
         const raw = String(ev.detail || '').trim();
         const evId = ev.id ?? '';
         const alreadySeen = !isActive || evId === '' || state.seenTraceIds.has(evId);
-        const revealN = alreadySeen ? Infinity : (state.traceRevealPos.get(evId) ?? 0);
-        const clip = (full) => (alreadySeen ? full : full.slice(0, revealN));
+        const revealN = alreadySeen ? Infinity : (state.traceRevealPos.get(evId) ?? 4);
+        const clip = (full) => (alreadySeen ? full : full.slice(0, Math.max(1, revealN)));
         const typingAttr = alreadySeen ? '' : ' data-trace-typing="1"';
 
         const think = raw.match(/^\[think\]\s*(.*)$/);
         if (think) {
-          const full = think[1];
+          const full = think[1].trim();
           return `<div class="trace-line is-think" data-trace-id="${esc(String(evId))}" data-trace-full="${esc(full)}"${typingAttr}><span class="trace-glyph">·</span><span class="trace-txt">${esc(clip(full))}</span></div>`;
         }
         const tool = raw.match(/^\[tool:([^\]]+)\]\s*(.*)$/);
@@ -1033,6 +1097,26 @@ function renderFactory() {
     ['kickoff', 'blueprint', 'direction'].includes(r.stage) &&
     ['queued', 'starting', 'running', 'checking'].includes(r.status)
   );
+  const shippedItems = visibleItems.filter(i => ['built', 'shipped', 'done'].includes(i.status));
+  const remainingItems = visibleItems.filter(i => ['planned', 'building'].includes(i.status));
+  const anyActiveBuild = projectRuns().some(r =>
+    ['plan', 'build', 'ui_build', 'review'].includes(r.stage) &&
+    ['queued', 'starting', 'running', 'checking', 'merging'].includes(r.status)
+  );
+  const phaseKey = `${state.project}:${shippedItems.length}`;
+  const phaseCelebration = (shippedItems.length > 0 && remainingItems.length === 0 && !activePrepRun && !anyActiveBuild && !state.dismissedPhaseBanner[phaseKey])
+    ? `<div class="phase-celebration" role="status">
+        <div class="phase-celebration-copy">
+          <strong>🎉 Phase implemented — all ${shippedItems.length} feature${shippedItems.length === 1 ? '' : 's'} shipped!</strong>
+          <span>Everything in your current plan for <strong>${esc(state.project)}</strong> is built, checked, and merged. Try it live or propose your next wave.</span>
+        </div>
+        <div class="flex" style="gap:6px;flex-wrap:wrap">
+          <button type="button" class="primary small" data-action="toggle-live-preview">${icon('external')} Preview app</button>
+          <button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button>
+          <button type="button" class="ghost small" data-action="dismiss-phase-banner" data-key="${esc(phaseKey)}" aria-label="Dismiss celebration">×</button>
+        </div>
+      </div>`
+    : '';
   const prepBanner = activePrepRun ? (() => {
     const latestEv = (state.telemetry?.events || []).find(ev => ev.run === activePrepRun.id && ev.detail);
     const snippet = latestEv ? String(latestEv.detail).replace(/^\[(think|tool:[^\]]+)\]\s*/, '').slice(0, 120) : (activePrepRun.summary || 'Thinking…');
@@ -1050,6 +1134,7 @@ function renderFactory() {
   })() : '';
   return topBar
     + launchpadBanner
+    + phaseCelebration
     + `<div class="factory-layout ${state.previewOpen ? 'preview-open' : (state.railOpen ? '' : 'rail-collapsed')}">
         <section class="workspace">
           ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
@@ -2406,11 +2491,13 @@ function renderWorkflow() {
 
 function renderModels() {
   const agents = state.config?.agents || {};
-  const enabled = enabledAgents();
+  const allEntries = allConnectedModelEntries();
+  const enabled = allEntries.filter(x => !x.hidden).map(x => x.id);
+  const hiddenStageCount = allEntries.filter(x => x.hidden).length;
   const connectedNames = Object.keys(agents);
   const unconnected = PRESETS.filter(p => !agents[p.name]);
 
-  return pageHead('Models', 'Connect your CLI subscriptions and API models, then click to assign each stage — including a dedicated frontier model for Kickoff, UI Building, or Research.', `<button type="button" class="subtle small inline" data-action="probe-models">${icon('refresh')} Check status</button><button type="button" class="primary small inline" data-action="provider-modal">${icon('plus')} Add API provider</button>`)
+  return pageHead('Models', 'Connect your CLI subscriptions and API models, then click to assign each stage — hide image/audio-only models from coding stages any time.', `<button type="button" class="subtle small inline" data-action="filter-stage-models">Stage visibility${hiddenStageCount ? ` (${hiddenStageCount} hidden)` : ''}</button><button type="button" class="subtle small inline" data-action="probe-models">${icon('refresh')} Check status</button><button type="button" class="primary small inline" data-action="provider-modal">${icon('plus')} Add API provider</button>`)
     + `<div class="role-grid">${[
         ['kickoff', 'Kickoff & Blueprint', 'Proposes features, phases, architecture blueprint & UI design spec.', 'plan'],
         ['plan', 'Planner', 'Scopes each feature into concrete implementation steps.', null],
@@ -2547,10 +2634,10 @@ function renderSettings() {
         </div>
         <div class="model-row">
           <span class="letter">U</span>
-          <div><strong>Updates</strong><small>${state.updateInfo?.update_available ? (state.updateInfo?.note ? esc(state.updateInfo.note) : `Version ${esc(state.updateInfo.latest)} is available on GitHub.`) : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub for newer commits or releases and update in one click.')}</small></div>
-          <span class="mono ${state.updateInfo?.update_available ? 'amber' : 'muted'}">${state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.2.0')}`}</span>
+          <div><strong>Updates</strong><small>${state.updatingApp ? esc(state.updateProgressText || 'Downloading & installing update…') : (state.updateInfo?.update_available ? (state.updateInfo?.note ? esc(state.updateInfo.note) : `Version ${esc(state.updateInfo.latest)} is available on GitHub.`) : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub for newer commits or releases and update in one click.'))}</small></div>
+          <span class="mono ${state.updatingApp ? 'blue' : (state.updateInfo?.update_available ? 'amber' : 'muted')}">${state.updatingApp ? 'Updating…' : (state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.2.3')}`)}</span>
           <span class="mono muted">APP</span>
-          <div class="model-actions">${state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="${state.updateInfo?.can_self_update ? 'apply-update' : 'open-update-url'}">${state.updateInfo?.can_self_update ? 'Update now' : 'Download ↗'}</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`}</div>
+          <div class="model-actions">${state.updatingApp ? `<button type="button" class="small subtle" disabled>Updating…</button><button type="button" class="small ghost" data-action="open-update-url">Release ↗</button>` : (state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="${state.updateInfo?.can_self_update ? 'apply-update' : 'open-update-url'}">${state.updateInfo?.can_self_update ? 'Update now' : 'Download ↗'}</button><button type="button" class="small ghost" data-action="open-update-url" title="Open GitHub Release page">↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`)}</div>
         </div>
       </section>`;
 }
@@ -3818,6 +3905,7 @@ async function openModelSettingsModal(name) {
     if (o.context_window) bits.push(`${Math.round(o.context_window / 1000)}k`);
     if (o.max_output_tokens) bits.push(`${o.max_output_tokens} out`);
     if (o.max_turns) bits.push(`${o.max_turns}t`);
+    if (o.hide_from_stages) bits.push('media-only');
     return bits.length ? ` (${bits.join(', ')})` : '';
   };
   showModal(`Configure ${name}`, `
@@ -3856,6 +3944,7 @@ async function openModelSettingsModal(name) {
         <label class="field"><span>Max output tokens</span><input name="max_output_tokens" type="number" min="0" value="${a.max_output_tokens || ''}" placeholder="auto (32768)"></label>
       </div>
       <label class="field"><span>Max tool turns per run</span><input name="max_turns" type="number" min="0" max="200" value="${a.max_turns || ''}" placeholder="auto (64 default, up to 200)"></label>
+      <label class="flex" style="gap:8px;margin-top:8px;font-size:12px;cursor:pointer;color:var(--quiet)"><input type="checkbox" name="hide_from_stages" style="width:auto" ${a.hide_from_stages ? 'checked' : ''}> Hide from coding stages (Kickoff, Planner, Builders, Reviewer, Critic — keep available for Image/Voice APIs)</label>
       ${isCustom ? `<div style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
         <div class="between" style="margin-bottom:4px"><span style="font-size:11px;color:var(--quiet)">Detected endpoint models (hide / unhide)</span><button type="button" class="small subtle" id="detect-settings-models">Detect models</button></div>
         <div id="settings-models-results"><p class="muted" style="font-size:11px">Click Detect models to query this endpoint's <code>/models</code> list and hide or unhide models.</p></div>
@@ -3890,9 +3979,11 @@ async function openModelSettingsModal(name) {
         const ctxIn = form.querySelector('input[name="context_window"]');
         const outIn = form.querySelector('input[name="max_output_tokens"]');
         const trnIn = form.querySelector('input[name="max_turns"]');
+        const hideIn = form.querySelector('input[name="hide_from_stages"]');
         if (ctxIn) ctxIn.value = src.context_window || '';
         if (outIn) outIn.value = src.max_output_tokens || '';
         if (trnIn) trnIn.value = src.max_turns || '';
+        if (hideIn) hideIn.checked = target ? isModelHiddenFromCodingStages(name, target) : Boolean(a.hide_from_stages);
         if (clearBtn) clearBtn.style.display = target && overrides[target] ? '' : 'none';
         if (submitBtn) submitBtn.textContent = target ? `Save override for ${target}` : 'Save settings';
       });
@@ -4826,12 +4917,91 @@ async function handleAction(el) {
     }
     render(true);
   } else if (a === 'apply-update') {
+    state.updatingApp = true;
+    state.updateProgressText = `Starting update to ${state.updateInfo?.latest || 'latest'}…`;
+    render(true);
     try {
       const res = await api('apply_update', {});
-      toast(`Updating Holt from ${res?.repo || 'origin/main'}… app will relaunch in ~15 seconds.`);
+      state.updateProgressText = `Downloading ${res?.latest || state.updateInfo?.latest || 'update'}… app will relaunch automatically.`;
+      toast(state.updateProgressText);
+      render(true);
+      let ticks = 0;
+      const pollUpd = setInterval(async () => {
+        ticks += 1;
+        try {
+          const st = await api('update_status', {});
+          if (st?.last_line) {
+            state.updateProgressText = st.last_line.replace(/^\[update\]\s*/, '');
+          }
+          if (st?.failed) {
+            clearInterval(pollUpd);
+            state.updatingApp = false;
+            toast(`Update failed: ${state.updateProgressText} — use Release ↗ to download manually.`);
+            render(true);
+            return;
+          }
+          if (st?.done || ticks >= 45) {
+            clearInterval(pollUpd);
+            state.updatingApp = false;
+            render(true);
+            return;
+          }
+          if (state.view === 'settings') render(true);
+        } catch {
+          // Daemon may be restarting after installing the new app bundle.
+          if (ticks >= 45) {
+            clearInterval(pollUpd);
+            state.updatingApp = false;
+          }
+        }
+      }, 1200);
     } catch (err) {
-      toast(`Update failed: ${err?.message || err}`, true);
+      state.updatingApp = false;
+      state.updateProgressText = '';
+      toast(`Update failed: ${err?.message || err} — try downloading from GitHub Releases.`);
+      render(true);
     }
+  } else if (a === 'dismiss-phase-banner') {
+    if (d.key) state.dismissedPhaseBanner[d.key] = true;
+    render(true);
+  } else if (a === 'filter-stage-models') {
+    const entries = allConnectedModelEntries();
+    const ig = state.config?.image_gen || {};
+    const vc = state.config?.voice || {};
+    showModal('Coding Stage Model Visibility', `
+      <p class="quiet" style="font-size:12px;margin-bottom:14px">Uncheck any image, audio, or utility model to hide it from Kickoff, Planner, UI Builder, Code Builder, Reviewer, and Critic. Hidden models stay available for Image Generation and Voice Dictation.</p>
+      <div class="endpoint-models-list" style="max-height:340px">
+        ${entries.length ? entries.map(e => {
+          const badges = [];
+          if (ig.provider === 'api' && ig.agent === e.agent && ig.model === e.model) badges.push('Image API');
+          if (vc.enabled && vc.agent === e.agent && vc.model === e.model) badges.push('Voice API');
+          return `<div class="endpoint-model-item">
+            <label style="cursor:pointer">
+              <input type="checkbox" data-stage-vis-agent="${esc(e.agent)}" data-stage-vis-model="${esc(e.model)}" ${e.hidden ? '' : 'checked'}>
+              <code>${esc(e.model || e.agent)}</code>
+              <span class="muted" style="font-size:10.5px;margin-left:6px">${esc(e.agent)}${badges.length ? ` · ${badges.join(', ')}` : ''}</span>
+            </label>
+          </div>`;
+        }).join('') : '<div class="muted" style="padding:12px;font-size:12px">No connected models yet.</div>'}
+      </div>
+    `, `<button type="button" class="primary small" data-action="close-modal">Done</button>`);
+    $('#modal')?.querySelectorAll('[data-stage-vis-agent]').forEach(cb => {
+      cb.addEventListener('change', async () => {
+        const agent = cb.dataset.stageVisAgent;
+        const model = cb.dataset.stageVisModel || '';
+        const hide = !cb.checked;
+        try {
+          const payload = { name: agent, hide_from_stages: hide };
+          if (model) payload.model_id = model;
+          await api('update_connection', payload);
+          await refresh(true, true);
+          toast(hide ? `Hidden ${model || agent} from coding stages.` : `Showing ${model || agent} in coding stages.`);
+        } catch (err) {
+          cb.checked = !cb.checked;
+          toast(`Could not update visibility: ${err?.message || err}`);
+        }
+      });
+    });
   } else if (a === 'open-update-url') {
     const url = state.updateInfo?.download_url || state.updateInfo?.release_url || 'https://github.com/eiffelcsy/holt-software-factory/releases';
     await api('open_url', { url }).catch(() => {
@@ -4934,16 +5104,17 @@ async function handleAction(el) {
       </form>
     `);
   } else if (a === 'configure-notifications') {
-    const nf = state.config?.notifications || { enabled: true, on_needs_you: true, on_stalled: true, on_failed: true, on_merged: false };
+    const nf = state.config?.notifications || { enabled: true, on_needs_you: true, on_stalled: true, on_failed: true, on_merged: false, on_phase_complete: true };
     showModal('Notifications', `
       <p class="quiet" style="font-size:12px;margin-bottom:14px">Control which events trigger macOS notifications and when Quiet Hours silence alerts.</p>
       <form id="notifications-form">
         <label class="flex" style="gap:8px;margin-bottom:10px;font-size:12.5px;cursor:pointer"><input type="checkbox" name="enabled" style="width:auto" ${nf.enabled !== false ? 'checked' : ''}> Enable desktop notifications</label>
         <div class="stack" style="gap:6px;margin:0 0 14px 20px;font-size:12px">
+          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_phase_complete" style="width:auto" ${nf.on_phase_complete !== false ? 'checked' : ''}> Phase &amp; plan complete (🎉 all features shipped)</label>
           <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_needs_you" style="width:auto" ${nf.on_needs_you !== false ? 'checked' : ''}> Decisions &amp; approvals (Needs you)</label>
           <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_stalled" style="width:auto" ${nf.on_stalled !== false ? 'checked' : ''}> Stalled-run watchdog</label>
           <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_failed" style="width:auto" ${nf.on_failed !== false ? 'checked' : ''}> Failed runs, merge conflicts &amp; circuit breaker</label>
-          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_merged" style="width:auto" ${nf.on_merged ? 'checked' : ''}> Shipped / merged steps</label>
+          <label class="flex" style="gap:8px;cursor:pointer"><input type="checkbox" name="on_merged" style="width:auto" ${nf.on_merged ? 'checked' : ''}> Individual shipped / merged steps</label>
         </div>
         <div class="split">
           <label class="field"><span>Quiet Hours start (0–23)</span><input name="quiet_start_hour" type="number" min="0" max="23" value="${nf.quiet_start_hour ?? ''}" placeholder="e.g. 22"></label>
@@ -5581,6 +5752,7 @@ document.addEventListener('submit', async e => {
         context_window: data.context_window ? Number(data.context_window) : 0,
         max_output_tokens: data.max_output_tokens ? Number(data.max_output_tokens) : 0,
         max_turns: data.max_turns ? Number(data.max_turns) : 0,
+        hide_from_stages: Boolean(form.querySelector('input[name="hide_from_stages"]')?.checked),
       };
       if (overrideModel) {
         payload.model_id = overrideModel;
@@ -5683,6 +5855,7 @@ document.addEventListener('submit', async e => {
     } else if (form.id === 'notifications-form') {
       await api('save_notifications_config', {
         enabled: Boolean(form.querySelector('[name=enabled]')?.checked),
+        on_phase_complete: Boolean(form.querySelector('[name=on_phase_complete]')?.checked),
         on_needs_you: Boolean(form.querySelector('[name=on_needs_you]')?.checked),
         on_stalled: Boolean(form.querySelector('[name=on_stalled]')?.checked),
         on_failed: Boolean(form.querySelector('[name=on_failed]')?.checked),
