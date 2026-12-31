@@ -267,7 +267,7 @@ const state = {
   copilotFast: false,
   copilotMode: 'copilot',
   copilotModel: (typeof localStorage !== 'undefined' && localStorage.getItem('holt.copilotModel')) || 'auto',
-  uiMode: (typeof localStorage !== 'undefined' && localStorage.getItem('holt.uiMode')) || 'factory',
+  uiMode: (typeof localStorage !== 'undefined' && localStorage.getItem('holt.uiMode')) || 'simple',
   previewOpen: false,
   previewUrl: '',
   previewViewport: 'desktop',
@@ -1132,9 +1132,22 @@ function renderFactory() {
       <div class="muted" style="font-size:11.5px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(snippet)}</div>
     </div>`;
   })() : '';
+  const pendingApproval = projectNeeds().find(n => ['kickoff', 'direction', 'ideas'].includes(n.kind));
+  const nextStepBar = (!phaseCelebration && !activePrepRun && pendingApproval)
+    ? `<div class="next-step-bar">
+        <span><strong style="color:var(--ink)">Next step:</strong> ${pendingApproval.kind === 'kickoff' ? 'Your build plan is ready for review.' : pendingApproval.kind === 'direction' ? 'Approve your project direction to start building.' : 'New feature ideas are waiting for your review.'}</span>
+        <button type="button" class="primary small" data-view="next">Review &amp; approve →</button>
+      </div>`
+    : (!phaseCelebration && !activePrepRun && isPaused() && remainingItems.length > 0)
+      ? `<div class="next-step-bar">
+          <span><strong style="color:var(--ink)">Paused:</strong> ${remainingItems.length} feature${remainingItems.length === 1 ? '' : 's'} waiting to build.</span>
+          <button type="button" class="primary small" data-action="toggle-project">${icon('play')} Resume building</button>
+        </div>`
+      : '';
   return topBar
     + launchpadBanner
     + phaseCelebration
+    + nextStepBar
     + `<div class="factory-layout ${state.previewOpen ? 'preview-open' : (state.railOpen ? '' : 'rail-collapsed')}">
         <section class="workspace">
           ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
@@ -1143,8 +1156,8 @@ function renderFactory() {
           <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
             <button type="button" class="chat-row copilot-row ${isCopilot ? 'active' : ''}" data-feature="__copilot__" style="border-bottom:0">
               <span class="agent-avatar brain" style="width:26px;height:26px;flex-shrink:0">${mark}</span>
-              <span class="chat-row-body"><strong>Project Copilot</strong><small>${copilotActive ? 'Thinking…' : 'Whole project control'}</small></span>
-              <span class="mono muted" style="font-size:10px">⌘/</span>
+              <span class="chat-row-body"><strong>Project Chat</strong><small>${copilotActive ? 'Working on your request…' : 'Ask about this app · add or fix'}</small></span>
+              <span class="mono muted" style="font-size:10px">${copilotActive ? '<span class="dot blue live"></span>' : '⌘/'}</span>
             </button>
           </section>
           <section class="panel chat-list">
@@ -1283,7 +1296,8 @@ function renderCopilotThread() {
   return `<div class="panel">
     <div class="work-head">
       ${icon('spark')}
-      <strong>Project Copilot</strong>
+      <strong>Project Chat</strong>
+      <span class="muted" style="font-size:11px;margin-left:4px">· Copilot</span>
       <span class="spacer"></span>
       <button type="button" class="small ghost" data-action="open-in-command" title="Open this project in full-screen Command chat">Command ↗</button>
       ${turns.length ? `<button type="button" class="small ghost" data-action="clear-copilot">Clear</button>` : ''}
@@ -1484,11 +1498,11 @@ function renderThread(f) {
       </div>
     </div>
     <form class="composer" id="composer">
-      <label class="sr-only" for="composer-text">Iterate on this feature</label>
+      <label class="sr-only" for="composer-text">Request a change to this feature</label>
       ${state.composerAttachments.length ? `<div class="attach-chips">${state.composerAttachments.map((at, idx) => `<span class="attach-chip"><span>🖼 ${esc(at.name)}</span><button type="button" data-action="remove-attachment" data-target="composer" data-idx="${idx}">×</button></span>`).join('')}</div>` : ''}
-      <textarea id="composer-text" name="message" placeholder="${activeBuildRun ? `Steer live build #${activeBuildRun.id} mid-flight…` : `Give feedback on ${f.id} to iterate → v${itemVersion(f) + 1} (paste screenshot with ⌘V)…`}" required>${esc(state.composerDraft)}</textarea>
+      <textarea id="composer-text" name="message" placeholder="${activeBuildRun ? (state.uiMode === 'simple' ? 'Send a live note while this builds…' : `Steer live build #${activeBuildRun.id} mid-flight…`) : (state.uiMode === 'simple' ? `Ask for a tweak to ${esc(f.title)} (paste screenshot with ⌘V)…` : `Give feedback on ${f.id} to iterate → v${itemVersion(f) + 1} (paste screenshot with ⌘V)…`)}" required>${esc(state.composerDraft)}</textarea>
       <div class="composer-bottom">
-        <span class="tag blue">${icon('code')} ${activeBuildRun ? 'Steer live' : `Iterate → v${itemVersion(f) + 1}`}</span>
+        <span class="tag blue">${icon('code')} ${activeBuildRun ? (state.uiMode === 'simple' ? 'Live note' : 'Steer live') : (state.uiMode === 'simple' ? 'Tweak feature' : `Iterate → v${itemVersion(f) + 1}`)}</span>
         <button type="button" class="ghost" data-action="pick-attachment" data-target="composer" title="Attach screenshot">📎 Add screenshot</button>
         <button type="submit" class="primary inline">Send ${icon('arrow')}</button>
       </div>
@@ -2496,9 +2510,9 @@ function renderModels() {
   const hiddenStageCount = allEntries.filter(x => x.hidden).length;
   const connectedNames = Object.keys(agents);
   const unconnected = PRESETS.filter(p => !agents[p.name]);
+  const simple = state.uiMode === 'simple';
 
-  return pageHead('Models', 'Connect your CLI subscriptions and API models, then click to assign each stage — hide image/audio-only models from coding stages any time.', `<button type="button" class="subtle small inline" data-action="filter-stage-models">Stage visibility${hiddenStageCount ? ` (${hiddenStageCount} hidden)` : ''}</button><button type="button" class="subtle small inline" data-action="probe-models">${icon('refresh')} Check status</button><button type="button" class="primary small inline" data-action="provider-modal">${icon('plus')} Add API provider</button>`)
-    + `<div class="role-grid">${[
+  const stageGridHtml = `<div class="role-grid">${[
         ['kickoff', 'Kickoff & Blueprint', 'Proposes features, phases, architecture blueprint & UI design spec.', 'plan'],
         ['plan', 'Planner', 'Scopes each feature into concrete implementation steps.', null],
         ['ui_build', 'UI Builder', 'Builds UI shells, layouts, CSS & visual revamps (pick a frontier model for polish).', 'build'],
@@ -2509,8 +2523,6 @@ function renderModels() {
         const validWorkerSet = new Set(enabled);
         const explicit = Array.isArray(state.routes?.[stage]) && state.routes[stage].length ? state.routes[stage] : null;
         const rawEffective = explicit || (fallbackStage && Array.isArray(state.routes?.[fallbackStage]) && state.routes[fallbackStage].length ? state.routes[fallbackStage] : [routeModel(fallbackStage || stage)]);
-        // Filter out stale bare gateway names (e.g. `deepseek-v4-1` after it expanded into `gateway:model` entries)
-        // so the real `#1` model always shows cleanly.
         const chain = rawEffective.map(x => String(x || '').trim()).filter(x => x && (validWorkerSet.size === 0 || validWorkerSet.has(x)));
         const shownChain = chain.length ? chain : (enabled.length ? [] : rawEffective.map(x => String(x || '').trim()).filter(Boolean));
         return `<section class="panel role">
@@ -2524,7 +2536,17 @@ function renderModels() {
             return `<button type="button" class="role-pill ${sel ? 'selected' : ''}" style="--mc:${mc}" aria-pressed="${sel}" title="${esc(n)}" data-pick-stage="${stage}" data-pick-model="${esc(n)}">${sel ? `<span class="role-rank" style="background:${mc};color:#111">#${idx + 1}</span>` : `<span class="model-swatch" style="background:${mc}"></span>`}${esc(label)}</button>`;
           }).join('') : '<span class="muted mono">Enable a model below</span>'}</div>
         </section>`;
-      }).join('')}</div>
+      }).join('')}</div>`;
+
+  return pageHead(
+    'Models',
+    'Connect your AI subscriptions or API keys. Click Auto-assign to let Holt pick the best model for each job, or customize stages below.',
+    `${enabled.length ? `<button type="button" class="subtle small inline" data-action="auto-assign-models" title="Automatically assign your smartest model to planning/UI/review and fastest workhorse to coding">${icon('spark')} Auto-assign</button>` : ''}<button type="button" class="subtle small inline" data-action="filter-stage-models">Stage visibility${hiddenStageCount ? ` (${hiddenStageCount} hidden)` : ''}</button><button type="button" class="subtle small inline" data-action="probe-models">${icon('refresh')} Check status</button><button type="button" class="primary small inline" data-action="provider-modal">${icon('plus')} Add API provider</button>`
+  )
+    + (simple
+        ? `<details class="stage-grid-disclosure" data-details-key="models-stage-grid"><summary><span><span class="disclosure-caret">▸</span>Customize model per stage <span class="muted" style="font-weight:400;margin-left:6px">(Kickoff, Planner, UI Builder, Code Builder, Reviewer, Critic)</span></span><span class="mono muted" style="font-size:10.5px">${esc(modelDisplayName(routeModel('plan')))} · ${esc(modelDisplayName(routeModel('build')))}</span></summary>${stageGridHtml}</details>`
+        : stageGridHtml)
+    + `
       <div class="between" style="margin-bottom:14px"><h2 style="font-size:14px">Your connected models</h2><button type="button" class="textbtn small" data-view="routing">Manage routing & limits ↗</button></div>
       <section class="panel">${connectedNames.map(name => {
         const a = agents[name];
@@ -2571,75 +2593,77 @@ function renderSettings() {
   const nf = state.config?.notifications || { enabled: true };
   const nfLabel = nf.enabled === false ? 'Muted' : (nf.quiet_start_hour != null && nf.quiet_end_hour != null ? `Quiet ${nf.quiet_start_hour}:00–${nf.quiet_end_hour}:00` : 'Active');
 
-  return pageHead('Settings', 'Configure appearance, media APIs, system diagnostics, settings backups, and app updates.', '')
-    + `<div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Appearance</h2><span class="mono muted" style="font-size:11px">Theme &amp; blur</span></div>
+  return pageHead('Settings', 'Customize how Holt looks, stays updated, alerts you, and handles voice or images.', '')
+    + `<div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">General</h2><span class="mono muted" style="font-size:11px">Appearance, updates &amp; alerts</span></div>
       <section class="panel" style="margin-bottom:22px">
         <div class="model-row">
           <span class="letter">A</span>
-          <div><strong>Smoked-Stone Theme</strong><small>Greek temple dusk wallpaper, presets, custom image upload, panel blur, right main area blur, and glass tint.</small></div>
+          <div><strong>Appearance</strong><small>Wallpaper background, presets, glass blur, and tint.</small></div>
           <span class="mono quiet">${esc(getAppearanceLabel())}</span>
           <span class="mono muted">UI</span>
           <div class="model-actions"><button type="button" class="small subtle" data-action="configure-appearance">Customize</button></div>
         </div>
+        <div class="model-row">
+          <span class="letter">U</span>
+          <div><strong>Updates</strong><small>${state.updatingApp ? esc(state.updateProgressText || 'Downloading & installing update…') : (state.updateInfo?.update_available ? (state.updateInfo?.note ? esc(state.updateInfo.note) : `Version ${esc(state.updateInfo.latest)} is available on GitHub.`) : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check for new Holt releases and update in one click.'))}</small></div>
+          <span class="mono ${state.updatingApp ? 'blue' : (state.updateInfo?.update_available ? 'amber' : 'muted')}">${state.updatingApp ? 'Updating…' : (state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.2.5')}`)}</span>
+          <span class="mono muted">APP</span>
+          <div class="model-actions">${state.updatingApp ? `<button type="button" class="small subtle" disabled>Updating…</button><button type="button" class="small ghost" data-action="open-update-url">Release ↗</button>` : (state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="${state.updateInfo?.can_self_update ? 'apply-update' : 'open-update-url'}">${state.updateInfo?.can_self_update ? 'Update now' : 'Download ↗'}</button><button type="button" class="small ghost" data-action="open-update-url" title="Open GitHub Release page">↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`)}</div>
+        </div>
+        <div class="model-row">
+          <span class="letter">N</span>
+          <div><strong>Notifications</strong><small>Desktop alerts when a phase finishes or Holt needs your input, plus Quiet Hours.</small></div>
+          <span class="mono quiet">${esc(nfLabel)}</span>
+          <span class="mono muted">ALT</span>
+          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-notifications">Configure</button></div>
+        </div>
       </section>
-      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Voice &amp; Image APIs</h2><span class="mono muted" style="font-size:11px">Optional media backends</span></div>
+      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Voice &amp; Images (Optional)</h2><span class="mono muted" style="font-size:11px">Dictation &amp; generated artwork</span></div>
       <section class="panel" style="margin-bottom:22px">
         <div class="model-row">
           <span class="letter">V</span>
-          <div><strong>Voice Dictation</strong><small>Adds an API mic button to every chatbox (Whisper-compatible <code>/audio/transcriptions</code>).</small></div>
+          <div><strong>Voice Dictation</strong><small>Speak into any chatbox using a mic button powered by your speech API.</small></div>
           <span class="mono ${vc.enabled ? 'quiet' : 'muted'}">${esc(vcLabel)}</span>
           <span class="mono muted">API</span>
           <div class="model-actions"><button type="button" class="small subtle" data-action="configure-voice">${vc.enabled ? 'Configure' : 'Connect'}</button></div>
         </div>
         <div class="model-row">
           <span class="letter">I</span>
-          <div><strong>Image Generation</strong><small>Used by <code>generate_image</code> for hero art, wallpapers &amp; illustrations.</small></div>
+          <div><strong>Image Generation</strong><small>Generates hero artwork, illustrations, and visual assets for your apps.</small></div>
           <span class="mono ${igApi ? 'quiet' : 'muted'}">${esc(igLabel)}</span>
           <span class="mono muted">${igApi ? 'API' : 'CLI'}</span>
           <div class="model-actions"><button type="button" class="small subtle" data-action="configure-image-gen">Configure</button></div>
         </div>
       </section>
-      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">Safety, Budget &amp; Notifications</h2><span class="mono muted" style="font-size:11px">Guardrails &amp; alerts</span></div>
-      <section class="panel" style="margin-bottom:22px">
-        <div class="model-row">
-          <span class="letter">S</span>
-          <div><strong>Safety &amp; Guardrails</strong><small>Block destructive worker commands (<code>rm -rf ~</code>, force-push, SSH/AWS reads) and optional macOS <code>sandbox-exec</code> confinement.</small></div>
-          <span class="mono quiet">${esc(sfLabel)}</span>
-          <span class="mono muted">SEC</span>
-          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-safety">Configure</button></div>
+      <details class="settings-advanced-disclosure" data-details-key="settings-advanced">
+        <summary>
+          <span><span class="disclosure-caret">▸</span>Advanced &amp; Developer Controls <span class="muted" style="font-weight:400;margin-left:6px">Safety guardrails, spend limits, system health &amp; backups</span></span>
+          <span class="mono muted" style="font-size:10.5px">${esc(sfLabel)}</span>
+        </summary>
+        <div>
+          <div class="model-row">
+            <span class="letter">S</span>
+            <div><strong>Safety &amp; Guardrails</strong><small>Block destructive commands and optionally confine build workers on macOS.</small></div>
+            <span class="mono quiet">${esc(sfLabel)}</span>
+            <span class="mono muted">SEC</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-safety">Configure</button></div>
+          </div>
+          <div class="model-row">
+            <span class="letter">B</span>
+            <div><strong>Spend &amp; Circuit Breaker</strong><small>Set a daily spend cap and auto-pause if consecutive runs fail.</small></div>
+            <span class="mono quiet">${esc(limLabel)}</span>
+            <span class="mono muted">CAP</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="configure-budget">Configure</button></div>
+          </div>
+          <div class="model-row">
+            <span class="letter">D</span>
+            <div><strong>System Doctor &amp; Backup</strong><small>Check installed tools, clean up disk space, and export or restore settings.</small></div>
+            <span class="mono muted">Preflight</span>
+            <span class="mono muted">SYS</span>
+            <div class="model-actions"><button type="button" class="small subtle" data-action="open-doctor">Run checks</button></div>
+          </div>
         </div>
-        <div class="model-row">
-          <span class="letter">B</span>
-          <div><strong>Spend &amp; Circuit Breaker</strong><small>Set a daily USD spend cap and auto-pause threshold after consecutive failed runs.</small></div>
-          <span class="mono quiet">${esc(limLabel)}</span>
-          <span class="mono muted">CAP</span>
-          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-budget">Configure</button></div>
-        </div>
-        <div class="model-row">
-          <span class="letter">N</span>
-          <div><strong>Notifications</strong><small>Choose which events trigger desktop notifications and configure Quiet Hours.</small></div>
-          <span class="mono quiet">${esc(nfLabel)}</span>
-          <span class="mono muted">ALT</span>
-          <div class="model-actions"><button type="button" class="small subtle" data-action="configure-notifications">Configure</button></div>
-        </div>
-      </section>
-      <div class="between" style="margin-bottom:12px"><h2 style="font-size:14px">System &amp; Updates</h2><span class="mono muted" style="font-size:11px">Health, backup &amp; releases</span></div>
-      <section class="panel">
-        <div class="model-row">
-          <span class="letter">D</span>
-          <div><strong>System Doctor &amp; Backup</strong><small>Check git, CLIs, models &amp; disk health; export sanitized diagnostics or backup/restore settings (keys excluded).</small></div>
-          <span class="mono muted">Preflight</span>
-          <span class="mono muted">SYS</span>
-          <div class="model-actions"><button type="button" class="small subtle" data-action="open-doctor">Run checks</button></div>
-        </div>
-        <div class="model-row">
-          <span class="letter">U</span>
-          <div><strong>Updates</strong><small>${state.updatingApp ? esc(state.updateProgressText || 'Downloading & installing update…') : (state.updateInfo?.update_available ? (state.updateInfo?.note ? esc(state.updateInfo.note) : `Version ${esc(state.updateInfo.latest)} is available on GitHub.`) : (state.updateInfo?.note ? esc(state.updateInfo.note) : 'Check GitHub for newer commits or releases and update in one click.'))}</small></div>
-          <span class="mono ${state.updatingApp ? 'blue' : (state.updateInfo?.update_available ? 'amber' : 'muted')}">${state.updatingApp ? 'Updating…' : (state.updateInfo?.update_available ? `${esc(state.updateInfo.latest)} available` : `v${esc(state.updateInfo?.current || '0.2.3')}`)}</span>
-          <span class="mono muted">APP</span>
-          <div class="model-actions">${state.updatingApp ? `<button type="button" class="small subtle" disabled>Updating…</button><button type="button" class="small ghost" data-action="open-update-url">Release ↗</button>` : (state.updateInfo?.update_available ? `<button type="button" class="small primary" data-action="${state.updateInfo?.can_self_update ? 'apply-update' : 'open-update-url'}">${state.updateInfo?.can_self_update ? 'Update now' : 'Download ↗'}</button><button type="button" class="small ghost" data-action="open-update-url" title="Open GitHub Release page">↗</button>` : `<button type="button" class="small subtle" data-action="check-update">Check updates</button>`)}</div>
-        </div>
-      </section>`;
+      </details>`;
 }
 
 function renderRoutingMap(activeRuns = [], demoMode = false, selectedStage = 'build') {
@@ -4964,6 +4988,46 @@ async function handleAction(el) {
   } else if (a === 'dismiss-phase-banner') {
     if (d.key) state.dismissedPhaseBanner[d.key] = true;
     render(true);
+  } else if (a === 'auto-assign-models') {
+    const coding = enabledAgents();
+    if (!coding.length) {
+      toast('Connect at least one coding model first.');
+      return;
+    }
+    const scoreFrontier = (id) => {
+      const s = id.toLowerCase();
+      if (s === 'antigravity' || s.includes('opus') || s.includes('gpt-5') || s.includes('o3')) return 100;
+      if (s === 'codex' || s === 'claude' || s.includes('sonnet') || s.includes('gemini-2.5-pro') || s.includes('gemini-3') || s.includes('muse') || s.includes('glm-5')) return 85;
+      if (s.includes('flash') || s.includes('mini') || s.includes('haiku') || s.includes('nano')) return 40;
+      return 65;
+    };
+    const scoreWorkhorse = (id) => {
+      const s = id.toLowerCase();
+      if (s.includes('deepseek') || s.includes('flash') || s.includes('coder') || s.includes('qwen')) return 95;
+      if (s === 'codex' || s.includes('mini') || s.includes('sonnet')) return 80;
+      return 60;
+    };
+    const byFrontier = [...coding].sort((a, b) => scoreFrontier(b) - scoreFrontier(a));
+    const byWorkhorse = [...coding].sort((a, b) => scoreWorkhorse(b) - scoreWorkhorse(a));
+    const frontierChain = byFrontier.slice(0, 3);
+    const workhorseChain = byWorkhorse.slice(0, 3);
+    if (!state.project) {
+      toast(`Recommended pairing: ${modelDisplayName(frontierChain[0])} (Plan/UI) + ${modelDisplayName(workhorseChain[0])} (Build). Add a project to apply.`);
+      return;
+    }
+    const assignments = [
+      ['kickoff', frontierChain],
+      ['plan', frontierChain],
+      ['ui_build', frontierChain],
+      ['build', workhorseChain],
+      ['review', frontierChain],
+      ['research', frontierChain],
+    ];
+    for (const [stage, models] of assignments) {
+      await api('set_project_route', { project: state.project, stage, models });
+    }
+    await refresh(true, true);
+    toast(`Auto-assigned: ${modelDisplayName(frontierChain[0])} for Plan/UI/Review · ${modelDisplayName(workhorseChain[0])} for Code Builder.`);
   } else if (a === 'filter-stage-models') {
     const entries = allConnectedModelEntries();
     const ig = state.config?.image_gen || {};

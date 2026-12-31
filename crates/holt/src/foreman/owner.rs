@@ -19,6 +19,36 @@ pub fn clean_main(repo: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+/// Checks that the repo is on the target branch and `.factory/` itself has no uncommitted conflicts.
+/// Used for `.factory/`-only metadata commits (`create_and_build`, `save_memory`, `plan`, etc.) so
+/// untracked runtime files created while previewing the user's app (e.g. `data/ledger-db.json`) never
+/// block Copilot or planning stages.
+pub fn clean_factory_main(repo: &Path) -> Result<()> {
+    let target = crate::config::target_branch(repo);
+    ensure!(
+        git::git(repo, &["branch", "--show-current"])?.trim() == target,
+        "project must be on {target}"
+    );
+    let factory_dirty = git::git_env(
+        repo,
+        &[
+            "-c",
+            "core.excludesFile=/dev/null",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            ".factory",
+        ],
+        &[("GIT_OPTIONAL_LOCKS", "0")],
+    )?;
+    ensure!(
+        factory_dirty.trim().is_empty(),
+        "commit or stash uncommitted .factory changes first"
+    );
+    Ok(())
+}
 pub fn take(core: &Foreman, project: &str, id: &str, step: Option<u32>, owner: bool) -> Result<()> {
     let lock = core.repo_lock(project)?;
     let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;

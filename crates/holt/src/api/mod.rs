@@ -2323,7 +2323,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             ensure!(!note.is_empty(), "revamp instructions cannot be empty");
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let dir_path = path.join(".factory/direction.md");
             let current_dir = std::fs::read_to_string(&dir_path)?;
             let updated_dir = if let Some(idx) = current_dir.find("## Never") {
@@ -2452,7 +2452,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let (name, path) = project(core, p)?;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let mut created = None;
             match method {
                 "new_item" => {
@@ -3792,7 +3792,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let source = p["source"].as_str().unwrap_or("owner");
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             config::append_project_memory(&path, source, note)?;
             let _ = foreman::run::commit(
                 &path,
@@ -4221,7 +4221,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let (name, path) = project(core, p)?;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let config_path = path.join(config::PATH);
             let raw = std::fs::read_to_string(&config_path)?;
             let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw)?;
@@ -4536,7 +4536,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             ensure!(!note.is_empty(), "tweak instruction cannot be empty");
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let records_list = records::item::load(&path)?;
             let (item_path, mut item) = records_list
                 .into_iter()
@@ -7407,7 +7407,7 @@ fn execute_assistant_action(
             let proj_path = core.store()?.project_path(&p)?;
             let lock = core.repo_lock(&p)?;
             let _g = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&proj_path)?;
+            foreman::owner::clean_factory_main(&proj_path)?;
             records::write_atomic(&proj_path.join(".factory/direction.md"), content)?;
             if approve {
                 core.store()?.db.execute(
@@ -7438,7 +7438,7 @@ fn execute_assistant_action(
             let proj_path = core.store()?.project_path(&p)?;
             let lock = core.repo_lock(&p)?;
             let _g = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&proj_path)?;
+            foreman::owner::clean_factory_main(&proj_path)?;
             records::write_atomic(&proj_path.join(".factory/brief.md"), content)?;
             let _ = foreman::run::commit(
                 &proj_path,
