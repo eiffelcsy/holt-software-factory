@@ -11,18 +11,16 @@
 <div class="app">
   <aside class="sidebar" aria-label="Main navigation">
     <div class="brand" data-tauri-drag-region>
-      <span data-icon="holt"></span>holt<span class="spacer"></span><small>FACTORY</small>
+      <span data-icon="holt"></span>holt<span class="spacer"></span>
+      <button type="button" class="command-icon-btn" id="command-launch-btn" data-view="assistant" title="Command · Cross-project chat (⌘1)" aria-label="Open Command chat">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M9 10l2 1.5L9 13"/><line x1="13" y1="13" x2="16" y2="13"/></svg>
+      </button>
       <button type="button" class="iconbtn ghost mobile-close" data-action="menu" aria-label="Close navigation">×</button>
     </div>
     <button type="button" class="project" id="project-btn" data-action="project">
       <span class="project-icon" id="project-icon">h.</span>
       <span class="project-meta"><strong id="project-name">No project</strong><small id="project-sub">Select or add a project</small></span>
       <span class="project-caret muted">⌄</span>
-    </button>
-    <button type="button" class="command-launch-btn" id="command-launch-btn" data-view="assistant">
-      <span class="command-launch-icon" data-icon="holt"></span>
-      <span class="project-meta"><strong>Command</strong><small>Cross-project chat</small></span>
-      <span class="project-caret muted">→</span>
     </button>
     <nav id="main-nav" aria-label="Workspace"></nav>
     <div class="navlabel" id="project-nav-label">Project</div>

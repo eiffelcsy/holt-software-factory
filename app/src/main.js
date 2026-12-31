@@ -637,6 +637,12 @@ function renderNav() {
   }
   if ($('#project-nav-label')) $('#project-nav-label').hidden = simple;
   if ($('#resource-nav-label')) $('#resource-nav-label').hidden = simple;
+  const cmdBtn = $('#command-launch-btn');
+  if (cmdBtn) {
+    cmdBtn.classList?.toggle?.('active', state.view === 'assistant');
+    if (state.view === 'assistant') cmdBtn.setAttribute?.('aria-current', 'page');
+    else cmdBtn.removeAttribute?.('aria-current');
+  }
   const seg = $('#ui-mode-seg');
   if (seg && seg.querySelectorAll) {
     seg.querySelectorAll('button[data-mode]').forEach(btn => {
@@ -3647,7 +3653,7 @@ function renderEndpointModelsUI(container, allowPick = false) {
     container.querySelectorAll('[data-ep-use]').forEach(btn => {
       btn.addEventListener('click', () => {
         const picked = btn.dataset.epUse;
-        const form = $('#provider-form');
+        const form = $('#provider-form') || $('#onboard-api-form');
         if (!form) return;
         const modelInput = form.querySelector('input[name="model"]');
         const nameInput = form.querySelector('input[name="name"]');
@@ -5787,10 +5793,11 @@ function showOnboardingModal(step = 1) {
         </div>
         <div class="flex" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
           <label class="field" style="flex:1;min-width:180px;margin-bottom:0"><span>API key <span class="muted">(optional for Ollama/LM Studio)</span></span><input name="api_key" type="password" autocomplete="new-password" placeholder="sk-..."></label>
-          <button type="button" class="small subtle" id="onboard-test-btn">Test connection</button>
+          <button type="button" class="small subtle" id="onboard-test-btn">Test &amp; detect models</button>
           <button type="submit" class="primary small">Connect &amp; save</button>
         </div>
         <div id="onboard-api-status"></div>
+        <label class="field" style="margin-top:8px;margin-bottom:0"><span>Model ID <span class="muted">(optional — auto-detected from /models if left blank)</span></span><input name="model" placeholder="leave blank to auto-detect, or enter e.g. deepseek-chat"></label>
       </form>
       <div class="section-label">Or connect a local subscription CLI</div>
       <div id="onboard-cli-status" style="margin-bottom:8px"></div>
@@ -5858,6 +5865,7 @@ function showOnboardingModal(step = 1) {
   modalNode?.setAttribute?.('closedby', 'closerequest');
 
   if (activeStep === 1) {
+    endpointDiscoveryState = null;
     const form = $('#onboard-api-form');
     const statusBox = $('#onboard-api-status');
     const testBtn = $('#onboard-test-btn');
@@ -5869,7 +5877,7 @@ function showOnboardingModal(step = 1) {
         form.querySelector('input[name="name"]').value = pr.id;
         form.querySelector('input[name="base_url"]').value = pr.url;
         if (pr.local) {
-          detectEndpointModels({ base_url: pr.url, api_key: '' }, statusBox, false, testBtn);
+          detectEndpointModels({ base_url: pr.url, api_key: '' }, statusBox, true, testBtn);
         } else {
           form.querySelector('input[name="api_key"]')?.focus?.();
         }
@@ -5880,18 +5888,33 @@ function showOnboardingModal(step = 1) {
       const base_url = form.querySelector('input[name="base_url"]')?.value?.trim() || '';
       const api_key = form.querySelector('input[name="api_key"]')?.value?.trim() || '';
       if (!base_url) { toast('Pick a provider or enter a Base URL first.'); return; }
-      detectEndpointModels({ base_url, api_key }, statusBox, false, testBtn);
+      detectEndpointModels({ base_url, api_key }, statusBox, true, testBtn);
     });
     form?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const name = form.querySelector('input[name="name"]')?.value?.trim() || '';
       const base_url = form.querySelector('input[name="base_url"]')?.value?.trim() || '';
       const api_key = form.querySelector('input[name="api_key"]')?.value?.trim() || '';
+      const model = form.querySelector('input[name="model"]')?.value?.trim() || '';
       if (!name || !base_url) return;
       const subBtn = form.querySelector('button[type="submit"]');
       if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Connecting…'; }
       try {
-        await api('add_custom_model', { name, base_url, api_key, route: '0', project: state.project || '' });
+        const hiddenSet = new Set(endpointDiscoveryState?.hidden || []);
+        const enabled_models = endpointDiscoveryState
+          ? (endpointDiscoveryState.models || []).filter(m => !hiddenSet.has(m))
+          : [];
+        const hidden_models = endpointDiscoveryState ? Array.from(hiddenSet) : [];
+        await api('add_custom_model', {
+          name,
+          base_url,
+          api_key,
+          model,
+          enabled_models,
+          hidden_models,
+          route: '0',
+          project: state.project || '',
+        });
         await refresh(true, true);
         toast(`Connected ${name}!`);
         showOnboardingModal(2);

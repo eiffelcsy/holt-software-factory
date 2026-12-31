@@ -1264,7 +1264,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     .or_else(|| p["endpoint"].as_str())
                     .context("base URL is required")?,
             )?;
-            let enabled_models: Vec<String> = p["enabled_models"]
+            let mut enabled_models: Vec<String> = p["enabled_models"]
                 .as_array()
                 .map(|arr| {
                     let mut v: Vec<String> = arr
@@ -1299,25 +1299,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 })
                 .unwrap_or_default();
             let explicit_model = p["model"].as_str().unwrap_or("").trim();
-            let model = if !explicit_model.is_empty() {
-                explicit_model
-            } else if let Some(first) = enabled_models.first() {
-                first.as_str()
-            } else {
-                ""
-            };
             let raw_key = p["api_key"].as_str().unwrap_or("").trim();
             ensure!(
                 !name.is_empty() && name.len() <= 64,
                 "connection name is required"
-            );
-            ensure!(
-                !model.is_empty(),
-                "provider model ID is required (or click Detect models and check at least one)"
-            );
-            ensure!(
-                crate::keychain::safe_field(model),
-                "provider model name cannot contain spaces or quotes"
             );
             ensure!(
                 !id_preview(name).starts_with("custom-"),
@@ -1343,6 +1328,41 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 ensure!(raw_key.len() >= 8, "API key is too short");
                 raw_key
             };
+            // If the caller didn't specify a model ID or pre-checked model list (e.g. quick connect
+            // during onboarding), automatically probe /models so the user never has to type IDs manually.
+            if explicit_model.is_empty() && enabled_models.is_empty() {
+                if let Ok(models_url) = models_endpoint_url(&endpoint) {
+                    let fetched = fetch_endpoint_models(&models_url, api_key).with_context(|| {
+                        format!(
+                            "could not auto-detect models from {models_url} — enter a Model ID manually"
+                        )
+                    })?;
+                    let hidden_set: std::collections::BTreeSet<&str> =
+                        hidden_models_in.iter().map(String::as_str).collect();
+                    enabled_models = fetched
+                        .into_iter()
+                        .filter(|m| {
+                            !hidden_set.contains(m.as_str()) && crate::keychain::safe_field(m)
+                        })
+                        .collect();
+                }
+            }
+            let model_owned = if !explicit_model.is_empty() {
+                explicit_model.to_string()
+            } else if let Some(first) = enabled_models.first() {
+                first.clone()
+            } else {
+                String::new()
+            };
+            let model = model_owned.as_str();
+            ensure!(
+                !model.is_empty(),
+                "endpoint returned 0 models — enter a Model ID manually to connect"
+            );
+            ensure!(
+                crate::keychain::safe_field(model),
+                "provider model name cannot contain spaces or quotes"
+            );
             let id = id_preview(name);
             ensure!(!id.is_empty(), "connection name needs letters or numbers");
             let service = format!(

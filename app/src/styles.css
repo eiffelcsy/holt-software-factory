@@ -2712,50 +2712,43 @@ body.mode-assistant .page {
   .cx-rail { display: none; }
 }
 
-.command-launch-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
-  text-align: left;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  background: var(--panel);
-  margin-bottom: 14px;
-  overflow: hidden;
-  min-width: 0;
-  color: var(--ink);
-  cursor: pointer;
-}
-.command-launch-btn:hover {
-  border-color: var(--line);
-  background: var(--lift);
-}
-.command-launch-icon {
-  width: 28px;
-  height: 28px;
+.command-icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  min-height: 0;
   display: grid;
   place-items: center;
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 4px;
   flex: none;
-  color: var(--ink);
+  border-radius: 4px;
+  border: 1px solid rgba(229, 179, 102, 0.45);
+  background: linear-gradient(180deg, rgba(229, 179, 102, 0.18), rgba(229, 179, 102, 0.08));
+  color: #f3ca7e;
+  cursor: pointer;
+  box-shadow: 0 1px 8px rgba(229, 179, 102, 0.14), inset 0 1px 0 rgba(255, 232, 185, 0.14);
+  -webkit-app-region: no-drag;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
-.command-launch-icon .holt-mark {
+.command-icon-btn:hover {
+  border-color: rgba(243, 202, 126, 0.78);
+  background: linear-gradient(180deg, rgba(229, 179, 102, 0.28), rgba(229, 179, 102, 0.14));
+  color: #fff2d4;
+  box-shadow: 0 2px 12px rgba(229, 179, 102, 0.26), inset 0 1px 0 rgba(255, 240, 205, 0.22);
+  transform: translateY(-0.5px);
+}
+.command-icon-btn:active {
+  transform: translateY(0);
+}
+.command-icon-btn.active {
+  border-color: #e5b366;
+  background: linear-gradient(180deg, rgba(229, 179, 102, 0.34), rgba(229, 179, 102, 0.18));
+  color: #fff6e0;
+  box-shadow: 0 0 0 1px rgba(229, 179, 102, 0.35), 0 2px 14px rgba(229, 179, 102, 0.32);
+}
+.command-icon-btn svg {
   width: 15px;
   height: 15px;
-}
-.command-launch-btn strong {
   display: block;
-  font-size: 12.5px;
-  font-weight: 550;
-}
-.command-launch-btn small {
-  display: block;
-  font-size: 10px;
-  color: var(--muted);
 }
 
 .cx-rail {
