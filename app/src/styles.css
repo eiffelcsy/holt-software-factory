@@ -2696,6 +2696,9 @@ body.mode-assistant .shell::before {
 }
 body.mode-assistant .page {
   padding: 0 !important;
+  margin: 0 !important;
+  max-width: none !important;
+  width: 100% !important;
   height: 100vh;
   overflow: hidden;
 }
@@ -2793,7 +2796,7 @@ body.mode-assistant .page {
   backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(112%);
   border-right: 1px solid var(--rule);
-  padding: 42px 16px 16px;
+  padding: 38px 12px 14px;
 }
 .cx-rail-top {
   display: flex;

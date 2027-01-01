@@ -5206,18 +5206,28 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "assistant_history" => {
             let mut threads = load_assistant_threads(&core.home);
             let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
+            let req_proj = p["project"].as_str().map(str::trim);
             let active_idx = req_id
                 .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
-                .unwrap_or(0);
-            let active_id = threads[active_idx]["id"]
-                .as_str()
-                .unwrap_or("default")
-                .to_string();
-            let messages = threads[active_idx]["messages"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let snapshot = assistant_context_snapshot(core, p["project"].as_str());
+                .or_else(|| {
+                    req_proj.and_then(|proj| {
+                        threads
+                            .iter()
+                            .position(|t| t["project"].as_str().unwrap_or("") == proj)
+                    })
+                });
+            let (active_id, messages) = if let Some(idx) = active_idx {
+                (
+                    threads[idx]["id"].as_str().unwrap_or("default").to_string(),
+                    threads[idx]["messages"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            } else {
+                (String::new(), Vec::new())
+            };
+            let snapshot = assistant_context_snapshot(core, req_proj.filter(|s| !s.is_empty()));
             let summaries = summarize_assistant_threads(&mut threads);
             Ok(json!({
                 "threads": summaries,
@@ -5240,11 +5250,13 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("New conversation");
+            let proj = p["project"].as_str().map(str::trim).unwrap_or("");
             threads.insert(
                 0,
                 json!({
                     "id": id,
                     "title": title,
+                    "project": proj,
                     "updated_at": crate::state::now(),
                     "messages": [],
                 }),
@@ -5256,17 +5268,37 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         }
         "assistant_delete_thread" => {
             let target_id = required(p, "thread_id")?;
+            let req_proj = p["project"].as_str().map(str::trim);
             let mut threads = load_assistant_threads(&core.home);
             threads.retain(|t| t["id"].as_str() != Some(target_id));
             if threads.is_empty() {
                 threads.push(new_empty_assistant_thread());
             }
             save_assistant_threads(&core.home, &threads)?;
-            let active_id = threads[0]["id"].as_str().unwrap_or("default").to_string();
-            let messages = threads[0]["messages"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let next_idx = req_proj.and_then(|proj| {
+                threads
+                    .iter()
+                    .position(|t| t["project"].as_str().unwrap_or("") == proj)
+            });
+            let (active_id, messages) = if let Some(idx) = next_idx {
+                (
+                    threads[idx]["id"].as_str().unwrap_or("default").to_string(),
+                    threads[idx]["messages"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            } else if req_proj.is_some() {
+                (String::new(), Vec::new())
+            } else {
+                (
+                    threads[0]["id"].as_str().unwrap_or("default").to_string(),
+                    threads[0]["messages"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            };
             let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
             Ok(json!({ "threads": summaries, "active_thread": active_id, "messages": messages }))
@@ -5425,9 +5457,33 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .to_string();
             let mut threads = load_assistant_threads(&core.home);
             let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
-            let idx = req_id
-                .and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
-                .unwrap_or(0);
+            let idx = if let Some(found) =
+                req_id.and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
+            {
+                found
+            } else {
+                // No explicit thread ID selected yet for this scope: create a dedicated new thread
+                // tagged to `active_project` so separate projects never overwrite each other's chats.
+                let new_id = format!(
+                    "chat-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+                let short: String = question.chars().take(44).collect();
+                threads.insert(
+                    0,
+                    json!({
+                        "id": new_id,
+                        "title": short,
+                        "project": active_project.as_deref().unwrap_or(""),
+                        "updated_at": crate::state::now(),
+                        "messages": [],
+                    }),
+                );
+                0
+            };
             let thread_id = threads[idx]["id"].as_str().unwrap_or("default").to_string();
             let mut messages = threads[idx]["messages"]
                 .as_array()
