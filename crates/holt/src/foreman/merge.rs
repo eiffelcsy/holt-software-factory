@@ -347,6 +347,7 @@ pub(super) fn finish(
         std::fs::remove_file(repo.join(&log))?;
     }
     crate::views::run(repo, false)?;
+    let _ = crate::codebase_map::write(repo);
     run::commit(
         repo,
         &format!("Finish {}/{}", r.item, r.step),
@@ -432,6 +433,30 @@ pub(super) fn finish(
                     &format!("🎉 {} — Phase complete!", r.project),
                     &msg,
                 );
+                // Auto-evolve Living Blueprint, UI Spec & Direction after a multi-feature phase finishes
+                // so the project's docs and north star mature automatically with the codebase.
+                if shipped_count >= 2 {
+                    let already_evolving = core
+                        .store()
+                        .and_then(|s| s.runs(true))
+                        .map(|rs| {
+                            rs.iter()
+                                .any(|run| run.project == r.project && run.stage == "evolve")
+                        })
+                        .unwrap_or(false);
+                    if !already_evolving {
+                        let _ = super::stage::enqueue(
+                            core,
+                            &r.project,
+                            "@evolve",
+                            "evolve",
+                            &serde_json::json!({
+                                "reason": format!("Phase completed ({shipped_count} shipped features)"),
+                                "shipped_count": shipped_count
+                            }),
+                        );
+                    }
+                }
                 // Instant Auto Next Wave: if auto-research is enabled, immediately propose next wave.
                 if let Ok(cfg) = crate::config::ProjectConfig::load(repo) {
                     if cfg.research.is_some() {

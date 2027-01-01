@@ -9,6 +9,7 @@ pub const PATH: &str = ".factory/config.yaml";
 pub const WORKFLOW_PROMPT_PATH: &str = ".factory/workflow.md";
 pub const BLUEPRINT_PATH: &str = ".factory/blueprint.md";
 pub const UI_SPEC_PATH: &str = ".factory/ui-spec.md";
+pub const CODEBASE_MAP_PATH: &str = ".factory/codebase-map.md";
 pub const MEMORY_PATH: &str = ".factory/memory.md";
 pub const GLOBAL_MEMORY_FILE: &str = "memory.md";
 pub const SKILLS_DIR: &str = "skills";

@@ -6,6 +6,7 @@ pub const BUILD_ID: &str = env!("HOLT_BUILD_ID");
 pub mod adapter;
 pub mod api;
 pub mod check;
+pub mod codebase_map;
 pub mod config;
 pub mod foreman;
 pub mod git;

@@ -1100,7 +1100,7 @@ function renderFactory() {
 
   const visibleItems = state.items.filter(i => !['parked', 'dropped'].includes(i.status));
   const activePrepRun = projectRuns().find(r =>
-    ['kickoff', 'blueprint', 'direction'].includes(r.stage) &&
+    ['kickoff', 'blueprint', 'direction', 'evolve'].includes(r.stage) &&
     ['queued', 'starting', 'running', 'checking'].includes(r.status)
   );
   const shippedItems = visibleItems.filter(i => ['built', 'shipped', 'done'].includes(i.status));
@@ -1126,7 +1126,7 @@ function renderFactory() {
   const prepBanner = activePrepRun ? (() => {
     const latestEv = (state.telemetry?.events || []).find(ev => ev.run === activePrepRun.id && ev.detail);
     const snippet = latestEv ? String(latestEv.detail).replace(/^\[(think|tool:[^\]]+)\]\s*/, '').slice(0, 120) : (activePrepRun.summary || 'Thinking…');
-    const title = activePrepRun.stage === 'kickoff' ? 'Designing Kickoff Proposal' : activePrepRun.stage === 'blueprint' ? 'Writing Architecture Blueprint & UI Spec' : 'Drafting Direction';
+    const title = activePrepRun.stage === 'kickoff' ? 'Designing Kickoff Proposal' : activePrepRun.stage === 'blueprint' ? 'Writing Architecture Blueprint & UI Spec' : activePrepRun.stage === 'evolve' ? 'Evolving Living Blueprint, UI Spec & Direction' : 'Drafting Direction';
     return `<div class="panel pad" style="margin-bottom:10px;border-left:3px solid var(--blue);flex:none">
       <div class="between" style="gap:10px;align-items:center">
         <span class="inline mono blue" style="font-size:11.5px"><span class="dot blue live"></span><strong>${title}</strong> · ${esc(activePrepRun.agent || routeModel('plan'))} · <span data-live-since="${esc(activePrepRun.started || '')}">${fmtDur(activePrepRun.started, null)}</span></span>
@@ -2363,16 +2363,18 @@ function renderDirection() {
   const pending = projectNeeds().some(n => n.kind === 'direction');
   const bp = state.telemetry?.blueprint || '';
   const uiSpec = state.telemetry?.ui_spec || '';
+  const codebaseMap = state.telemetry?.codebase_map || '';
   const mem = state.memoryDraft ?? (state.telemetry?.memory || '');
   const gmem = state.globalMemoryDraft ?? (state.telemetry?.global_memory || '');
   const bpRunning = projectRuns().some(r => r.stage === 'blueprint' && activeRunStatus(r.status));
+  const evolveRunning = projectRuns().some(r => r.stage === 'evolve' && activeRunStatus(r.status));
   const roadmapItems = state.items.filter(i => !['parked', 'dropped'].includes(i.status));
   const uiSections = uiSpec ? parseMarkdownSections(uiSpec) : [];
   const uiHexes = uiSpec ? [...new Set((String(uiSpec).match(/#[0-9a-fA-F]{6}\b/g) || []).slice(0, 10))] : [];
   const uiLead = uiSections.find(s => /aesthetic|direction|visual|overview/i.test(s.title))?.body || uiSections[0]?.body || '';
   const uiSummary = uiLead.replace(/```[\s\S]*?```/g, '').replace(/[#*_`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 320);
 
-  return pageHead('Direction', 'The project brief, blueprint, UI spec, and learned rules guiding every run.', `<button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing…' : 'Analyze blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft brief</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
+  return pageHead('Direction', 'The project brief, living blueprint, UI spec, and learned rules guiding every run.', `<button type="button" class="small subtle inline" data-action="evolve-blueprint" ${evolveRunning ? 'disabled' : ''} title="Sync blueprint, UI spec & direction with the real shipped codebase">${icon('spark')} ${evolveRunning ? 'Evolving…' : 'Evolve blueprint'}</button><button type="button" class="small subtle inline" data-action="analyze-blueprint" ${bpRunning ? 'disabled' : ''}>${icon('spark')} ${bpRunning ? 'Analyzing…' : 'Analyze blueprint'}</button><button type="button" class="small subtle inline" data-action="draft-direction">${icon('direction')} Draft brief</button>${pending ? `<button type="button" class="small primary" data-action="approve-direction">Approve direction</button>` : ''}`)
     + `<div class="stack" style="gap:18px">
         <section class="panel pad">
           <h2>Project brief</h2>
@@ -2418,6 +2420,16 @@ function renderDirection() {
             ${renderStructuredUiSpec(uiSpec)}
           </details>
         </section>` : ''}
+        ${codebaseMap ? `<details data-details-key="dir-codebase-map" class="panel">
+          <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Living codebase map &amp; live CSS tokens <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Auto-refreshed after every merged build (.factory/codebase-map.md)</span></summary>
+          <div class="pad" style="padding-top:4px">
+            <div class="between" style="margin-bottom:8px">
+              <span class="quiet" style="font-size:11.5px">Injected into every planner, builder, and reviewer run so new waves stay on theme and avoid hot-file merge conflicts.</span>
+              <button type="button" class="copy-btn" data-action="copy-text" data-copy="${esc(codebaseMap)}">Copy</button>
+            </div>
+            <pre data-scroll-key="codebase-map-raw" class="code" style="max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(codebaseMap)}</pre>
+          </div>
+        </details>` : ''}
         <details data-details-key="dir-project-memory" class="panel">
           <summary style="padding:16px 20px;cursor:pointer;font-size:13px;font-weight:500">Project memory <span class="muted" style="font-size:11px;font-weight:400;margin-left:8px">Auto-learned rules and review catches for this repo</span></summary>
           <div class="pad" style="padding-top:4px">
@@ -4447,6 +4459,10 @@ async function handleAction(el) {
     await api(starting ? 'resume' : 'pause', starting ? { project: state.project, immediate: true } : { project: state.project });
     toast(starting ? `Started ${state.project}.` : `Paused ${state.project}.`);
     await refresh(true, true);
+  } else if (a === 'evolve-blueprint') {
+    await api('evolve_blueprint', { project: state.project });
+    toast('Evolving living blueprint, UI spec & direction from the shipped codebase…');
+    await refresh();
   } else if (a === 'analyze-blueprint') {
     await api('analyze_project_blueprint', { project: state.project });
     toast('Smart planner is analyzing your codebase to build the blueprint and propose features…');

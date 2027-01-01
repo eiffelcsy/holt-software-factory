@@ -386,6 +386,7 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     let blueprint_path = path.join(config::BLUEPRINT_PATH);
     let blueprint = std::fs::read_to_string(&blueprint_path).ok();
     let ui_spec = std::fs::read_to_string(path.join(config::UI_SPEC_PATH)).ok();
+    let codebase_map = std::fs::read_to_string(path.join(config::CODEBASE_MAP_PATH)).ok();
     let memory = std::fs::read_to_string(path.join(config::MEMORY_PATH)).ok();
     let global_memory = std::fs::read_to_string(core.home.join(config::GLOBAL_MEMORY_FILE)).ok();
     config::ensure_default_skills(&core.home);
@@ -425,7 +426,7 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
         "audit_rate":config.audit.rate,"limits":machine.limits,"sittings":machine.owner,
         "workflow":config.workflow,"detected_profile":detected_profile,"preview":config.preview,
         "workflow_prompt":workflow_prompt,"workflow_prompt_saved":workflow_prompt_exists,
-        "blueprint":blueprint,"ui_spec":ui_spec,"memory":memory,"global_memory":global_memory,"skills":skills,
+        "blueprint":blueprint,"ui_spec":ui_spec,"codebase_map":codebase_map,"memory":memory,"global_memory":global_memory,"skills":skills,
         "processes":processes,"running_processes_count":running_processes_count,"git_info":git_info,
         "review_config":config.review,"git_merge":config.git.merge,"default_checks":default_checks,
         "research_config":config.research,"release":config.release,

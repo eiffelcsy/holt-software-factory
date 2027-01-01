@@ -2321,6 +2321,36 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .event(Some(&name), "stage_requested", "blueprint")?;
             Ok(json!({"run": id}))
         }
+        "evolve_blueprint" => {
+            let (name, path) = project(core, p)?;
+            {
+                let lock = core.repo_lock(&name)?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                if crate::codebase_map::write(&path).is_ok() {
+                    let _ = foreman::run::commit(
+                        &path,
+                        "Holt: refresh living codebase map",
+                        &[crate::config::CODEBASE_MAP_PATH],
+                    );
+                }
+            }
+            let reason = p["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Owner requested living blueprint, UI spec & direction evolution");
+            let id = foreman::stage::enqueue_owner(
+                core,
+                &name,
+                "@evolve",
+                "evolve",
+                &json!({ "reason": reason }),
+            )?;
+            core.store()?
+                .event(Some(&name), "stage_requested", "evolve")?;
+            core.notify();
+            Ok(json!({"run": id}))
+        }
         "revamp_project" => {
             let (name, path) = project(core, p)?;
             let note = required(p, "note")?.trim();
@@ -4604,7 +4634,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             "version": env!("CARGO_PKG_VERSION"),
             "build_id": crate::BUILD_ID,
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -7375,6 +7405,7 @@ fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
          - {{\"type\":\"complete_step\",\"project\":\"name\",\"item\":\"S-3\",\"step\":1}}\n\
          - {{\"type\":\"unblock_item\",\"project\":\"name\",\"item\":\"S-3\"}}\n\
          - {{\"type\":\"propose_wave\",\"project\":\"name\"}}\n\
+         - {{\"type\":\"evolve_blueprint\",\"project\":\"name\",\"reason\":\"optional focus\"}} — update .factory/codebase-map.md, .factory/blueprint.md, .factory/ui-spec.md & .factory/direction.md to reflect the matured codebase\n\\
          - {{\"type\":\"redo_kickoff\",\"project\":\"name\",\"pitch\":\"Updated app pitch\"}}\n\
          - {{\"type\":\"start_run\",\"id\":12}} / {{\"type\":\"retry_run\",\"id\":12,\"note\":\"optional\"}} / {{\"type\":\"stop_run\",\"id\":12}} / {{\"type\":\"delete_run\",\"id\":12}}\n\
          - {{\"type\":\"get_run_log\",\"id\":12}} — inspect recent events, work log, and diff stat for troubleshooting a run\n\
@@ -8442,6 +8473,19 @@ fn execute_assistant_action(
                 }
                 Err(e) => Err(e),
             }
+        }
+        "evolve_blueprint" => {
+            let p = require_proj()?;
+            let reason = action["reason"].as_str().unwrap_or("");
+            let r = dispatch(
+                core,
+                "evolve_blueprint",
+                &json!({ "project": p, "reason": reason }),
+            )?;
+            Ok(format!(
+                "started living blueprint, UI spec & direction evolution (run #{}) for {p}",
+                r["run"].as_i64().unwrap_or(0)
+            ))
         }
         "start_run" => {
             let id = action["id"]

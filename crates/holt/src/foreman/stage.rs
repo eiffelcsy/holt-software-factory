@@ -124,6 +124,17 @@ struct BlueprintOutput {
     direction_md: Option<String>,
     features: Vec<BlueprintFeature>,
 }
+/// Self-evolving snapshot of the living architecture blueprint, visual design spec, and direction.
+#[derive(Deserialize)]
+struct EvolveOutput {
+    blueprint_md: String,
+    #[serde(default)]
+    ui_spec_md: Option<String>,
+    #[serde(default)]
+    direction_md: Option<String>,
+    #[serde(default)]
+    evolution_summary: String,
+}
 /// One proposed feature during interactive app kickoff.
 #[derive(Deserialize, serde::Serialize)]
 struct KickoffFeature {
@@ -191,6 +202,7 @@ pub fn enqueue(
                 | "direction"
                 | "workflow"
                 | "blueprint"
+                | "evolve"
                 | "kickoff"
                 | "research"
                 | "prioritise"
@@ -369,6 +381,13 @@ fn validate(stage: &str, text: &str) -> Result<Value> {
                 "blueprint requires 1 to 10 features"
             );
         }
+        "evolve" => {
+            let ev: EvolveOutput = serde_json::from_value(value.clone())?;
+            ensure!(
+                !ev.blueprint_md.trim().is_empty(),
+                "evolve blueprint_md cannot be empty"
+            );
+        }
         "kickoff" => {
             let ko: KickoffOutput = serde_json::from_value(value.clone())?;
             ensure!(
@@ -441,6 +460,9 @@ fn schema(stage: &str) -> &'static str {
         "workflow" => r##"{"workflow_md":"# Project Workflow & System Prompt\n..."}"##,
         "blueprint" => {
             r##"{"blueprint_md":"# Project Blueprint\n...","ui_spec_md":"# UI Design System & Spec\n...","direction_md":null,"features":[{"title":"...","body":"...","impact":"H","effort":"S","pillar":null,"depends_on_index":null,"files_touched":["index.html","css/app.css"]}]}"##
+        }
+        "evolve" => {
+            r##"{"blueprint_md":"# Living Project Blueprint\n...","ui_spec_md":"# Living UI Design System\n...","direction_md":null,"evolution_summary":"1-sentence summary of what matured in this phase"}"##
         }
         "kickoff" => {
             r##"{"summary":"1-sentence product positioning","ui_direction":"Specific palette, typography, layout structure and aesthetic feel","phases":[{"phase":1,"name":"UI Foundation & Core Shell","goal":"..."}],"recommended_features":[{"title":"...","why":"Why this makes the product great","phase":1,"recommended":true}]}"##
@@ -624,8 +646,12 @@ pub fn execute(
                 }
             }
         }
-        // Everything a review needs is in the request; the backlog and the direction only cost tokens.
-        format!("You are Holt's review stage. The repository is read-only at the reviewed commit; read a file only when the diff cannot answer a question. Return ONLY one JSON object in this shape, with no other keys (pass true with no findings, or pass false with at least one): {}\n{retry}Do not edit files, commit, or run build commands.\nRequest: {}\n",schema(&r.stage),review_req)
+        // Everything a review needs is in the request; include live design tokens to catch visual drift.
+        let live_map = std::fs::read_to_string(repo.join(crate::config::CODEBASE_MAP_PATH))
+            .ok()
+            .map(|s| s.chars().take(2000).collect::<String>())
+            .unwrap_or_default();
+        format!("You are Holt's review stage. The repository is read-only at the reviewed commit; read a file only when the diff cannot answer a question. Check for: (1) functional bugs or regressions against existing features, (2) theme/UI drift against the live CSS design tokens below, and (3) missing focused test coverage on new logic. Return ONLY one JSON object in this shape, with no other keys (pass true with no findings, or pass false with at least one): {}\n{retry}Do not edit files, commit, or run build commands.\nLiving Codebase & Design Tokens:\n{}\nRequest: {}\n",schema(&r.stage),live_map,review_req)
     } else if r.stage == "take" {
         format!("You are Holt's idea response. The owner just wrote the idea below. Say briefly how it fits the direction, which board items it overlaps (their ids only), its effort (S, S–M, M, M–L or L; never time), its main risks, and a sharper one-sentence rewrite. Read files only if the idea names one. Return ONLY one JSON object in this shape, with no other keys: {}\n{retry}Do not edit files, commit, or run build commands.\nDirection: {}\nBoard: {}\nIdea (the owner's words): {}\n",schema(&r.stage),serde_json::to_string(&direction)?,{
             // The idea is already on the board as its own item; listing it would make it overlap itself.
@@ -674,6 +700,31 @@ pub fn execute(
             schema("blueprint"),
             request,
             serde_json::to_string(&direction)?,
+            serde_json::to_string(&board(&repo)?)?
+        )
+    } else if r.stage == "evolve" {
+        let cur_bp =
+            std::fs::read_to_string(repo.join(crate::config::BLUEPRINT_PATH)).unwrap_or_default();
+        let cur_ui =
+            std::fs::read_to_string(repo.join(crate::config::UI_SPEC_PATH)).unwrap_or_default();
+        let live_map = crate::codebase_map::generate(&repo).unwrap_or_default();
+        let mem = crate::config::read_project_memory(&repo, 2000).unwrap_or_default();
+        format!(
+            "You are Holt's Living Architecture & Design Director.\n\
+             A milestone/phase has just shipped. Evolve this project's living documents so they stay sharp, cohesive, and forward-looking instead of freezing at Day-1 defaults:\n\
+             1. `blueprint_md` (`.factory/blueprint.md`): Rewrite to document the REAL current architecture (actual modules, data flows, hotspots to keep modular, and the next architectural frontier — retire completed Day-1 scaffolding notes).\n\
+             2. `ui_spec_md` (`.factory/ui-spec.md`): Consolidate the REAL live CSS custom properties, typography, component patterns, and learned visual polish rules from the codebase & project memory so EVERY future feature automatically matches the matured visual theme.\n\
+             3. `direction_md` (optional — return valid `.factory/direction.md` preserving exact `# Direction`, `## Vision`, `## Pillars`, `## Now`, `## Never` headings, or `null` if unchanged): Keep the owner's Vision, Pillars, and Never rules intact, while evolving `## Now` to reflect what has shipped and sharpen the next quality/product focus.\n\
+             4. `evolution_summary`: crisp 1-sentence summary of how the architecture, design system, and direction matured.\n\
+             Return ONLY one JSON object in this shape, with no other keys: {}\n{retry}Do not edit files, commit, or run build commands.\n\
+             Trigger: {}\nLiving Codebase Map & Live CSS Tokens:\n{}\nCurrent Blueprint:\n{}\nCurrent UI Spec:\n{}\nProject Memory:\n{}\nCurrent Direction:\n{}\nBoard:\n{}\n",
+            schema("evolve"),
+            request,
+            live_map.chars().take(4500).collect::<String>(),
+            cur_bp.chars().take(3000).collect::<String>(),
+            cur_ui.chars().take(3000).collect::<String>(),
+            mem,
+            direction,
             serde_json::to_string(&board(&repo)?)?
         )
     } else if r.stage == "workflow" {
@@ -781,9 +832,20 @@ pub fn execute(
             .unwrap_or_default();
         let memory_doc = crate::config::read_project_memory(&repo, 2000).unwrap_or_default();
         let global_mem = crate::config::read_global_memory(&core.home, 1500).unwrap_or_default();
+        let codebase_map = std::fs::read_to_string(repo.join(crate::config::CODEBASE_MAP_PATH))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| crate::codebase_map::generate(&repo).ok())
+            .unwrap_or_default();
         let stage_guidance = match r.stage.as_str() {
             "plan" => {
                 let mut g = format!("Project profile: {active_profile}. Workflow recipe: {active_recipe}.\n");
+                if !codebase_map.trim().is_empty() {
+                    g.push_str(&format!(
+                        "Living Codebase Map & Live CSS Tokens (.factory/codebase-map.md — reuse existing modules & CSS tokens, avoid growing [HOTSPOT] files):\n{}\n",
+                        codebase_map.chars().take(3500).collect::<String>()
+                    ));
+                }
                 if !blueprint_doc.trim().is_empty() {
                     g.push_str(&format!("Project Blueprint (.factory/blueprint.md):\n{blueprint_doc}\n"));
                 }
@@ -809,12 +871,14 @@ pub fn execute(
                 g
             }
             "research" => format!(
-                "Project profile: {active_profile}. Recursive 4-Lens Product Critic: inspect the ACTUAL built codebase, `.factory/blueprint.md`, `.factory/ui-spec.md`, and `.factory/memory.md` to propose 4 concrete, high-impact improvements that noticeably level up this app — one from each lens:\n\
+                "Project profile: {active_profile}. Recursive 4-Lens Product Critic: inspect the ACTUAL built codebase, `.factory/codebase-map.md`, `.factory/blueprint.md`, `.factory/ui-spec.md`, and `.factory/memory.md` to propose 4 concrete, high-impact improvements that noticeably level up this app — one from each lens:\n\
                  1. `[Feature/UX]` — highest-impact missing user workflow or delighter\n\
-                 2. `[UI Polish]` — concrete visual hierarchy, spacing, micro-interaction, or responsive upgrade\n\
-                 3. `[Security/Reliability]` — input sanitization, error handling, or edge-case hardening\n\
-                 4. `[Efficiency]` — performance, cleaner state/architecture, or removing dead code\n\
-                 Prefix each idea title with its lens tag (e.g. `[UI Polish] ...`). Write a detailed, actionable `body` naming exact files and concrete behavior so a fast workhorse can implement it cleanly. Avoid duplicating anything already on the Board."
+                 2. `[UI Polish]` — concrete visual hierarchy, spacing, micro-interaction, or responsive upgrade (strictly on-theme with live CSS tokens)\n\
+                 3. `[Security/Reliability]` — input sanitization, regression test coverage, error handling, or edge-case hardening\n\
+                 4. `[Efficiency]` — performance, splitting `[HOTSPOT]` files, cleaner state/architecture, or removing dead code\n\
+                 Prefix each idea title with its lens tag (e.g. `[UI Polish] ...`). Write a detailed, actionable `body` naming exact files and concrete behavior so a fast workhorse can implement it cleanly. Avoid duplicating anything already on the Board.\n\
+                 Living Codebase Map:\n{}",
+                codebase_map.chars().take(3000).collect::<String>()
             ),
             _ => String::new(),
         };
@@ -1275,6 +1339,49 @@ fn apply(
                 }
             }
         }
+        "evolve" => {
+            let ev: EvolveOutput = serde_json::from_value(value)?;
+            ensure!(
+                !ev.blueprint_md.trim().is_empty(),
+                "evolve blueprint_md cannot be empty"
+            );
+            records::write_atomic(&repo.join(crate::config::BLUEPRINT_PATH), &ev.blueprint_md)?;
+            if let Some(ui_md) = ev
+                .ui_spec_md
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                records::write_atomic(&repo.join(crate::config::UI_SPEC_PATH), ui_md)?;
+            }
+            if let Some(dir_md) = ev
+                .direction_md
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if records::direction::Direction::parse(dir_md).is_ok() {
+                    records::write_atomic(&repo.join(".factory/direction.md"), dir_md)?;
+                    let _ = core.store().and_then(|s| {
+                        s.db.execute(
+                            "UPDATE project SET approved_direction=?2 WHERE name=?1",
+                            params![r.project, dir_md],
+                        )?;
+                        Ok(())
+                    });
+                }
+            }
+            let _ = crate::codebase_map::write(repo);
+            let note = if ev.evolution_summary.trim().is_empty() {
+                "Living Blueprint, UI Spec & Direction evolved to match shipped codebase."
+                    .to_string()
+            } else {
+                ev.evolution_summary.trim().to_string()
+            };
+            let _ = core
+                .store()
+                .and_then(|s| s.event(Some(&r.project), "blueprint_evolved", &note));
+        }
         "workflow" => {
             let wf: WorkflowPrompt = serde_json::from_value(value)?;
             ensure!(
@@ -1484,6 +1591,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
                 "direction"
                     | "workflow"
                     | "blueprint"
+                    | "evolve"
                     | "kickoff"
                     | "take"
                     | "ask"
@@ -1578,7 +1686,7 @@ pub fn tick(core: &Arc<Foreman>, machine: &MachineConfig) -> Result<std::time::D
             } else {
                 "plan"
             }
-        } else if r.stage == "workflow" {
+        } else if matches!(r.stage.as_str(), "workflow" | "evolve") {
             "plan"
         } else {
             request["route"].as_str().unwrap_or(r.stage.as_str())

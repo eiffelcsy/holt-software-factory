@@ -293,8 +293,8 @@ pub fn tick(core: &Arc<Foreman>) -> Result<Duration> {
             let Some(selected) = selected else {
                 let stage_matches = |agent: &crate::config::Agent, st: &str| {
                     let canonical = match st {
-                        "copilot" | "copilot_override" | "kickoff" | "blueprint" | "workflow"
-                        | "direction" | "take" | "ask" | "prioritise" => "plan",
+                        "copilot" | "copilot_override" | "kickoff" | "blueprint" | "evolve"
+                        | "workflow" | "direction" | "take" | "ask" | "prioritise" => "plan",
                         "ui_build" => "build",
                         other => other,
                     };
@@ -495,8 +495,8 @@ pub fn select_with_pace(
 ) -> Result<(Option<Selection>, Duration)> {
     let stage_allowed = |agent: &crate::config::Agent, st: &str| {
         let canonical = match st {
-            "copilot" | "copilot_override" | "kickoff" | "blueprint" | "workflow" | "direction"
-            | "take" | "ask" | "prioritise" => "plan",
+            "copilot" | "copilot_override" | "kickoff" | "blueprint" | "evolve" | "workflow"
+            | "direction" | "take" | "ask" | "prioritise" => "plan",
             "ui_build" => "build",
             other => other,
         };
