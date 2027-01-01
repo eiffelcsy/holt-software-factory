@@ -4820,27 +4820,32 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let thread_id = required(p, "thread_id")?.trim().to_string();
             let message_id = p["message_id"].as_u64().context("message_id required")?;
             let approve = p["approve"].as_bool().unwrap_or(false);
-            let mut threads = load_assistant_threads(&core.home);
-            let idx = threads
-                .iter()
-                .position(|t| t["id"].as_str() == Some(&thread_id))
-                .context("conversation not found")?;
-            let mut messages = threads[idx]["messages"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let msg_idx = messages
-                .iter()
-                .position(|m| m["id"].as_u64() == Some(message_id))
-                .context("message not found")?;
-            let pending = messages[msg_idx]["pending_actions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let active_project = threads[idx]["project"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from);
+            let (pending, active_project) = {
+                let lock = core.repo_lock("@assistant")?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
+                let threads = load_assistant_threads(&core.home);
+                let idx = threads
+                    .iter()
+                    .position(|t| t["id"].as_str() == Some(&thread_id))
+                    .context("conversation not found")?;
+                let messages = threads[idx]["messages"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let msg_idx = messages
+                    .iter()
+                    .position(|m| m["id"].as_u64() == Some(message_id))
+                    .context("message not found")?;
+                let pending = messages[msg_idx]["pending_actions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let active_project = threads[idx]["project"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                (pending, active_project)
+            };
             let mut new_receipts = Vec::new();
             if approve {
                 for act in &pending {
@@ -4859,20 +4864,37 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     }));
                 }
             }
-            if let Some(mobj) = messages[msg_idx].as_object_mut() {
-                let mut existing = mobj
-                    .get("actions")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                existing.extend(new_receipts.clone());
-                mobj.insert("actions".into(), json!(existing));
-                mobj.insert("pending_actions".into(), json!([]));
+            let lock = core.repo_lock("@assistant")?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
+            let mut threads = load_assistant_threads(&core.home);
+            let idx = threads
+                .iter()
+                .position(|t| t["id"].as_str() == Some(&thread_id))
+                .context("conversation not found")?;
+            let mut messages = threads[idx]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(msg_idx) = messages
+                .iter()
+                .position(|m| m["id"].as_u64() == Some(message_id))
+            {
+                if let Some(mobj) = messages[msg_idx].as_object_mut() {
+                    let mut existing = mobj
+                        .get("actions")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    existing.extend(new_receipts.clone());
+                    mobj.insert("actions".into(), json!(existing));
+                    mobj.insert("pending_actions".into(), json!([]));
+                }
             }
             if let Some(tobj) = threads[idx].as_object_mut() {
                 tobj.insert("updated_at".into(), json!(crate::state::now()));
                 tobj.insert("messages".into(), json!(messages));
             }
+            prune_assistant_threads(&mut threads);
             save_assistant_threads(&core.home, &threads)?;
             let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
@@ -5204,6 +5226,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!({ "text": text }))
         }
         "assistant_history" => {
+            let lock = core.repo_lock("@assistant")?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
             let mut threads = load_assistant_threads(&core.home);
             let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
             let req_proj = p["project"].as_str().map(str::trim);
@@ -5227,8 +5251,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             } else {
                 (String::new(), Vec::new())
             };
-            let snapshot = assistant_context_snapshot(core, req_proj.filter(|s| !s.is_empty()));
             let summaries = summarize_assistant_threads(&mut threads);
+            drop(_g);
+            let snapshot = assistant_context_snapshot(core, req_proj.filter(|s| !s.is_empty()));
             Ok(json!({
                 "threads": summaries,
                 "active_thread": active_id,
@@ -5237,20 +5262,19 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }))
         }
         "assistant_new_thread" => {
+            let lock = core.repo_lock("@assistant")?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
             let mut threads = load_assistant_threads(&core.home);
-            let id = format!(
-                "chat-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
-            let title = p["title"]
+            let id = next_assistant_thread_id();
+            let title: String = p["title"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("New conversation");
-            let proj = p["project"].as_str().map(str::trim).unwrap_or("");
+                .unwrap_or("New conversation")
+                .chars()
+                .take(80)
+                .collect();
+            let proj = sanitize_project_tag(p["project"].as_str().unwrap_or(""));
             threads.insert(
                 0,
                 json!({
@@ -5261,6 +5285,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "messages": [],
                 }),
             );
+            prune_assistant_threads(&mut threads);
             save_assistant_threads(&core.home, &threads)?;
             let summaries = summarize_assistant_threads(&mut threads);
             core.notify();
@@ -5269,6 +5294,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "assistant_delete_thread" => {
             let target_id = required(p, "thread_id")?;
             let req_proj = p["project"].as_str().map(str::trim);
+            let lock = core.repo_lock("@assistant")?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
             let mut threads = load_assistant_threads(&core.home);
             threads.retain(|t| t["id"].as_str() != Some(target_id));
             if threads.is_empty() {
@@ -5304,6 +5331,8 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!({ "threads": summaries, "active_thread": active_id, "messages": messages }))
         }
         "assistant_clear" => {
+            let lock = core.repo_lock("@assistant")?;
+            let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
             let mut threads = load_assistant_threads(&core.home);
             let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
             let idx = req_id
@@ -5435,11 +5464,14 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
         "assistant_ask" => {
             let question = required(p, "question")?.trim().to_string();
             ensure!(!question.is_empty(), "message cannot be empty");
+            ensure!(
+                question.len() <= 32_768,
+                "message is too large (max 32 KB per message)"
+            );
             let active_project = p["project"]
                 .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
+                .map(sanitize_project_tag)
+                .filter(|s| !s.is_empty());
             let requested_agent = p["agent"]
                 .as_str()
                 .map(str::trim)
@@ -5455,65 +5487,66 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "auto"
                 })
                 .to_string();
-            let mut threads = load_assistant_threads(&core.home);
-            let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
-            let idx = if let Some(found) =
-                req_id.and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
-            {
-                found
-            } else {
-                // No explicit thread ID selected yet for this scope: create a dedicated new thread
-                // tagged to `active_project` so separate projects never overwrite each other's chats.
-                let new_id = format!(
-                    "chat-{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0)
-                );
-                let short: String = question.chars().take(44).collect();
-                threads.insert(
-                    0,
-                    json!({
-                        "id": new_id,
-                        "title": short,
-                        "project": active_project.as_deref().unwrap_or(""),
-                        "updated_at": crate::state::now(),
-                        "messages": [],
-                    }),
-                );
-                0
-            };
-            let thread_id = threads[idx]["id"].as_str().unwrap_or("default").to_string();
-            let mut messages = threads[idx]["messages"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let owner_msg = json!({
-                "id": messages.len() as u64 + 1,
-                "role": "owner",
-                "text": question,
-                "mode": chat_mode,
-                "at": crate::state::now(),
-            });
-            messages.push(owner_msg);
-            if messages.len() > 120 {
-                let drain = messages.len() - 120;
-                messages.drain(0..drain);
-            }
-            if let Some(obj) = threads[idx].as_object_mut() {
-                let cur_title = obj.get("title").and_then(Value::as_str).unwrap_or("");
-                if cur_title.is_empty() || cur_title == "New conversation" {
+            let (thread_id, messages_for_model) = {
+                let lock = core.repo_lock("@assistant")?;
+                let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
+                let mut threads = load_assistant_threads(&core.home);
+                let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
+                let idx = if let Some(found) =
+                    req_id.and_then(|id| threads.iter().position(|t| t["id"].as_str() == Some(id)))
+                {
+                    found
+                } else {
+                    let new_id = next_assistant_thread_id();
                     let short: String = question.chars().take(44).collect();
-                    obj.insert("title".into(), json!(short));
+                    threads.insert(
+                        0,
+                        json!({
+                            "id": new_id,
+                            "title": short,
+                            "project": active_project.as_deref().unwrap_or(""),
+                            "updated_at": crate::state::now(),
+                            "messages": [],
+                        }),
+                    );
+                    0
+                };
+                let tid = threads[idx]["id"].as_str().unwrap_or("default").to_string();
+                let mut messages = threads[idx]["messages"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let next_msg_id = messages
+                    .iter()
+                    .filter_map(|m| m["id"].as_u64())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let owner_msg = json!({
+                    "id": next_msg_id,
+                    "role": "owner",
+                    "text": question,
+                    "mode": chat_mode,
+                    "at": crate::state::now(),
+                });
+                messages.push(owner_msg);
+                prune_thread_messages(&mut messages);
+                if let Some(obj) = threads[idx].as_object_mut() {
+                    let cur_title = obj.get("title").and_then(Value::as_str).unwrap_or("");
+                    if cur_title.is_empty() || cur_title == "New conversation" {
+                        let short: String = question.chars().take(44).collect();
+                        obj.insert("title".into(), json!(short));
+                    }
+                    if let Some(ref proj) = active_project {
+                        obj.insert("project".into(), json!(proj));
+                    }
+                    obj.insert("updated_at".into(), json!(crate::state::now()));
+                    obj.insert("messages".into(), json!(messages));
                 }
-                if let Some(ref proj) = active_project {
-                    obj.insert("project".into(), json!(proj));
-                }
-                obj.insert("updated_at".into(), json!(crate::state::now()));
-                obj.insert("messages".into(), json!(messages));
-            }
-            save_assistant_threads(&core.home, &threads)?;
+                prune_assistant_threads(&mut threads);
+                save_assistant_threads(&core.home, &threads)?;
+                (tid, messages)
+            };
 
             // Explicit Preview Design mode: generate interactive HTML/CSS design mockups directly
             // before touching any project files!
@@ -5542,24 +5575,20 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                             if options.len() == 1 { "" } else { "s" }
                         )
                     });
-                let assistant_msg = json!({
-                    "id": messages.len() as u64 + 1,
-                    "role": "assistant",
-                    "text": reply_text,
-                    "agent": used_agent,
-                    "actions": [],
-                    "pending_actions": [],
-                    "ui_actions": [],
-                    "design_previews": options,
-                    "at": crate::state::now(),
-                });
-                messages.push(assistant_msg.clone());
-                if let Some(obj) = threads[idx].as_object_mut() {
-                    obj.insert("updated_at".into(), json!(crate::state::now()));
-                    obj.insert("messages".into(), json!(messages));
-                }
-                save_assistant_threads(&core.home, &threads)?;
-                let summaries = summarize_assistant_threads(&mut threads);
+                let (summaries, assistant_msg, messages) = append_assistant_reply(
+                    core,
+                    &thread_id,
+                    json!({
+                        "role": "assistant",
+                        "text": reply_text,
+                        "agent": used_agent,
+                        "actions": [],
+                        "pending_actions": [],
+                        "ui_actions": [],
+                        "design_previews": options,
+                        "at": crate::state::now(),
+                    }),
+                )?;
                 core.notify();
                 return Ok(json!({
                     "threads": summaries,
@@ -5577,7 +5606,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let (used_agent, raw_reply) = invoke_assistant_model(
                 core,
                 requested_agent.as_deref(),
-                &messages,
+                &messages_for_model,
                 &snapshot,
                 &chat_mode,
             )?;
@@ -5641,28 +5670,20 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     ));
                 }
             }
-            let assistant_msg = json!({
-                "id": messages.len() as u64 + 1,
-                "role": "assistant",
-                "text": reply_text,
-                "agent": used_agent,
-                "actions": receipts,
-                "pending_actions": pending_actions,
-                "ui_actions": ui_actions,
-                "design_previews": design_previews,
-                "at": crate::state::now(),
-            });
-            messages.push(assistant_msg.clone());
-            if messages.len() > 120 {
-                let drain = messages.len() - 120;
-                messages.drain(0..drain);
-            }
-            if let Some(obj) = threads[idx].as_object_mut() {
-                obj.insert("updated_at".into(), json!(crate::state::now()));
-                obj.insert("messages".into(), json!(messages));
-            }
-            save_assistant_threads(&core.home, &threads)?;
-            let summaries = summarize_assistant_threads(&mut threads);
+            let (summaries, assistant_msg, messages) = append_assistant_reply(
+                core,
+                &thread_id,
+                json!({
+                    "role": "assistant",
+                    "text": reply_text,
+                    "agent": used_agent,
+                    "actions": receipts,
+                    "pending_actions": pending_actions,
+                    "ui_actions": ui_actions,
+                    "design_previews": design_previews,
+                    "at": crate::state::now(),
+                }),
+            )?;
             core.notify();
             Ok(json!({
                 "threads": summaries,
@@ -6898,17 +6919,119 @@ fn assistant_threads_path(home: &Path) -> PathBuf {
     home.join("assistant_threads.json")
 }
 
+const MAX_ASSISTANT_THREADS: usize = 60;
+const MAX_MESSAGES_PER_THREAD: usize = 120;
+const MAX_PREVIEW_HTML_BYTES: usize = 24_000;
+const MAX_PREVIEW_MESSAGES_WITH_HTML: usize = 6;
+
+static ASSISTANT_THREAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_assistant_thread_id() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ASSISTANT_THREAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("chat-{ms}-{seq}")
+}
+
+fn sanitize_project_tag(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect()
+}
+
+fn prune_thread_messages(messages: &mut Vec<Value>) {
+    if messages.len() > MAX_MESSAGES_PER_THREAD {
+        let drain = messages.len() - MAX_MESSAGES_PER_THREAD;
+        messages.drain(0..drain);
+    }
+    let mut seen_preview_msgs = 0usize;
+    for msg in messages.iter_mut().rev() {
+        if let Some(arr) = msg.get_mut("design_previews").and_then(Value::as_array_mut) {
+            if arr.is_empty() {
+                continue;
+            }
+            seen_preview_msgs += 1;
+            for opt in arr.iter_mut() {
+                if let Some(obj) = opt.as_object_mut() {
+                    if seen_preview_msgs > MAX_PREVIEW_MESSAGES_WITH_HTML {
+                        obj.remove("html");
+                    } else if let Some(html) = obj.get("html").and_then(Value::as_str) {
+                        if html.len() > MAX_PREVIEW_HTML_BYTES {
+                            let clipped: String =
+                                html.chars().take(MAX_PREVIEW_HTML_BYTES).collect();
+                            obj.insert("html".into(), json!(clipped));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn prune_assistant_threads(threads: &mut Vec<Value>) {
+    if threads.len() <= MAX_ASSISTANT_THREADS {
+        return;
+    }
+    while threads.len() > MAX_ASSISTANT_THREADS {
+        if let Some(empty_idx) = threads.iter().rposition(|t| {
+            t["messages"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+        }) {
+            threads.remove(empty_idx);
+        } else {
+            threads.pop();
+        }
+    }
+}
+
+fn append_assistant_reply(
+    core: &Foreman,
+    thread_id: &str,
+    mut reply_msg: Value,
+) -> Result<(Vec<Value>, Value, Vec<Value>)> {
+    let lock = core.repo_lock("@assistant")?;
+    let _g = lock.lock().map_err(|_| anyhow::anyhow!("assistant lock"))?;
+    let mut threads = load_assistant_threads(&core.home);
+    let idx = threads
+        .iter()
+        .position(|t| t["id"].as_str() == Some(thread_id))
+        .unwrap_or(0);
+    let mut messages = threads[idx]["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let next_id = messages
+        .iter()
+        .filter_map(|m| m["id"].as_u64())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    if let Some(obj) = reply_msg.as_object_mut() {
+        obj.insert("id".into(), json!(next_id));
+    }
+    messages.push(reply_msg.clone());
+    prune_thread_messages(&mut messages);
+    if let Some(obj) = threads[idx].as_object_mut() {
+        obj.insert("updated_at".into(), json!(crate::state::now()));
+        obj.insert("messages".into(), json!(messages));
+    }
+    prune_assistant_threads(&mut threads);
+    save_assistant_threads(&core.home, &threads)?;
+    let summaries = summarize_assistant_threads(&mut threads);
+    Ok((summaries, reply_msg, messages))
+}
+
 fn new_empty_assistant_thread() -> Value {
-    let id = format!(
-        "chat-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    );
     json!({
-        "id": id,
+        "id": next_assistant_thread_id(),
         "title": "New conversation",
+        "project": "",
         "updated_at": crate::state::now(),
         "messages": [],
     })
@@ -6952,10 +7075,12 @@ fn load_assistant_threads(home: &Path) -> Vec<Value> {
 }
 
 fn save_assistant_threads(home: &Path, threads: &[Value]) -> Result<()> {
-    records::write_atomic(
-        &assistant_threads_path(home),
-        &serde_json::to_string_pretty(threads)?,
-    )?;
+    let path = assistant_threads_path(home);
+    records::write_atomic(&path, &serde_json::to_string_pretty(threads)?)?;
+    #[cfg(unix)]
+    {
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 
@@ -7632,6 +7757,7 @@ fn generate_design_preview_set(
         if html.is_empty() {
             continue;
         }
+        let html_bounded: String = html.chars().take(MAX_PREVIEW_HTML_BYTES).collect();
         let palette: Vec<String> = opt["palette"]
             .as_array()
             .map(|a| {
@@ -7649,7 +7775,7 @@ fn generate_design_preview_set(
             "tagline": opt["tagline"].as_str().unwrap_or(""),
             "palette": palette,
             "fonts": opt["fonts"].as_str().unwrap_or(""),
-            "html": html,
+            "html": html_bounded,
         }));
     }
     ensure!(
@@ -7660,14 +7786,22 @@ fn generate_design_preview_set(
         "summary": parsed["summary"].as_str().unwrap_or("Interactive design previews ready."),
         "options": cleaned_opts,
     });
-    // Persist latest previews outside the project's git repo for quick reload.
+    // Persist latest previews outside the project's git repo for quick reload (sanitized slug).
     let preview_dir = core.home.join("design-previews");
     let _ = std::fs::create_dir_all(&preview_dir);
-    let slug = active_project.unwrap_or("global");
+    let clean_slug = active_project
+        .map(sanitize_project_tag)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "global".to_string());
+    let preview_path = preview_dir.join(format!("{clean_slug}.json"));
     let _ = records::write_atomic(
-        &preview_dir.join(format!("{slug}.json")),
+        &preview_path,
         &serde_json::to_string_pretty(&out).unwrap_or_default(),
     );
+    #[cfg(unix)]
+    {
+        let _ = std::fs::set_permissions(&preview_path, std::fs::Permissions::from_mode(0o600));
+    }
     Ok((used_agent, out))
 }
 
@@ -10535,5 +10669,113 @@ mod assistant_and_media_tests {
 
         let ver = dispatch(&core, "daemon_version", &json!({})).unwrap();
         assert!(ver["build_id"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn assistant_threads_hardening_stress_and_safety() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let core = Foreman::open(&home).unwrap();
+
+        // 1. Rapid spam: creating 100 threads in a tight loop produces 100% unique IDs and enforces
+        //    the MAX_ASSISTANT_THREADS (60) cap cleanly without disk bloat.
+        let mut created_ids = std::collections::BTreeSet::new();
+        for i in 0..100 {
+            let proj = if i % 2 == 0 { "proj-a" } else { "proj-b" };
+            let r = dispatch(
+                &core,
+                "assistant_new_thread",
+                &json!({ "project": proj, "title": format!("Thread {i}") }),
+            )
+            .unwrap();
+            let id = r["active_thread"].as_str().unwrap().to_string();
+            assert!(created_ids.insert(id), "duplicate thread ID detected");
+            assert!(
+                r["threads"].as_array().unwrap().len() <= MAX_ASSISTANT_THREADS,
+                "thread count exceeded cap"
+            );
+        }
+
+        // 2. Concurrent multi-threaded storm: 8 threads hammering create/history/delete in parallel
+        //    must never corrupt assistant_threads.json or lose valid JSON structure.
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let c = core.clone();
+            handles.push(std::thread::spawn(move || {
+                for j in 0..10 {
+                    let r = dispatch(
+                        &c,
+                        "assistant_new_thread",
+                        &json!({ "project": format!("p-{t}"), "title": format!("c-{t}-{j}") }),
+                    )
+                    .unwrap();
+                    let tid = r["active_thread"].as_str().unwrap().to_string();
+                    let _ = dispatch(
+                        &c,
+                        "assistant_history",
+                        &json!({ "project": format!("p-{t}") }),
+                    )
+                    .unwrap();
+                    if j % 3 == 0 {
+                        let _ = dispatch(
+                            &c,
+                            "assistant_delete_thread",
+                            &json!({ "thread_id": tid, "project": format!("p-{t}") }),
+                        )
+                        .unwrap();
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let raw_file = std::fs::read_to_string(assistant_threads_path(&home)).unwrap();
+        let parsed: Vec<Value> = serde_json::from_str(&raw_file).unwrap();
+        assert!(!parsed.is_empty() && parsed.len() <= MAX_ASSISTANT_THREADS);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(assistant_threads_path(&home))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "assistant_threads.json must be 0600");
+        }
+
+        // 3. Path traversal & oversized message rejection.
+        assert_eq!(sanitize_project_tag("../../etc/passwd"), "etcpasswd");
+        let giant = "x".repeat(40_000);
+        let err = dispatch(&core, "assistant_ask", &json!({ "question": giant })).unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+
+        // 4. Design preview HTML pruning: 12 preview messages -> only latest 6 retain HTML,
+        //    and oversized HTML is clamped to MAX_PREVIEW_HTML_BYTES.
+        let mut msgs: Vec<Value> = (0..12)
+            .map(|i| {
+                json!({
+                    "id": i + 1,
+                    "role": "assistant",
+                    "text": format!("Preview {i}"),
+                    "design_previews": [{
+                        "id": "opt-1",
+                        "name": format!("Opt {i}"),
+                        "html": "<div>".to_string() + &"a".repeat(30_000) + "</div>"
+                    }]
+                })
+            })
+            .collect();
+        prune_thread_messages(&mut msgs);
+        let with_html = msgs
+            .iter()
+            .filter(|m| m["design_previews"][0].get("html").is_some())
+            .count();
+        assert_eq!(with_html, MAX_PREVIEW_MESSAGES_WITH_HTML);
+        let kept_html = msgs.last().unwrap()["design_previews"][0]["html"]
+            .as_str()
+            .unwrap();
+        assert!(kept_html.len() <= MAX_PREVIEW_HTML_BYTES);
     }
 }
