@@ -293,6 +293,18 @@ test('Live preview pane, collapsible in-chat Thinking trace, Quick Edit mode, Un
   assert.equal(hooks.state.assistantScope, 'demo');
   assert.match(node('#main').innerHTML, /All Projects/);
   assert.match(node('#main').innerHTML, /data-scope="demo"/);
+  assert.match(node('#main').innerHTML, /Direct Edit/);
+  assert.match(node('#main').innerHTML, /Preview Design/);
+  assert.match(node('#main').innerHTML, /Factory Plan/);
+
+  await hooks.handleAction({ dataset: { action: 'assistant-set-mode', mode: 'preview' } });
+  assert.equal(hooks.state.assistantMode, 'preview');
+  assert.match(node('#main').innerHTML, /Preview designs/);
+  await hooks.handleAction({ dataset: { action: 'assistant-toggle-split' } });
+  assert.equal(hooks.state.assistantSplitOpen, true);
+  assert.match(node('#main').innerHTML, /Live App/);
+  await hooks.handleAction({ dataset: { action: 'assistant-close-split' } });
+  assert.equal(hooks.state.assistantSplitOpen, false);
 
   // Simple vs Factory mode toggle streamlines sidebar cleanly.
   await hooks.handleAction({ dataset: { action: 'set-ui-mode', mode: 'simple' } });

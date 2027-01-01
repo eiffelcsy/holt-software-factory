@@ -229,7 +229,13 @@ const state = {
   assistantMessages: [],
   assistantThreads: [],
   assistantThreadId: '',
-  assistantScope: 'all',
+  assistantScope: '',
+  assistantMode: 'direct',
+  assistantSplitOpen: false,
+  assistantSplitTab: 'live',
+  activeDesignPreview: null,
+  assistantRefiningOption: null,
+  kickoffPreviews: {},
   assistantModel: '',
   assistantSending: false,
   assistantLoaded: false,
@@ -703,7 +709,7 @@ function renderNav() {
   if ($('#project-sub')) $('#project-sub').textContent = proj ? (proj.paused ? 'Paused · click to switch' : 'Running · click to switch') : 'Add a Git repository';
   if ($('#project-icon')) $('#project-icon').textContent = proj ? `${proj.name.slice(0, 1).toLowerCase()}.` : '+';
   if ($('#top-project')) $('#top-project').textContent = proj ? proj.name : 'Holt';
-  const titles = { assistant: 'Command', factory: 'Factory', next: 'Next', runs: 'Runs', usage: 'Usage', direction: 'Direction', workflow: 'Workflow', models: 'Models', routing: 'Routing', settings: 'Settings' };
+  const titles = { assistant: 'Chat', factory: 'Factory', next: 'Next', runs: 'Runs', usage: 'Usage', direction: 'Direction', workflow: 'Workflow', models: 'Models', routing: 'Routing', settings: 'Settings' };
   if ($('#breadcrumb')) $('#breadcrumb').textContent = titles[state.view] || 'Holt';
   const st = $('#project-state');
   if (st) {
@@ -1150,16 +1156,9 @@ function renderFactory() {
     + nextStepBar
     + `<div class="factory-layout ${state.previewOpen ? 'preview-open' : (state.railOpen ? '' : 'rail-collapsed')}">
         <section class="workspace">
-          ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Submit an idea, chat with Project Copilot, or let Holt propose the next wave.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-feature="__copilot__">${icon('spark')} Open Project Copilot</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
+          ${prepBanner}${isCopilot ? renderCopilotThread() : (f ? renderThread(f) : `<div class="panel pad"><div class="empty"><p style="margin-bottom:16px">No features yet. Open Holt Chat to preview designs &amp; edit directly, or submit an idea for autonomous building.</p><div class="flex" style="justify-content:center"><button type="button" class="primary small" data-action="open-in-command">${icon('spark')} Open Chat</button><button type="button" class="subtle small" data-action="idea">${icon('plus')} New idea</button><button type="button" class="subtle small" data-action="propose-wave">${icon('spark')} Propose next wave</button></div></div></div>`)}
         </section>
-        ${state.previewOpen ? renderLivePreviewPane() : (state.railOpen ? `<aside class="rail" aria-label="Copilot and features">
-          <section class="panel copilot-box ${isCopilot ? 'active' : ''}">
-            <button type="button" class="chat-row copilot-row ${isCopilot ? 'active' : ''}" data-feature="__copilot__" style="border-bottom:0">
-              <span class="agent-avatar brain" style="width:26px;height:26px;flex-shrink:0">${mark}</span>
-              <span class="chat-row-body"><strong>Project Chat</strong><small>${copilotActive ? 'Working on your request…' : 'Ask about this app · add or fix'}</small></span>
-              <span class="mono muted" style="font-size:10px">${copilotActive ? '<span class="dot blue live"></span>' : '⌘/'}</span>
-            </button>
-          </section>
+        ${state.previewOpen ? renderLivePreviewPane() : (state.railOpen ? `<aside class="rail" aria-label="Features">
           <section class="panel chat-list">
             <div class="between pad-head"><h3>Features</h3><span class="mono muted">${visibleItems.length}</span></div>
             <div class="chat-list-items">
@@ -1174,6 +1173,10 @@ function renderFactory() {
                 </button>`;
               }).join('') || '<p class="muted" style="font-size:11px;padding:10px 14px">No features yet.</p>'}
             </div>
+            <button type="button" class="rail-chat-link" data-action="open-in-command">
+              <span>${icon('spark')} Open full Chat &amp; Design Previews</span>
+              <span class="mono">⌘1 ↗</span>
+            </button>
           </section>
         </aside>` : '')}
       </div>`;
@@ -1742,7 +1745,36 @@ function renderNext() {
               </div>
             </label>`).join('')}
           </div>
-          <label class="field"><span>UI & Visual Direction (grounds .factory/ui-spec.md)</span><textarea name="ui_note" data-kickoff-need="${n.id}" rows="2">${esc(kd.ui_note)}</textarea></label>
+          <div class="between" style="margin-bottom:6px;flex-wrap:wrap;gap:8px">
+            <span class="section-label" style="margin:0">UI &amp; Visual Direction (grounds .factory/ui-spec.md)</span>
+            <button type="button" class="small subtle" data-action="kickoff-preview-designs" data-need="${n.id}" ${state.kickoffPreviews[n.id]?.loading ? 'disabled' : ''}>${icon('spark')} ${state.kickoffPreviews[n.id]?.loading ? 'Generating 3 previews…' : (state.kickoffPreviews[n.id]?.options?.length ? 'Regenerate 3 designs' : 'Preview 3 visual designs first')}</button>
+          </div>
+          ${(() => {
+            const kp = state.kickoffPreviews[n.id];
+            if (!kp) return '';
+            if (kp.loading) return `<div class="panel pad" style="margin-bottom:12px;background:#1a1816"><span class="muted mono" style="font-size:11.5px">● Designing 3 interactive HTML/CSS mockups so you can see and pick your favorite before building…</span></div>`;
+            if (kp.error) return `<div class="ep-status-banner is-err" style="margin-bottom:12px">✗ ${esc(kp.error)}</div>`;
+            const opts = kp.options || [];
+            if (!opts.length) return '';
+            return `<div class="design-preview-grid" style="margin-top:0;margin-bottom:14px">${opts.map((opt, idx) => {
+              const sel = kp.selectedIdx === idx;
+              const blobUrl = designBlobUrl(opt.html || '');
+              const swatches = (opt.palette || []).slice(0, 5).map(c => `<span class="design-swatch" style="background:${esc(c)}" title="${esc(c)}"></span>`).join('');
+              return `<div class="design-card ${sel ? 'is-selected' : ''}">
+                <div class="design-iframe-wrap">${blobUrl ? `<iframe class="design-iframe-thumb" sandbox="allow-scripts" src="${esc(blobUrl)}" title="${esc(opt.name || `Option ${idx + 1}`)}"></iframe>` : ''}</div>
+                <div class="design-card-body">
+                  <div class="design-card-title"><strong>${esc(opt.name || `Direction ${idx + 1}`)}</strong><span class="design-swatches">${swatches}</span></div>
+                  <div class="design-card-tag">${esc(opt.tagline || '')}</div>
+                  ${opt.fonts ? `<div class="design-card-fonts">${esc(opt.fonts)}</div>` : ''}
+                  <div class="design-card-actions">
+                    <button type="button" class="small ${sel ? 'primary' : 'subtle'}" data-action="kickoff-select-design" data-need="${n.id}" data-idx="${idx}">${sel ? '✓ Selected' : 'Use this design'}</button>
+                    <button type="button" class="small ghost" data-action="kickoff-inspect-design" data-need="${n.id}" data-idx="${idx}">Expand ↗</button>
+                  </div>
+                </div>
+              </div>`;
+            }).join('')}</div>`;
+          })()}
+          <label class="field"><textarea name="ui_note" data-kickoff-need="${n.id}" rows="2">${esc(kd.ui_note)}</textarea></label>
           <label class="field"><span>Extra features or custom notes (optional)</span><input name="extra_note" data-kickoff-need="${n.id}" value="${esc(kd.extra_note)}" placeholder="e.g. Add keyboard shortcuts, dark glass cards, export to JSON…"></label>
           <div class="actions" style="justify-content:space-between;flex-wrap:wrap;gap:10px">
             <button type="submit" class="primary small">${icon('spark')} Approve Blueprint, UI Spec & Start Building ${icon('arrow')}</button>
@@ -2945,6 +2977,104 @@ function renderRouting() {
       </div>`;
 }
 
+const designBlobCache = new Map();
+function designBlobUrl(html) {
+  const src = String(html || '');
+  if (!src || typeof Blob === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) return '';
+  if (designBlobCache.has(src)) return designBlobCache.get(src);
+  try {
+    const url = URL.createObjectURL(new Blob([src], { type: 'text/html;charset=utf-8' }));
+    if (designBlobCache.size > 40) {
+      const oldestKey = designBlobCache.keys().next().value;
+      const oldestUrl = designBlobCache.get(oldestKey);
+      if (oldestUrl) URL.revokeObjectURL?.(oldestUrl);
+      designBlobCache.delete(oldestKey);
+    }
+    designBlobCache.set(src, url);
+    return url;
+  } catch {
+    return '';
+  }
+}
+
+function renderChatSplitPane(scopedProj) {
+  const dp = state.activeDesignPreview;
+  const hasDesign = Boolean(dp && Array.isArray(dp.options) && dp.options.length);
+  const tab = (state.assistantSplitTab === 'design' && hasDesign) ? 'design' : 'live';
+  const vp = state.previewViewport || 'desktop';
+
+  let bodyHtml = '';
+  if (tab === 'design' && hasDesign) {
+    const idx = Math.min(dp.index || 0, dp.options.length - 1);
+    const opt = dp.options[idx];
+    const blobUrl = designBlobUrl(opt.html || '');
+    const swatches = (opt.palette || []).slice(0, 6).map(c => `<span class="design-swatch" style="background:${esc(c)}" title="${esc(c)}"></span>`).join('');
+    bodyHtml = `
+      <div class="cx-split-design-bar">
+        <div class="between" style="gap:8px;flex-wrap:wrap">
+          <div class="cx-split-tabs" role="tablist" aria-label="Design preview options">
+            ${dp.options.map((o, i) => `<button type="button" class="${i === idx ? 'active' : ''}" data-action="select-split-design" data-idx="${i}">${esc(o.name || `Option ${i + 1}`)}</button>`).join('')}
+          </div>
+          <div class="seg-group" role="group" aria-label="Design preview viewport">
+            ${[['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Mobile']].map(([k, l]) => `<button type="button" class="seg-btn ${vp === k ? 'active' : ''}" data-action="set-preview-viewport" data-vp="${k}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="between" style="gap:8px;flex-wrap:wrap">
+          <span class="quiet" style="font-size:11.5px">${esc(opt.tagline || '')}${opt.fonts ? ` · <span class="mono muted">${esc(opt.fonts)}</span>` : ''}</span>
+          <span class="design-swatches">${swatches}</span>
+        </div>
+      </div>
+      <div class="preview-stage ${vp !== 'desktop' ? 'is-framed' : ''}">
+        ${blobUrl ? `<iframe class="live-preview-frame vp-${vp}" sandbox="allow-scripts" src="${esc(blobUrl)}" title="${esc(opt.name || 'Design preview')}"></iframe>` : `<div class="preview-empty"><p>Preview HTML unavailable.</p></div>`}
+      </div>
+      <div class="cx-split-design-foot">
+        <button type="button" class="small subtle" data-action="tweak-design-preview" data-idx="${idx}">Tweak this option</button>
+        <div class="flex" style="gap:6px;flex-wrap:wrap">
+          ${scopedProj ? `<button type="button" class="small primary" data-action="apply-design-preview" data-idx="${idx}" data-mode="direct">${icon('spark')} Apply now (Direct Edit)</button>` : ''}
+          ${scopedProj ? `<button type="button" class="small subtle" data-action="apply-design-preview" data-idx="${idx}" data-mode="factory">Send to Factory</button>` : ''}
+        </div>
+      </div>`;
+  } else {
+    const url = activeLocalServerUrl();
+    const cacheUrl = url ? `${url}${url.includes('?') ? '&' : '?'}_holt_rev=${state.previewRev}` : '';
+    bodyHtml = `
+      <div class="preview-bar">
+        <div class="preview-bar-top">
+          <div class="preview-url-box" title="${esc(url || 'No dev server running')}">
+            <span class="dot ${url ? 'green live' : 'amber'}"></span>
+            <span class="truncate">${esc(url || (state.previewLoading ? 'Starting local server…' : 'Local server stopped'))}</span>
+          </div>
+          <div class="flex" style="gap:4px;flex-shrink:0">
+            ${url ? `<button type="button" class="small subtle" data-action="reload-live-preview" title="Reload preview">${icon('refresh')}</button>` : ''}
+            ${url ? `<button type="button" class="small ghost" data-action="open-live-external" title="Open in browser">${icon('external')}</button>` : ''}
+          </div>
+        </div>
+        <div class="preview-bar-vp">
+          <div class="seg-group" role="group" aria-label="Preview viewport">
+            ${[['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Mobile']].map(([k, l]) => `<button type="button" class="seg-btn ${vp === k ? 'active' : ''}" data-action="set-preview-viewport" data-vp="${k}">${l}</button>`).join('')}
+          </div>
+          ${url ? `<button type="button" class="small ghost danger" data-action="stop-live-preview">Stop server</button>` : (scopedProj ? `<button type="button" class="small primary" data-action="toggle-live-preview">${icon('play')} Start server</button>` : '')}
+        </div>
+      </div>
+      <div class="preview-stage ${vp !== 'desktop' ? 'is-framed' : ''}">
+        ${url
+          ? `<iframe class="live-preview-frame vp-${vp}" src="${esc(cacheUrl)}" title="Live app preview"></iframe>`
+          : `<div class="preview-empty"><p>${scopedProj ? 'Start the local dev server to preview your running app side-by-side while chatting.' : 'Select a project in Chat to preview its running app.'}</p>${scopedProj ? `<button type="button" class="primary small" data-action="toggle-live-preview">${icon('play')} Start live preview</button>` : ''}</div>`}
+      </div>`;
+  }
+
+  return `<aside class="cx-split-pane" aria-label="Chat Preview Pane">
+    <div class="cx-split-head">
+      <div class="cx-split-tabs" role="tablist" aria-label="Preview pane mode">
+        <button type="button" class="${tab === 'live' ? 'active' : ''}" data-action="assistant-split-tab" data-tab="live">Live App</button>
+        ${hasDesign ? `<button type="button" class="${tab === 'design' ? 'active' : ''}" data-action="assistant-split-tab" data-tab="design">Design Preview (${dp.options.length})</button>` : ''}
+      </div>
+      <button type="button" class="small ghost" data-action="assistant-close-split" title="Close preview pane">×</button>
+    </div>
+    ${bodyHtml}
+  </aside>`;
+}
+
 function renderAssistant() {
   if (!state.assistantLoaded && typeof window !== 'undefined' && window.__TAURI__) {
     state.assistantLoaded = true;
@@ -2968,20 +3098,27 @@ function renderAssistant() {
     ...(state.projects || []).map(p => p?.name).filter(Boolean),
     ...Object.keys(state.config?.projects || {}),
   ]));
+  if (!state.assistantScope) {
+    state.assistantScope = state.project || 'all';
+  }
   const scopeVal = state.assistantScope || 'all';
-  const scopeLabel = scopeVal === 'all' ? 'all projects' : scopeVal;
+  const scopedProj = scopeVal !== 'all' ? scopeVal : '';
+  const chatMode = scopedProj ? (state.assistantMode || 'direct') : 'auto';
   const threads = state.assistantThreads || [];
   const activeThread = threads.find(t => t.id === state.assistantThreadId);
   const activeTitle = activeThread?.title || 'New conversation';
   const msgs = state.assistantMessages || [];
   const activeWorkers = (state.runs || []).filter(r => ['running', 'starting', 'checking'].includes(r.status)).length;
+  const scopedActiveRun = scopedProj
+    ? (state.runs || []).find(r => r.project === scopedProj && ['queued', 'starting', 'running', 'checking', 'merging'].includes(r.status))
+    : null;
 
   const threadListHtml = threads.length
     ? threads.map(t => {
         const active = t.id === state.assistantThreadId;
         return `<div class="cx-chat-row ${active ? 'active' : ''}">
           <button type="button" class="cx-chat-btn" data-action="assistant-select-thread" data-thread="${esc(t.id)}" title="${esc(t.title || 'New conversation')}">
-            <span>${esc(t.title || 'New conversation')}</span>
+            <span>${esc(t.title || 'New conversation')}${t.project ? `<span class="cx-thread-proj">${esc(t.project)}</span>` : ''}</span>
           </button>
           <button type="button" class="cx-chat-del" data-action="assistant-delete-thread" data-thread="${esc(t.id)}" title="Delete conversation" aria-label="Delete conversation">×</button>
         </div>`;
@@ -2989,13 +3126,33 @@ function renderAssistant() {
     : '<div class="muted mono" style="padding:8px 10px;font-size:10px">No conversations</div>';
 
   const bodyHtml = msgs.length
-    ? `<div class="cx-col">${msgs.map(m => {
+    ? `<div class="cx-col">${msgs.map((m, msgIdx) => {
         if (m.role === 'owner') {
           return `<div class="cx-msg-user">${esc(m.text || '')}</div>`;
         }
         const receipts = Array.isArray(m.actions) ? m.actions : [];
         const recHtml = receipts.length
           ? `<div class="cx-receipts">${receipts.map(r => `<div class="cx-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✗'}</span><strong>${esc(r.type || 'action')}</strong><span>${esc(r.summary || r.detail || '')}</span></div>`).join('')}</div>`
+          : '';
+        const previews = Array.isArray(m.design_previews) ? m.design_previews : [];
+        const previewsHtml = previews.length
+          ? `<div class="design-preview-grid">${previews.map((opt, idx) => {
+              const blobUrl = designBlobUrl(opt.html || '');
+              const swatches = (opt.palette || []).slice(0, 5).map(c => `<span class="design-swatch" style="background:${esc(c)}" title="${esc(c)}"></span>`).join('');
+              return `<div class="design-card">
+                <div class="design-iframe-wrap">${blobUrl ? `<iframe class="design-iframe-thumb" sandbox="allow-scripts" src="${esc(blobUrl)}" title="${esc(opt.name || `Option ${idx + 1}`)}"></iframe>` : ''}</div>
+                <div class="design-card-body">
+                  <div class="design-card-title"><strong>${esc(opt.name || `Direction ${idx + 1}`)}</strong><span class="design-swatches">${swatches}</span></div>
+                  <div class="design-card-tag">${esc(opt.tagline || '')}</div>
+                  ${opt.fonts ? `<div class="design-card-fonts">${esc(opt.fonts)}</div>` : ''}
+                  <div class="design-card-actions">
+                    <button type="button" class="small subtle" data-action="inspect-design-preview" data-msg-idx="${msgIdx}" data-idx="${idx}">Inspect ↗</button>
+                    <button type="button" class="small ghost" data-action="tweak-design-preview" data-msg-idx="${msgIdx}" data-idx="${idx}">Tweak</button>
+                    ${scopedProj ? `<button type="button" class="small primary" data-action="apply-design-preview" data-msg-idx="${msgIdx}" data-idx="${idx}" data-mode="direct">Approve &amp; build</button>` : ''}
+                  </div>
+                </div>
+              </div>`;
+            }).join('')}</div>`
           : '';
         const pendingActs = Array.isArray(m.pending_actions) ? m.pending_actions : [];
         const pendingHtml = pendingActs.length
@@ -3011,25 +3168,50 @@ function renderAssistant() {
         return `<div class="cx-msg-ai">
           <div class="cx-msg-meta"><span>${esc(modelDisplayName(m.agent || 'holt'))}</span>${m.at ? `<span>${fmtTime(m.at)}</span>` : ''}</div>
           <div class="cx-msg-body md-body">${renderMarkdown(m.text || '')}</div>
-          ${recHtml}${pendingHtml}
+          ${previewsHtml}${recHtml}${pendingHtml}
         </div>`;
-      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cx-msg-body muted mono" style="font-size:11.5px">● Streaming / executing controls…</div></div>` : ''}</div>`
+      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cx-msg-body muted mono" style="font-size:11.5px">● ${chatMode === 'preview' ? 'Generating interactive visual design previews…' : 'Thinking & executing…'}</div></div>` : ''}${scopedActiveRun ? `<div style="margin-top:6px">${renderThinkingTrace(scopedActiveRun, { key: `chat-run-${scopedActiveRun.id}` })}</div>` : ''}</div>`
     : `<div class="cx-empty">
         <div class="cx-empty-logo">${mark}</div>
-        <h2>Holt Command</h2>
-        <p class="quiet">Full control over every project, model, limit, route, and setting from one place.</p>
+        <h2>${scopedProj ? `Holt Chat · ${esc(scopedProj)}` : 'Holt Chat'}</h2>
+        <p class="quiet">${scopedProj ? 'Preview visual designs before building, edit your app directly with live preview, or hand off big features to Factory.' : 'Control every project, model, limit, route, and setting — or pick a project to edit code & preview designs.'}</p>
         <div class="cx-quick-grid">
-          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Give me a status overview across all projects"><strong>Status overview</strong><small>Active runs, shipped features &amp; blockers</small></button>
-          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Unlock all token limits and raise output cap to 64k"><strong>Limits &amp; output tokens</strong><small>Adjust concurrency, timeouts &amp; model caps</small></button>
-          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Start the dev server for the active project"><strong>Start dev server</strong><small>Launch preview or deploy any project</small></button>
-          <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Set main area blur to 14px and panel blur to 18px"><strong>Tweak appearance</strong><small>Adjust blur, tint, or switch views live</small></button>
+          ${scopedProj ? `
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-mode="preview" data-prompt="Show me 3 distinct visual design directions for this app before editing anything"><strong>Preview 3 UI designs</strong><small>See clickable HTML/CSS mockups before building</small></button>
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Give me a status overview of all features and what should be improved next"><strong>App overview &amp; next steps</strong><small>Inspect features, bugs &amp; suggested upgrades</small></button>
+            <button type="button" class="cx-quick-card" data-action="assistant-toggle-split"><strong>Open Live Preview</strong><small>View your running app side-by-side while editing</small></button>
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-mode="factory" data-prompt="Propose the next wave of high-impact features for this app"><strong>Plan next wave (Factory)</strong><small>Spin up parallel autonomous feature builds</small></button>
+          ` : `
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Give me a status overview across all projects"><strong>Status overview</strong><small>Active runs, shipped features &amp; blockers</small></button>
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Unlock all token limits and raise output cap to 64k"><strong>Limits &amp; output tokens</strong><small>Adjust concurrency, timeouts &amp; model caps</small></button>
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Start the dev server for the active project"><strong>Start dev server</strong><small>Launch preview or deploy any project</small></button>
+            <button type="button" class="cx-quick-card" data-action="assistant-chip" data-prompt="Set main area blur to 14px and panel blur to 18px"><strong>Tweak appearance</strong><small>Adjust blur, tint, or switch views live</small></button>
+          `}
         </div>
       </div>`;
 
-  return `<div class="cx-window">
+  const placeholderText = state.assistantRefiningOption
+    ? `Describe how to tweak "${state.assistantRefiningOption.name}" (e.g. warmer colors, bigger chart)…`
+    : chatMode === 'preview'
+      ? `Describe the look, vibe, or screen you want to preview for ${scopedProj}…`
+      : chatMode === 'factory'
+        ? `Describe features to plan & build autonomously in ${scopedProj}…`
+        : scopedProj
+          ? `Ask to edit ${scopedProj}, preview UI designs, run commands, or change any setting…`
+          : 'Ask about any project, change settings, route models, start dev servers…';
+
+  const sendLabel = state.assistantSending
+    ? 'Working…'
+    : chatMode === 'preview'
+      ? 'Preview designs'
+      : chatMode === 'factory'
+        ? 'Plan & build'
+        : 'Send';
+
+  return `<div class="cx-window ${state.assistantSplitOpen ? 'has-split' : ''}">
     <aside class="cx-rail">
       <div class="cx-rail-top" data-tauri-drag-region>
-        <span class="cx-brand" data-tauri-drag-region>${mark}<span data-tauri-drag-region>Command</span></span>
+        <span class="cx-brand" data-tauri-drag-region>${mark}<span data-tauri-drag-region>Chat</span></span>
         <button type="button" class="cx-back" data-view="factory" title="Return to Factory">← Factory</button>
       </div>
       <button type="button" class="cx-new-btn" data-action="assistant-new-thread">
@@ -3045,25 +3227,32 @@ function renderAssistant() {
     <div class="cx-canvas">
       <header class="cx-head" data-tauri-drag-region>
         <span class="cx-head-title" data-tauri-drag-region>${esc(activeTitle)}</span>
-        <div class="flex" style="gap:10px;align-items:center">
+        <div class="flex" style="gap:8px;align-items:center">
           <div class="cx-scope-seg" role="group" aria-label="Chat scope">
-            <button type="button" class="${scopeVal === 'all' ? 'active' : ''}" data-action="assistant-set-scope" data-scope="all">All Projects</button>
             ${state.project ? `<button type="button" class="${scopeVal === state.project ? 'active' : ''}" data-action="assistant-set-scope" data-scope="${esc(state.project)}">${esc(state.project)}</button>` : ''}
+            <button type="button" class="${scopeVal === 'all' ? 'active' : ''}" data-action="assistant-set-scope" data-scope="all">All Projects</button>
           </div>
+          ${scopedProj || state.activeDesignPreview ? `<button type="button" class="small ${state.assistantSplitOpen ? 'primary' : 'subtle'}" data-action="assistant-toggle-split" title="Toggle Live App &amp; Design Preview split pane">${icon('external')} ${state.assistantSplitOpen ? 'Preview on' : 'Preview'}</button>` : ''}
           ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
         </div>
       </header>
       <div class="cx-stream" id="cmd-stream">${bodyHtml}</div>
       <div class="cx-composer-zone">
+        ${state.assistantRefiningOption ? `<div class="cx-refining-chip"><span>✦ Tweaking mockup: <strong>${esc(state.assistantRefiningOption.name || 'Option')}</strong></span><button type="button" class="small ghost" data-action="clear-refining-design">×</button></div>` : ''}
         <form class="cx-composer-box" id="assistant-form">
-          <textarea id="assistant-input" data-no-auto-mic="1" rows="2" placeholder="Ask about any project, change settings, route models, start dev servers…" ${state.assistantSending ? 'disabled' : ''}></textarea>
+          <textarea id="assistant-input" data-no-auto-mic="1" rows="2" placeholder="${esc(placeholderText)}" ${state.assistantSending ? 'disabled' : ''}></textarea>
           <div class="cx-composer-bar">
-            <div class="flex" style="gap:6px;align-items:center">
+            <div class="flex" style="gap:6px;align-items:center;flex-wrap:wrap">
+              ${scopedProj ? `<div class="cx-mode-seg" role="group" aria-label="Chat mode">
+                <button type="button" class="${chatMode === 'direct' ? 'active' : ''}" data-action="assistant-set-mode" data-mode="direct" title="Fast direct edits &amp; live preview">Direct Edit</button>
+                <button type="button" class="${chatMode === 'preview' ? 'active' : ''}" data-action="assistant-set-mode" data-mode="preview" title="Generate clickable HTML/CSS design mockups before editing code">Preview Design</button>
+                <button type="button" class="${chatMode === 'factory' ? 'active' : ''}" data-action="assistant-set-mode" data-mode="factory" title="Plan &amp; build structured features in Factory">Factory Plan</button>
+              </div>` : ''}
               <select id="assistant-scope-select" class="cx-mini-sel" aria-label="Project scope">
                 <option value="all" ${scopeVal === 'all' ? 'selected' : ''}>All projects</option>
                 ${projects.map(p => `<option value="${esc(p)}" ${scopeVal === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
               </select>
-              <select id="assistant-model-select" class="cx-mini-sel" aria-label="Command model" ${models.length ? '' : 'disabled'}>
+              <select id="assistant-model-select" class="cx-mini-sel" aria-label="Chat model" ${models.length ? '' : 'disabled'}>
                 ${models.length ? models.map(m => `<option value="${esc(m)}" ${m === state.assistantModel ? 'selected' : ''}>${esc(modelDisplayName(m))}</option>`).join('') : '<option value="">No models enabled</option>'}
               </select>
             </div>
@@ -3071,16 +3260,17 @@ function renderAssistant() {
               <button type="button" class="small subtle cx-mic-inline" data-action="assistant-mic" title="Dictate with Voice API" aria-label="Dictate with Voice API">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
               </button>
-              <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${state.assistantSending ? 'Working…' : 'Send'}</button>
+              <button type="submit" class="primary small" ${state.assistantSending ? 'disabled' : ''}>${sendLabel}</button>
             </div>
           </div>
         </form>
         <div class="cx-hint-line">
           <span>Enter to send · Shift+Enter for newline · ⌘⇧M to dictate</span>
-          <span>Full guarded control · zero key exposure</span>
+          <span>${scopedProj ? 'Direct edit · Design preview · Factory handoff' : 'Full guarded control · zero key exposure'}</span>
         </div>
       </div>
     </div>
+    ${state.assistantSplitOpen ? renderChatSplitPane(scopedProj) : ''}
   </div>`;
 }
 
@@ -3111,28 +3301,41 @@ function applyAssistantUiActions(uiActions = []) {
   }
 }
 
-async function sendAssistantMessage(rawText) {
+async function sendAssistantMessage(rawText, overrideMode = '') {
   const text = String(rawText || '').trim();
   if (!text || state.assistantSending) return;
+  const scopeVal = state.assistantScope || state.project || 'all';
+  const targetProject = scopeVal !== 'all' ? scopeVal : '';
+  const mode = overrideMode || (state.assistantRefiningOption ? 'preview' : (targetProject ? (state.assistantMode || 'direct') : 'auto'));
+  const baseOption = state.assistantRefiningOption || null;
+  state.assistantRefiningOption = null;
   state.assistantSending = true;
-  state.assistantMessages = [...(state.assistantMessages || []), { id: Date.now(), role: 'owner', text, at: new Date().toISOString() }];
+  state.assistantMessages = [...(state.assistantMessages || []), { id: Date.now(), role: 'owner', text, mode, at: new Date().toISOString() }];
   render(true);
   const streamEl = $('#cmd-stream');
   if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
   try {
-    const targetProject = state.assistantScope && state.assistantScope !== 'all' ? state.assistantScope : (state.project || '');
-    const res = await api('assistant_ask', {
+    const payload = {
       thread_id: state.assistantThreadId || '',
       question: text,
       project: targetProject,
       agent: state.assistantModel || '',
-    });
+      mode,
+    };
+    if (baseOption) payload.base_option = baseOption;
+    const res = await api('assistant_ask', payload);
     if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
     if (res?.active_thread) state.assistantThreadId = res.active_thread;
     if (Array.isArray(res?.messages)) {
       state.assistantMessages = res.messages;
     } else if (res?.message) {
       state.assistantMessages = [...state.assistantMessages, res.message];
+    }
+    const newPreviews = Array.isArray(res?.design_previews) ? res.design_previews : (Array.isArray(res?.message?.design_previews) ? res.message.design_previews : []);
+    if (newPreviews.length) {
+      state.activeDesignPreview = { options: newPreviews, index: 0, project: targetProject };
+      state.assistantSplitOpen = true;
+      state.assistantSplitTab = 'design';
     }
     if (Array.isArray(res?.ui_actions) && res.ui_actions.length) {
       applyAssistantUiActions(res.ui_actions);
@@ -4285,7 +4488,156 @@ async function handleAction(el) {
     $('#assistant-input')?.focus?.();
   } else if (a === 'assistant-set-scope') {
     state.assistantScope = d.scope || 'all';
+    if (state.assistantScope !== 'all' && state.project !== state.assistantScope) {
+      state.project = state.assistantScope;
+      await refresh(true, true);
+    } else {
+      render(true);
+    }
+  } else if (a === 'assistant-set-mode') {
+    state.assistantMode = ['direct', 'preview', 'factory'].includes(d.mode) ? d.mode : 'direct';
     render(true);
+    $('#assistant-input')?.focus?.();
+  } else if (a === 'assistant-toggle-split') {
+    state.assistantSplitOpen = !state.assistantSplitOpen;
+    if (state.assistantSplitOpen && state.assistantSplitTab !== 'design') {
+      state.assistantSplitTab = 'live';
+      if (state.project && !activeLocalServerUrl()) {
+        // Start local dev server lazily when opening Live App split pane in Chat.
+        api('start_dev_server', { project: state.project }).then(srv => {
+          if (srv?.url) state.previewUrl = srv.url;
+          refresh(true, true);
+        }).catch(() => {});
+      }
+    }
+    render(true);
+  } else if (a === 'assistant-close-split') {
+    state.assistantSplitOpen = false;
+    render(true);
+  } else if (a === 'assistant-split-tab') {
+    state.assistantSplitTab = d.tab === 'design' ? 'design' : 'live';
+    render(true);
+  } else if (a === 'inspect-design-preview') {
+    const msgIdx = Number(d.msgIdx);
+    const idx = Number(d.idx || 0);
+    const msg = state.assistantMessages?.[msgIdx];
+    const opts = Array.isArray(msg?.design_previews) ? msg.design_previews : [];
+    if (opts.length) {
+      state.activeDesignPreview = {
+        options: opts,
+        index: Math.max(0, Math.min(idx, opts.length - 1)),
+        project: state.assistantScope !== 'all' ? state.assistantScope : (state.project || ''),
+      };
+      state.assistantSplitOpen = true;
+      state.assistantSplitTab = 'design';
+      render(true);
+    }
+  } else if (a === 'select-split-design') {
+    if (state.activeDesignPreview) {
+      state.activeDesignPreview.index = Number(d.idx || 0);
+      render(true);
+    }
+  } else if (a === 'tweak-design-preview') {
+    const idx = Number(d.idx || 0);
+    let opt = null;
+    if (d.msgIdx !== undefined) {
+      opt = state.assistantMessages?.[Number(d.msgIdx)]?.design_previews?.[idx] || null;
+    } else {
+      opt = state.activeDesignPreview?.options?.[idx] || null;
+    }
+    if (opt) {
+      state.assistantRefiningOption = opt;
+      state.assistantMode = 'preview';
+      render(true);
+      $('#assistant-input')?.focus?.();
+    }
+  } else if (a === 'clear-refining-design') {
+    state.assistantRefiningOption = null;
+    render(true);
+  } else if (a === 'apply-design-preview') {
+    const idx = Number(d.idx || 0);
+    const mode = d.mode === 'factory' ? 'factory' : 'direct';
+    const targetProject = state.assistantScope !== 'all' ? state.assistantScope : (state.project || '');
+    let opt = null;
+    if (d.msgIdx !== undefined) {
+      opt = state.assistantMessages?.[Number(d.msgIdx)]?.design_previews?.[idx] || null;
+    } else {
+      opt = state.activeDesignPreview?.options?.[idx] || null;
+    }
+    if (!targetProject || !opt) {
+      toast('Select a project first to apply this design.');
+      return;
+    }
+    toast(`Applying "${opt.name || 'design'}" to ${targetProject}…`);
+    const res = await api('apply_design_preview', {
+      project: targetProject,
+      option: opt,
+      mode,
+    });
+    state.assistantSplitOpen = true;
+    state.assistantSplitTab = 'live';
+    toast(`Locked "${opt.name || 'design'}" & started ${mode === 'factory' ? 'Factory build' : 'Direct Edit'} (run #${res?.run || ''})!`);
+    await refresh(true, true);
+  } else if (a === 'kickoff-preview-designs') {
+    const needId = Number(d.need);
+    const need = state.needs.find(x => x.id === needId);
+    const kd = state.kickoffDrafts[needId] || {};
+    const uiInput = $(`textarea[name="ui_note"][data-kickoff-need="${needId}"]`);
+    const uiText = (uiInput?.value || kd.ui_note || need?.payload?.ui_direction || '').trim();
+    const prompt = `${need?.payload?.summary || state.project || 'Web app'}\nPreferred UI direction: ${uiText}`;
+    state.kickoffPreviews[needId] = { loading: true, options: [], selectedIdx: null, error: '' };
+    render(true);
+    try {
+      const res = await api('generate_design_previews', {
+        project: state.project || '',
+        prompt,
+        count: 3,
+      });
+      state.kickoffPreviews[needId] = {
+        loading: false,
+        options: Array.isArray(res?.options) ? res.options : [],
+        selectedIdx: null,
+        error: '',
+      };
+      toast(`Generated ${(res?.options || []).length} interactive design previews!`);
+    } catch (err) {
+      state.kickoffPreviews[needId] = {
+        loading: false,
+        options: [],
+        selectedIdx: null,
+        error: String(err?.message || err),
+      };
+    }
+    render(true);
+  } else if (a === 'kickoff-select-design') {
+    const needId = Number(d.need);
+    const idx = Number(d.idx || 0);
+    const kp = state.kickoffPreviews[needId];
+    const opt = kp?.options?.[idx];
+    if (!opt) return;
+    kp.selectedIdx = idx;
+    const summaryNote = `${opt.name}: ${opt.tagline || ''}${opt.palette?.length ? ` Palette: ${opt.palette.join(', ')}.` : ''}${opt.fonts ? ` Fonts: ${opt.fonts}.` : ''}`;
+    if (state.kickoffDrafts[needId]) {
+      state.kickoffDrafts[needId].ui_note = summaryNote;
+    }
+    if ($('#modal')?.open) $('#modal').close();
+    toast(`Selected "${opt.name}" — it will be locked into .factory/ui-spec.md when you approve kickoff.`);
+    render(true);
+  } else if (a === 'kickoff-inspect-design') {
+    const needId = Number(d.need);
+    const idx = Number(d.idx || 0);
+    const opt = state.kickoffPreviews[needId]?.options?.[idx];
+    if (!opt) return;
+    const blobUrl = designBlobUrl(opt.html || '');
+    showModal(
+      `Design Preview · ${opt.name || `Option ${idx + 1}`}`,
+      `<p class="quiet" style="font-size:12px;margin-bottom:10px">${esc(opt.tagline || '')}${opt.fonts ? ` · <span class="mono muted">${esc(opt.fonts)}</span>` : ''}</p>
+       <div style="height:520px;border:1px solid var(--rule);border-radius:4px;overflow:hidden;background:#111">
+         ${blobUrl ? `<iframe style="width:100%;height:100%;border:0" sandbox="allow-scripts" src="${esc(blobUrl)}" title="${esc(opt.name || 'Design preview')}"></iframe>` : ''}
+       </div>`,
+      `<button type="button" class="primary small" data-action="kickoff-select-design" data-need="${needId}" data-idx="${idx}">Use this design</button><button type="button" class="small ghost" data-action="close-modal">Close</button>`
+    );
+    $('#modal')?.classList?.add('modal-wide');
   } else if (a === 'toggle-live-preview') {
     if (!state.project) return;
     if (state.previewOpen && activeLocalServerUrl()) {
@@ -4341,7 +4693,7 @@ async function handleAction(el) {
     state.routingDemo = !state.routingDemo;
     render(true);
   } else if (a === 'assistant-chip') {
-    await sendAssistantMessage(d.prompt || '');
+    await sendAssistantMessage(d.prompt || '', d.mode || '');
   } else if (a === 'assistant-new-thread') {
     const res = await api('assistant_new_thread', {});
     state.assistantThreads = Array.isArray(res?.threads) ? res.threads : state.assistantThreads;
@@ -5847,14 +6199,18 @@ document.addEventListener('submit', async e => {
       const extraNote = String(kd?.extra_note ?? form.querySelector('[name=extra_note]')?.value ?? '').trim();
       const btn = form.querySelector('button[type=submit]');
       if (btn) { btn.disabled = true; btn.textContent = 'Generating Blueprint & UI Spec…'; }
+      const kp = state.kickoffPreviews[needId];
+      const approvedDesign = (kp && kp.selectedIdx != null && kp.options?.[kp.selectedIdx]) ? kp.options[kp.selectedIdx] : null;
       await api('approve_kickoff', {
         project: state.project,
         need_id: needId,
         selected_features: selected,
         ui_note: uiNote,
         extra_note: extraNote,
+        ...(approvedDesign ? { approved_design: approvedDesign } : {}),
       });
       delete state.kickoffDrafts[needId];
+      delete state.kickoffPreviews[needId];
       state.view = 'runs';
       toast(`Kickoff approved (${selected.length} features)! Generating detailed Blueprint + UI Spec and building Phase 1.`);
       await refresh(true, true);

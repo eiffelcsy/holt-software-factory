@@ -1822,7 +1822,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             );
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             records::init::run(&path)?;
             let kickoff_model = p["kickoff_model"]
                 .as_str()
@@ -1987,7 +1987,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             records::init::run(&path)?;
             let direction_md = format!(
                 "# Direction\n\n\
@@ -2265,8 +2265,12 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             {
                 let lock = core.repo_lock(&name)?;
                 let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-                foreman::owner::clean_main(&path)?;
+                foreman::owner::clean_factory_main(&path)?;
                 let mut mem_changed = false;
+                if let Some(design) = p.get("approved_design").filter(|v| v.is_object()) {
+                    let _ = save_approved_design_to_factory(&path, design);
+                    mem_changed = true;
+                }
                 if !ui_note.is_empty() {
                     mem_changed |= config::append_project_memory(&path, "ui-direction", ui_note)
                         .unwrap_or(false);
@@ -2364,7 +2368,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let (name, path) = project(core, p)?;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             crate::views::run(&path, false)?;
             crate::sync_agents::run(&path, false)?;
             foreman::run::commit(
@@ -2837,7 +2841,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let release = p["release"] == true;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let remote = git::git(&path, &["remote", "get-url", "origin"]).is_ok();
             if remote {
                 git::git(&path, &["fetch", "origin", "main"])?;
@@ -3680,7 +3684,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             ensure!(!text.trim().is_empty(), "workflow prompt cannot be empty");
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let wf_path = path.join(config::WORKFLOW_PROMPT_PATH);
             records::write_atomic(&wf_path, text)?;
             foreman::run::commit(
@@ -3696,7 +3700,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let text = required(p, "text")?;
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let mem_path = path.join(config::MEMORY_PATH);
             records::write_atomic(&mem_path, text)?;
             foreman::run::commit(
@@ -3808,7 +3812,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             ensure!(!prompt_text.is_empty(), "quick task prompt cannot be empty");
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let title: String = prompt_text
                 .lines()
                 .next()
@@ -3894,7 +3898,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             let items = records::item::load(&path)?;
             let (item_path, mut item) = items
                 .into_iter()
@@ -4600,7 +4604,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             "version": env!("CARGO_PKG_VERSION"),
             "build_id": crate::BUILD_ID,
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -5286,6 +5290,116 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 json!({ "cleared": true, "threads": summaries, "active_thread": active_id, "messages": [] }),
             )
         }
+        "generate_design_previews" => {
+            let active_project = p["project"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let prompt_text = required(p, "prompt")?.trim().to_string();
+            ensure!(!prompt_text.is_empty(), "design prompt is required");
+            let requested_agent = p["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let count = p["count"].as_u64().unwrap_or(3).clamp(1, 3) as usize;
+            let base_option = p.get("base_option").filter(|v| v.is_object());
+            let (used_agent, result) = generate_design_preview_set(
+                core,
+                active_project.as_deref(),
+                requested_agent.as_deref(),
+                &prompt_text,
+                count,
+                base_option,
+            )?;
+            Ok(json!({
+                "ok": true,
+                "agent": used_agent,
+                "summary": result["summary"],
+                "options": result["options"],
+            }))
+        }
+        "apply_design_preview" => {
+            let (name, path) = project(core, p)?;
+            let option = p
+                .get("option")
+                .filter(|v| v.is_object())
+                .context("design option object is required")?;
+            let note = p["note"].as_str().unwrap_or("").trim();
+            let mode = p["mode"].as_str().unwrap_or("direct").trim();
+            let opt_name = option["name"]
+                .as_str()
+                .unwrap_or("Approved Design")
+                .trim()
+                .to_string();
+            let opt_tagline = option["tagline"].as_str().unwrap_or("").trim().to_string();
+            {
+                let lock = core.repo_lock(&name)?;
+                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                foreman::owner::clean_factory_main(&path)?;
+                save_approved_design_to_factory(&path, option)?;
+                if !note.is_empty() {
+                    let _ = config::append_project_memory(&path, "design-preview", note);
+                }
+                foreman::run::commit(
+                    &path,
+                    &format!("Owner: lock approved design preview ({opt_name})"),
+                    &[".factory"],
+                )?;
+            }
+            if mode == "spec_only" {
+                core.notify();
+                return Ok(json!({
+                    "ok": true,
+                    "mode": "spec_only",
+                    "name": opt_name,
+                }));
+            }
+            let build_prompt = format!(
+                "Apply the owner-approved visual design preview \"{opt_name}\" ({opt_tagline}) across the real app.\n\
+                 Read `.factory/ui-spec.md` and `.factory/approved-design-preview.html` first and match its exact color palette, CSS custom properties, typography, spacing, layout hierarchy, interactive charts/components, and visual polish while preserving all real app functionality and tests.{extra}",
+                extra = if note.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nAdditional owner notes: {note}")
+                }
+            );
+            if mode == "factory" {
+                let lock = core.repo_lock(&name)?;
+                let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
+                foreman::owner::clean_factory_main(&path)?;
+                let id = records::item::new(
+                    &path,
+                    format!("Apply approved design: {opt_name}"),
+                    records::item::Kind::Plan,
+                    "design-preview".into(),
+                )?;
+                let full = path.join(format!(".factory/items/{id}.md"));
+                let parsed = records::item::Item::parse(&std::fs::read_to_string(&full)?)?;
+                records::write_atomic(&full, &parsed.render(&build_prompt)?)?;
+                crate::views::run(&path, false)?;
+                foreman::run::commit(&path, &format!("Owner: design item {id}"), &[".factory"])?;
+                let run_id = foreman::stage::enqueue_owner(core, &name, &id, "plan", &json!({}))?;
+                core.notify();
+                Ok(
+                    json!({ "ok": true, "mode": "factory", "id": id, "run": run_id, "name": opt_name }),
+                )
+            } else {
+                let res = dispatch(
+                    core,
+                    "quick_task",
+                    &json!({ "project": name, "prompt": build_prompt, "fast_lane": true }),
+                )?;
+                Ok(json!({
+                    "ok": true,
+                    "mode": "direct",
+                    "id": res["id"],
+                    "run": res["run"],
+                    "name": opt_name,
+                }))
+            }
+        }
         "assistant_ask" => {
             let question = required(p, "question")?.trim().to_string();
             ensure!(!question.is_empty(), "message cannot be empty");
@@ -5299,6 +5413,16 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from);
+            let chat_mode = p["mode"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if active_project.is_some() {
+                    "direct"
+                } else {
+                    "auto"
+                })
+                .to_string();
             let mut threads = load_assistant_threads(&core.home);
             let req_id = p["thread_id"].as_str().filter(|s| !s.is_empty());
             let idx = req_id
@@ -5313,6 +5437,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "id": messages.len() as u64 + 1,
                 "role": "owner",
                 "text": question,
+                "mode": chat_mode,
                 "at": crate::state::now(),
             });
             messages.push(owner_msg);
@@ -5326,14 +5451,80 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     let short: String = question.chars().take(44).collect();
                     obj.insert("title".into(), json!(short));
                 }
+                if let Some(ref proj) = active_project {
+                    obj.insert("project".into(), json!(proj));
+                }
                 obj.insert("updated_at".into(), json!(crate::state::now()));
                 obj.insert("messages".into(), json!(messages));
             }
             save_assistant_threads(&core.home, &threads)?;
 
+            // Explicit Preview Design mode: generate interactive HTML/CSS design mockups directly
+            // before touching any project files!
+            if chat_mode == "preview" {
+                let base_option = p.get("base_option").filter(|v| v.is_object());
+                let (used_agent, preview_res) = generate_design_preview_set(
+                    core,
+                    active_project.as_deref(),
+                    requested_agent.as_deref(),
+                    &question,
+                    3,
+                    base_option,
+                )?;
+                let options = preview_res["options"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let reply_text = preview_res["summary"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Here are {} interactive design preview{} — click any option to inspect it full-size, tweak it, or apply it to your app.",
+                            options.len(),
+                            if options.len() == 1 { "" } else { "s" }
+                        )
+                    });
+                let assistant_msg = json!({
+                    "id": messages.len() as u64 + 1,
+                    "role": "assistant",
+                    "text": reply_text,
+                    "agent": used_agent,
+                    "actions": [],
+                    "pending_actions": [],
+                    "ui_actions": [],
+                    "design_previews": options,
+                    "at": crate::state::now(),
+                });
+                messages.push(assistant_msg.clone());
+                if let Some(obj) = threads[idx].as_object_mut() {
+                    obj.insert("updated_at".into(), json!(crate::state::now()));
+                    obj.insert("messages".into(), json!(messages));
+                }
+                save_assistant_threads(&core.home, &threads)?;
+                let summaries = summarize_assistant_threads(&mut threads);
+                core.notify();
+                return Ok(json!({
+                    "threads": summaries,
+                    "active_thread": thread_id,
+                    "message": assistant_msg,
+                    "receipts": [],
+                    "pending_actions": [],
+                    "ui_actions": [],
+                    "design_previews": assistant_msg["design_previews"],
+                    "messages": messages,
+                }));
+            }
+
             let snapshot = assistant_context_snapshot(core, active_project.as_deref());
-            let (used_agent, raw_reply) =
-                invoke_assistant_model(core, requested_agent.as_deref(), &messages, &snapshot)?;
+            let (used_agent, raw_reply) = invoke_assistant_model(
+                core,
+                requested_agent.as_deref(),
+                &messages,
+                &snapshot,
+                &chat_mode,
+            )?;
             let parsed = parse_assistant_response(&raw_reply);
             let reply_text = parsed["reply"]
                 .as_str()
@@ -5344,8 +5535,47 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
 
             let mut receipts = Vec::new();
             let mut pending_actions = Vec::new();
+            let mut design_previews: Vec<Value> = Vec::new();
             for act in &actions {
-                if is_destructive_assistant_action(act) {
+                if act["type"].as_str() == Some("preview_design") {
+                    let dp_prompt = act["prompt"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&question);
+                    let dp_proj = act["project"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or(active_project.as_deref());
+                    let dp_count = act["count"].as_u64().unwrap_or(3).clamp(1, 3) as usize;
+                    match generate_design_preview_set(
+                        core,
+                        dp_proj,
+                        requested_agent.as_deref(),
+                        dp_prompt,
+                        dp_count,
+                        None,
+                    ) {
+                        Ok((_, res)) => {
+                            let opts = res["options"].as_array().cloned().unwrap_or_default();
+                            let n = opts.len();
+                            design_previews = opts;
+                            receipts.push(json!({
+                                "type": "preview_design",
+                                "ok": true,
+                                "summary": format!("Generated {n} interactive design preview(s)")
+                            }));
+                        }
+                        Err(e) => {
+                            receipts.push(json!({
+                                "type": "preview_design",
+                                "ok": false,
+                                "summary": e.to_string()
+                            }));
+                        }
+                    }
+                } else if is_destructive_assistant_action(act) {
                     pending_actions.push(act.clone());
                 } else {
                     receipts.push(execute_assistant_action(
@@ -5363,6 +5593,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "actions": receipts,
                 "pending_actions": pending_actions,
                 "ui_actions": ui_actions,
+                "design_previews": design_previews,
                 "at": crate::state::now(),
             });
             messages.push(assistant_msg.clone());
@@ -5384,6 +5615,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 "receipts": receipts,
                 "pending_actions": pending_actions,
                 "ui_actions": ui_actions,
+                "design_previews": assistant_msg["design_previews"],
                 "messages": messages,
             }))
         }
@@ -6149,7 +6381,7 @@ fn answer(core: &Arc<Foreman>, p: &Value) -> Result<Value> {
                 .unwrap_or_else(|| "parked by owner".into());
             let lock = core.repo_lock(&name)?;
             let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
-            foreman::owner::clean_main(&path)?;
+            foreman::owner::clean_factory_main(&path)?;
             records::item::move_item(&path, id, Status::Parked, Some(reason))?;
             foreman::run::commit(&path, &format!("Park {id}"), &[".factory"])?;
         }
@@ -6678,6 +6910,7 @@ fn summarize_assistant_threads(threads: &mut [Value]) -> Vec<Value> {
             json!({
                 "id": t["id"].as_str().unwrap_or(""),
                 "title": t["title"].as_str().unwrap_or("New conversation"),
+                "project": t["project"].as_str().unwrap_or(""),
                 "updated_at": t["updated_at"].as_str().unwrap_or(""),
                 "count": t["messages"].as_array().map(|a| a.len()).unwrap_or(0),
             })
@@ -6907,20 +7140,36 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
     })
 }
 
-fn assistant_system_prompt(snapshot: &Value) -> String {
+fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
+    let mode_guidance = match chat_mode {
+        "direct" => "ACTIVE MODE: **Direct Edit (Coding Harness)**.\n\
+         - When the user asks to edit code, fix a bug, redesign UI, or add a tweak in the active project, emit `{\"type\":\"quick_edit\",\"project\":\"<active_project>\",\"prompt\":\"Detailed exact implementation instructions\"}` so Holt executes a fast-lane build directly and refreshes Live Preview.\n\
+         - When the user asks to *see design options/mockups/previews first* before changing code, emit `{\"type\":\"preview_design\",\"project\":\"<active_project>\",\"prompt\":\"Exact visual direction to mock up\",\"count\":3}` INSTEAD of editing code!\n\
+         - For huge multi-feature roadmaps, you may use `create_and_build` or `revamp_app`.\n",
+        "factory" => "ACTIVE MODE: **Factory Plan (Multi-Stage Autonomous Build)**.\n\
+         - Break feature requests into structured Factory items using `create_and_build` (or `revamp_app` for full redesigns) so Holt's planner, parallel builders, tests, and reviewer run the full pipeline.\n\
+         - If the user asks to preview visual designs first, emit `{\"type\":\"preview_design\",\"project\":\"<active_project>\",\"prompt\":\"...\",\"count\":3}`.\n",
+        _ => "ACTIVE MODE: **Global Control (All Projects)**.\n\
+         - Control any project, model, limit, route, dev server, or UI setting directly via `actions` / `ui_actions`.\n\
+         - You can also emit `quick_edit`, `preview_design`, or `create_and_build` by specifying `\"project\":\"<name>\"`.\n",
+    };
     format!(
-        "You are Holt Command, the cross-project control center assistant built into Holt Software Factory.\n\
-         You have FULL guarded control over every project, model, gateway, limit, media API, routing chain, dev server, and UI view in Holt.\n\
-         When the owner asks you to inspect, change, enable, disable, start, stop, create, drop, tweak, or navigate anything — DO IT directly via `actions` / `ui_actions` instead of telling them to click buttons.\n\
+        "You are Holt Chat, the unified AI coding harness and cross-project control center built into Holt Software Factory.\n\
+         You have FULL guarded control over every project, file build, design preview, model, gateway, limit, media API, routing chain, dev server, and UI view in Holt.\n\
+         {mode_guidance}\
+         When the owner asks you to inspect, edit, preview designs, change settings, enable/disable models, start/stop/retry runs, create/drop items, or navigate — DO IT directly via `actions` / `ui_actions` instead of telling them to click buttons.\n\
+         NEVER claim you started a build or preview without including the corresponding action object in `actions`.\n\
          NEVER invent API keys or ask to print secrets.\n\
          Respond ONLY with a valid JSON object (no surrounding prose):\n\
          {{\"reply\":\"Concise GitHub-flavored Markdown reply\",\"actions\":[...],\"ui_actions\":[...]}}\n\n\
          Available `actions` objects (include `\"project\":\"<name>\"` when targeting a specific project; defaults to active_project):\n\
+         - {{\"type\":\"quick_edit\",\"project\":\"name\",\"prompt\":\"Detailed exact code/UI edit instructions\"}} — fast-lane direct edit & live preview refresh\n\
+         - {{\"type\":\"preview_design\",\"project\":\"name\",\"prompt\":\"What to visually design/redesign\",\"count\":3}} — generate interactive HTML/CSS design mockups inline BEFORE touching repo code\n\
          - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"daily_spend_cap_usd\":null,\"circuit_breaker_failures\":3,\"auto_escalate\":true,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
          - {{\"type\":\"unlock_all_limits\"}}\n\
          - {{\"type\":\"set_autonomy\",\"autonomy\":\"split|full\"}}\n\
          - {{\"type\":\"set_safety\",\"block_destructive_commands\":true,\"sandbox_workers\":false,\"extra_blocked_patterns\":[]}}\n\
-         - {{\"type\":\"set_notifications\",\"enabled\":true,\"on_needs_you\":true,\"on_stalled\":true,\"on_failed\":true,\"on_merged\":false,\"quiet_start_hour\":22,\"quiet_end_hour\":8}}\n\
+         - {{\"type\":\"set_notifications\",\"enabled\":true,\"on_needs_you\":true,\"on_stalled\":true,\"on_failed\":true,\"on_merged\":false,\"on_phase_complete\":true,\"quiet_start_hour\":22,\"quiet_end_hour\":8}}\n\
          - {{\"type\":\"toggle_model\",\"name\":\"agent_name\",\"enabled\":true}}\n\
          - {{\"type\":\"add_custom_model\",\"name\":\"my-endpoint\",\"base_url\":\"http://localhost:11434/v1\",\"model\":\"llama3:8b\",\"enabled_models\":[\"llama3:8b\"]}}\n\
          - {{\"type\":\"remove_custom_model\",\"name\":\"my-endpoint\"}}\n\
@@ -6960,7 +7209,7 @@ fn assistant_system_prompt(snapshot: &Value) -> String {
          - {{\"type\":\"switch_view\",\"view\":\"assistant|factory|next|runs|usage|direction|workflow|models|routing|settings\"}}\n\
          - {{\"type\":\"switch_project\",\"project\":\"name\"}}\n\
          - {{\"type\":\"set_appearance\",\"preset\":\"temple|stone|umber|solid\",\"tone\":\"warm|cool\",\"panelBlur\":14,\"mainBlur\":8,\"tint\":62}}\n\
-         - {{\"type\":\"open_modal\",\"modal\":\"configure-appearance|configure-voice|configure-image-gen|configure-safety|configure-budget|configure-notifications|open-doctor\"}}\n\n\\
+         - {{\"type\":\"open_modal\",\"modal\":\"configure-appearance|configure-voice|configure-image-gen|configure-safety|configure-budget|configure-notifications|open-doctor\"}}\n\n\
          Live Holt State Snapshot:\n{}",
         serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| "{}".into())
     )
@@ -7000,9 +7249,50 @@ fn invoke_assistant_model(
     requested: Option<&str>,
     history: &[Value],
     snapshot: &Value,
+    chat_mode: &str,
+) -> Result<(String, String)> {
+    let sys = assistant_system_prompt(snapshot, chat_mode);
+    invoke_text_model(core, requested, &sys, history, 0.2)
+}
+
+fn invoke_text_model(
+    core: &Foreman,
+    requested: Option<&str>,
+    sys: &str,
+    history: &[Value],
+    temperature: f64,
 ) -> Result<(String, String)> {
     let cfg = MachineConfig::load(&core.home)?;
-    // Build candidate list: requested model first, then enabled API gateways, then enabled CLIs.
+    let ig_agent = (cfg.image_gen.provider == "api").then(|| {
+        (
+            cfg.image_gen.agent.as_deref().unwrap_or(""),
+            cfg.image_gen.model.as_deref().unwrap_or(""),
+        )
+    });
+    let vc_agent = cfg.voice.enabled.then(|| {
+        (
+            cfg.voice.agent.as_deref().unwrap_or(""),
+            cfg.voice.model.as_deref().unwrap_or(""),
+        )
+    });
+    let is_hidden_media = |agent_name: &str, model_id: &str, a: &config::Agent| -> bool {
+        if let Some(ovr) = a.model_overrides.get(model_id) {
+            if let Some(h) = ovr.hide_from_stages {
+                return h;
+            }
+        }
+        if let Some((ia, im)) = ig_agent {
+            if ia == agent_name && im == model_id {
+                return true;
+            }
+        }
+        if let Some((va, vm)) = vc_agent {
+            if va == agent_name && vm == model_id {
+                return true;
+            }
+        }
+        a.hide_from_stages == Some(true)
+    };
     let mut candidates: Vec<String> = Vec::new();
     if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
         candidates.push(req.trim().to_string());
@@ -7013,21 +7303,23 @@ fn invoke_assistant_model(
         }
         if !a.models.is_empty() {
             for m in &a.models {
+                if is_hidden_media(name, m, a) {
+                    continue;
+                }
                 let full = format!("{name}:{m}");
                 if !candidates.contains(&full) {
                     candidates.push(full);
                 }
             }
-        } else if !candidates.contains(name) {
+        } else if a.hide_from_stages != Some(true) && !candidates.contains(name) {
             candidates.push(name.clone());
         }
     }
     ensure!(
         !candidates.is_empty(),
-        "No enabled models found. Connect a CLI or API model in Models."
+        "No enabled coding models found. Connect a CLI or API model in Models."
     );
 
-    let sys = assistant_system_prompt(snapshot);
     let mut last_err = String::new();
     for cand in candidates.into_iter().take(4) {
         let (base_name, sub_model) = cand
@@ -7073,7 +7365,7 @@ fn invoke_assistant_model(
             let payload = json!({
                 "model": model_id,
                 "messages": msgs,
-                "temperature": 0.2
+                "temperature": temperature
             });
             let ts_ns = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -7132,7 +7424,6 @@ fn invoke_assistant_model(
                 }
             }
         } else {
-            // CLI agent fallback (`agy`, `codex`, `claude`, `gemini`)
             let prompt = format!(
                 "{sys}\n\nRecent conversation:\n{}\n\nAnswer the last user message strictly as JSON.",
                 history
@@ -7149,6 +7440,8 @@ fn invoke_assistant_model(
                 "codex"
             } else if adapter.contains("claude") {
                 "claude"
+            } else if adapter.contains("gemini") {
+                "gemini"
             } else {
                 "agy"
             };
@@ -7156,9 +7449,6 @@ fn invoke_assistant_model(
             match cli_bin {
                 "codex" => {
                     cmd.args(["exec", "-"]);
-                }
-                "claude" => {
-                    cmd.args(["-p"]);
                 }
                 _ => {
                     cmd.args(["-p"]);
@@ -7185,6 +7475,144 @@ fn invoke_assistant_model(
         }
     }
     anyhow::bail!("All candidate models failed. Last error: {last_err}")
+}
+
+fn save_approved_design_to_factory(repo: &Path, option: &Value) -> Result<()> {
+    let name = option["name"].as_str().unwrap_or("Approved Design").trim();
+    let tagline = option["tagline"].as_str().unwrap_or("").trim();
+    let fonts = option["fonts"].as_str().unwrap_or("").trim();
+    let palette: Vec<&str> = option["palette"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let html = option["html"].as_str().unwrap_or("").trim();
+    if !html.is_empty() {
+        records::write_atomic(&repo.join(".factory/approved-design-preview.html"), html)?;
+    }
+    let ui_spec = format!(
+        "# Approved UI Design Spec — {name}\n\n\
+         **Direction:** {tagline}\n\n\
+         **Color Palette:** {}\n\n\
+         **Typography:** {}\n\n\
+         ## Implementation Contract\n\
+         - The owner visually reviewed and approved `.factory/approved-design-preview.html`.\n\
+         - Match its exact color palette, surface elevation, typography hierarchy, border radius, layout structure, chart proportions, and interactive polish across the real app.\n\
+         - Preserve all real app functionality, data bindings, and automated tests.\n",
+        if palette.is_empty() {
+            "See .factory/approved-design-preview.html".to_string()
+        } else {
+            palette.join(", ")
+        },
+        if fonts.is_empty() {
+            "See .factory/approved-design-preview.html".to_string()
+        } else {
+            fonts.to_string()
+        }
+    );
+    records::write_atomic(&repo.join(config::UI_SPEC_PATH), &ui_spec)?;
+    Ok(())
+}
+
+fn generate_design_preview_set(
+    core: &Foreman,
+    active_project: Option<&str>,
+    requested_agent: Option<&str>,
+    user_prompt: &str,
+    count: usize,
+    base_option: Option<&Value>,
+) -> Result<(String, Value)> {
+    let mut project_context = String::new();
+    if let Some(proj) = active_project {
+        if let Ok(repo) = core.store().and_then(|s| s.project_path(proj)) {
+            let brief = std::fs::read_to_string(repo.join(".factory/brief.md")).unwrap_or_default();
+            let dir =
+                std::fs::read_to_string(repo.join(".factory/direction.md")).unwrap_or_default();
+            let items: Vec<String> = records::item::load(&repo)
+                .unwrap_or_default()
+                .into_iter()
+                .take(10)
+                .map(|(_, it)| format!("- {}: {}", it.id, it.title))
+                .collect();
+            project_context = format!(
+                "Active project: {proj}\nBrief:\n{}\nDirection:\n{}\nExisting features:\n{}\n",
+                brief.chars().take(1200).collect::<String>(),
+                dir.chars().take(1000).collect::<String>(),
+                items.join("\n")
+            );
+        }
+    }
+    let refine_note = if let Some(base) = base_option {
+        format!(
+            "\nThe user wants to iterate on this existing mockup option:\nName: {}\nTagline: {}\nExisting HTML snippet:\n{}\n",
+            base["name"].as_str().unwrap_or(""),
+            base["tagline"].as_str().unwrap_or(""),
+            base["html"].as_str().unwrap_or("").chars().take(3500).collect::<String>()
+        )
+    } else {
+        String::new()
+    };
+    let sys = format!(
+        "You are an elite product UI designer creating {count} genuinely distinct, interactive, self-contained HTML/CSS/JS visual design mockups so the owner can SEE and CLICK the designs before any app code is built.\n\
+         Return ONLY one valid JSON object with this exact shape (no markdown fences outside JSON):\n\
+         {{\"summary\":\"1-sentence summary of the {count} directions\",\"options\":[{{\"id\":\"opt-1\",\"name\":\"Short evocative name\",\"tagline\":\"1-sentence aesthetic & layout rationale\",\"palette\":[\"#bg\",\"#surface\",\"#accent\",\"#secondary\",\"#ink\"],\"fonts\":\"Display + Body + Mono font names\",\"html\":\"<!doctype html><html>...</html>\"}}]}}\n\n\
+         STRICT QUALITY RULES:\n\
+         1. Make each of the {count} options genuinely different in atmosphere, palette, typography, and layout hierarchy (not tiny color tweaks).\n\
+         2. Every `html` string MUST be a complete, self-contained `<!doctype html>` document with inline `<style>` and light inline `<script>` (interactive tabs/hover tooltips/filters/buttons work when clicked inside an iframe!).\n\
+         3. Use realistic, domain-specific data matching the project/prompt (real charts using inline SVG, real KPIs, real interactive rows — NEVER lorem ipsum or empty placeholder boxes).\n\
+         4. Make every mockup look responsive and crisp at both 1280px desktop and 680px preview width (`box-sizing:border-box`, zero horizontal overflow, rich visual polish).\n\
+         5. Do NOT depend on external CDN scripts or images that fail offline; use clean system/editorial font stacks and inline SVG graphics/charts.\n\
+         6. Keep each `html` concise and complete (under ~6,000 chars each) so all {count} options fit cleanly inside one valid JSON response.\n"
+    );
+    let user_msg = format!(
+        "{project_context}{refine_note}\nOwner's design request:\n{user_prompt}\n\nGenerate {count} distinct interactive HTML design preview option(s) now as strict JSON."
+    );
+    let hist = vec![json!({ "role": "owner", "text": user_msg })];
+    let (used_agent, raw) = invoke_text_model(core, requested_agent, &sys, &hist, 0.55)?;
+    let parsed = parse_assistant_response(&raw);
+    let raw_opts = parsed["options"].as_array().cloned().unwrap_or_default();
+    let mut cleaned_opts = Vec::new();
+    for (idx, opt) in raw_opts.into_iter().take(count).enumerate() {
+        let html = opt["html"].as_str().unwrap_or("").trim();
+        if html.is_empty() {
+            continue;
+        }
+        let palette: Vec<String> = opt["palette"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .take(6)
+                    .collect()
+            })
+            .unwrap_or_default();
+        cleaned_opts.push(json!({
+            "id": opt["id"].as_str().unwrap_or(&format!("opt-{}", idx + 1)),
+            "name": opt["name"].as_str().unwrap_or(&format!("Direction {}", idx + 1)),
+            "tagline": opt["tagline"].as_str().unwrap_or(""),
+            "palette": palette,
+            "fonts": opt["fonts"].as_str().unwrap_or(""),
+            "html": html,
+        }));
+    }
+    ensure!(
+        !cleaned_opts.is_empty(),
+        "model did not return any renderable HTML design previews — try again or switch to a stronger model"
+    );
+    let out = json!({
+        "summary": parsed["summary"].as_str().unwrap_or("Interactive design previews ready."),
+        "options": cleaned_opts,
+    });
+    // Persist latest previews outside the project's git repo for quick reload.
+    let preview_dir = core.home.join("design-previews");
+    let _ = std::fs::create_dir_all(&preview_dir);
+    let slug = active_project.unwrap_or("global");
+    let _ = records::write_atomic(
+        &preview_dir.join(format!("{slug}.json")),
+        &serde_json::to_string_pretty(&out).unwrap_or_default(),
+    );
+    Ok((used_agent, out))
 }
 
 fn execute_assistant_action(
@@ -9519,7 +9947,7 @@ mod assistant_and_media_tests {
         ));
 
         let snap = assistant_context_snapshot(&core, Some("demo"));
-        let prompt = assistant_system_prompt(&snap);
+        let prompt = assistant_system_prompt(&snap, "direct");
         assert!(prompt.contains("retry_run"));
         assert!(prompt.contains("update_direction"));
         assert!(prompt.contains("set_safety"));
