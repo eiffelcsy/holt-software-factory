@@ -220,7 +220,18 @@ pub fn call_at(home: &Path, method: &str, params: Value) -> Result<Value> {
         let result: Result<Value> = (|| {
             let mut stream = UnixStream::connect(home.join("holt.sock"))
                 .context("start the foreman: holt foreman install")?;
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
+            let read_secs = if matches!(
+                method,
+                "assistant_ask"
+                    | "generate_design_previews"
+                    | "apply_design_preview"
+                    | "voice_transcribe"
+            ) {
+                600
+            } else {
+                120
+            };
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(read_secs)))?;
             writeln!(
                 stream,
                 "{}",
@@ -4655,7 +4666,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             "version": env!("CARGO_PKG_VERSION"),
             "build_id": crate::BUILD_ID,
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map", "overnight_auto_heal", "blocker_only_review"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map", "overnight_auto_heal", "blocker_only_review", "chat_live_thinking", "chat_project_tree"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -5424,6 +5435,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 &prompt_text,
                 count,
                 base_option,
+                None,
             )?;
             Ok(json!({
                 "ok": true,
@@ -5511,6 +5523,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "name": opt_name,
                 }))
             }
+        }
+        "assistant_thinking" => {
+            let tid = p["thread_id"].as_str().unwrap_or("").trim();
+            Ok(chat_think_snapshot(tid))
         }
         "assistant_ask" => {
             let question = required(p, "question")?.trim().to_string();
@@ -5601,16 +5617,33 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
 
             // Explicit Preview Design mode: generate interactive HTML/CSS design mockups directly
             // before touching any project files!
+            chat_think_reset(
+                &thread_id,
+                requested_agent.as_deref().unwrap_or("auto"),
+                if chat_mode == "preview" {
+                    "Generating 3 interactive HTML/CSS design previews…"
+                } else {
+                    "Reading workspace context…"
+                },
+            );
             if chat_mode == "preview" {
                 let base_option = p.get("base_option").filter(|v| v.is_object());
-                let (used_agent, preview_res) = generate_design_preview_set(
+                let (used_agent, preview_res) = match generate_design_preview_set(
                     core,
                     active_project.as_deref(),
                     requested_agent.as_deref(),
                     &question,
                     3,
                     base_option,
-                )?;
+                    Some(&thread_id),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = chat_think_finish(&thread_id);
+                        return Err(e);
+                    }
+                };
+                let thinking_trace = chat_think_finish(&thread_id);
                 let options = preview_res["options"]
                     .as_array()
                     .cloned()
@@ -5633,6 +5666,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         "role": "assistant",
                         "text": reply_text,
                         "agent": used_agent,
+                        "thinking": thinking_trace,
                         "actions": [],
                         "pending_actions": [],
                         "ui_actions": [],
@@ -5654,13 +5688,37 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
 
             let snapshot = assistant_context_snapshot(core, active_project.as_deref());
-            let (used_agent, raw_reply) = invoke_assistant_model(
+            let q_lower = question.to_ascii_lowercase();
+            let fast_hint = question.chars().count() <= 200
+                && chat_mode != "preview"
+                && ![
+                    "preview",
+                    "mockup",
+                    "design",
+                    "create project",
+                    "build",
+                    "implement",
+                    "revamp",
+                    "refactor",
+                ]
+                .iter()
+                .any(|kw| q_lower.contains(kw));
+            chat_think_step(&thread_id, "Thinking…");
+            let (used_agent, raw_reply) = match invoke_assistant_model(
                 core,
                 requested_agent.as_deref(),
                 &messages_for_model,
                 &snapshot,
                 &chat_mode,
-            )?;
+                Some(&thread_id),
+                fast_hint,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = chat_think_finish(&thread_id);
+                    return Err(e);
+                }
+            };
             let parsed = parse_assistant_response(&raw_reply);
             let reply_text = parsed["reply"]
                 .as_str()
@@ -5674,6 +5732,10 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let mut design_previews: Vec<Value> = Vec::new();
             for act in &actions {
                 if act["type"].as_str() == Some("preview_design") {
+                    chat_think_step(
+                        &thread_id,
+                        "Generating interactive HTML/CSS design mockups…",
+                    );
                     let dp_prompt = act["prompt"]
                         .as_str()
                         .map(str::trim)
@@ -5692,6 +5754,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         dp_prompt,
                         dp_count,
                         None,
+                        Some(&thread_id),
                     ) {
                         Ok((_, res)) => {
                             let opts = res["options"].as_array().cloned().unwrap_or_default();
@@ -5714,6 +5777,9 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 } else if is_destructive_assistant_action(act) {
                     pending_actions.push(act.clone());
                 } else {
+                    if let Some(t) = act["type"].as_str() {
+                        chat_think_step(&thread_id, &format!("Running action: {t}…"));
+                    }
                     receipts.push(execute_assistant_action(
                         core,
                         active_project.as_deref(),
@@ -5721,6 +5787,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     ));
                 }
             }
+            let thinking_trace = chat_think_finish(&thread_id);
             let (summaries, assistant_msg, messages) = append_assistant_reply(
                 core,
                 &thread_id,
@@ -5728,6 +5795,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     "role": "assistant",
                     "text": reply_text,
                     "agent": used_agent,
+                    "thinking": thinking_trace,
                     "actions": receipts,
                     "pending_actions": pending_actions,
                     "ui_actions": ui_actions,
@@ -7245,19 +7313,28 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
                     r.get::<_, i64>(0).map(|v| v != 0)
                 })
                 .unwrap_or(false);
-            let items: Vec<Value> = records::item::load(&p_path)
-                .unwrap_or_default()
-                .into_iter()
-                .take(40)
-                .map(|(_, i)| {
-                    json!({
-                        "id": i.id,
-                        "title": i.title,
-                        "status": i.status.as_str(),
-                        "steps": i.steps.len(),
+            let items: Vec<Value> = if is_active {
+                records::item::load(&p_path)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(30)
+                    .map(|(_, i)| {
+                        json!({
+                            "id": i.id,
+                            "title": i.title,
+                            "status": i.status.as_str(),
+                            "steps": i.steps.len(),
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let item_count = if is_active {
+                items.len()
+            } else {
+                records::item::load(&p_path).map(|v| v.len()).unwrap_or(0)
+            };
             let pcfg = config::ProjectConfig::load(&p_path).ok();
             let routes = pcfg
                 .as_ref()
@@ -7286,6 +7363,7 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
                 "path": proj.path,
                 "paused": paused,
                 "is_active": is_active,
+                "item_count": item_count,
                 "items": items,
                 "routes": routes,
                 "workflow": workflow,
@@ -7363,7 +7441,6 @@ fn assistant_context_snapshot(core: &Foreman, active_project: Option<&str>) -> V
         "appearance": cfg.appearance,
         "safety": cfg.safety,
         "notifications": cfg.notifications,
-        "health": run_health_scan(core).unwrap_or_else(|_| json!({})),
         "agents": agents_summary,
         "accounts": accounts_summary,
         "projects": projects_summary,
@@ -7390,6 +7467,12 @@ fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
          You have FULL guarded control over every project, file build, design preview, model, gateway, limit, media API, routing chain, dev server, and UI view in Holt.\n\
          {mode_guidance}\
          When the owner asks you to inspect, edit, preview designs, change settings, enable/disable models, start/stop/retry runs, create/drop items, or navigate — DO IT directly via `actions` / `ui_actions` instead of telling them to click buttons.\n\
+         CRITICAL — NATURAL PROJECT DISCOVERY & CREATION WORKFLOW:\n\
+         - When the user mentions a new app idea (e.g., \"I want to build a 2027 planner notebook\") WITHOUT explicitly saying \"create it now\" or giving a full spec, **DO NOT** call `create_project` yet!\n\
+         - Instead, respond like a sharp, helpful design & engineering partner: briefly reflect their idea, ask **2–4 crisp clarifying questions** (visual aesthetic/vibe, core views/features, local-first vs backend, preferred routing/overnight mode), and offer to generate **3 clickable UI design previews** (`preview_design`) first so they can see & pick the look before creating anything.\n\
+         - If they ask for UI inspirations or design mockups first, call `{{\"type\":\"preview_design\",\"prompt\":\"...\",\"count\":3}}` (works even before a project exists!).\n\
+         - Call `create_project` ONLY once you have their direction/confirmation (or an explicit \"create project X now\" command). Always pass rich `pitch`, `ui_style`, `must_haves`, and their requested `kickoff_model`/`ui_build_model`/`build_model`, with `\"interactive\":true` so Kickoff lets them review features — and NEVER silently start building behind their back without telling them what was created.\n\
+         - For simple questions (\"how does X work?\", \"what's running?\", \"give me ideas\"), answer concisely with `\"actions\":[]` — no unnecessary actions.\n\
          NEVER claim you started a build or preview without including the corresponding action object in `actions`.\n\
          NEVER invent API keys or ask to print secrets.\n\
          Respond ONLY with a valid JSON object (no surrounding prose):\n\
@@ -7414,7 +7497,7 @@ fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
          - {{\"type\":\"set_voice_config\",\"enabled\":true,\"agent\":\"\",\"base_url\":\"https://api.openai.com/v1\",\"model\":\"whisper-1\",\"language\":\"\"}}\n\
          - {{\"type\":\"set_image_gen_config\",\"provider\":\"agy|api\",\"agent\":\"\",\"base_url\":\"\",\"model\":\"gpt-image-1\",\"size\":\"1024x1024\"}}\n\
          - {{\"type\":\"pause_project\",\"project\":\"name\"}} / {{\"type\":\"resume_project\",\"project\":\"name\"}}\n\
-         - {{\"type\":\"create_project\",\"name\":\"slug\",\"path\":\"~/Documents/slug\",\"pitch\":\"App description\",\"kickoff_model\":\"\",\"ui_build_model\":\"\",\"build_model\":\"\"}}\n\
+         - {{\"type\":\"create_project\",\"name\":\"slug\",\"path\":\"~/Documents/slug\",\"pitch\":\"Detailed app pitch\",\"ui_style\":\"Visual direction & tokens\",\"must_haves\":\"Key features\",\"kickoff_model\":\"\",\"ui_build_model\":\"\",\"build_model\":\"\",\"interactive\":true}}\n\
          - {{\"type\":\"remove_project\",\"project\":\"name\",\"delete_files\":false}}\n\
          - {{\"type\":\"add_idea\",\"project\":\"name\",\"title\":\"...\",\"body\":\"...\"}}\n\
          - {{\"type\":\"approve_idea\",\"project\":\"name\",\"id\":\"S-4\"}}\n\
@@ -7477,15 +7560,129 @@ fn parse_assistant_response(raw: &str) -> Value {
     json!({ "reply": trimmed, "actions": [], "ui_actions": [] })
 }
 
+struct LiveChatThinking {
+    model: String,
+    steps: Vec<String>,
+    reasoning: String,
+}
+
+fn chat_think_store(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, LiveChatThinking>> {
+    static STORE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, LiveChatThinking>>,
+    > = std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn chat_think_reset(thread_id: &str, model: &str, step: &str) {
+    if thread_id.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = chat_think_store().lock() {
+        map.insert(
+            thread_id.to_string(),
+            LiveChatThinking {
+                model: model.to_string(),
+                steps: vec![step.to_string()],
+                reasoning: String::new(),
+            },
+        );
+    }
+}
+
+fn chat_think_step(thread_id: &str, step: &str) {
+    if thread_id.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = chat_think_store().lock() {
+        if let Some(entry) = map.get_mut(thread_id) {
+            if entry.steps.last().map(String::as_str) != Some(step) {
+                entry.steps.push(step.to_string());
+                if entry.steps.len() > 24 {
+                    entry.steps.remove(0);
+                }
+            }
+        }
+    }
+}
+
+fn chat_think_delta(thread_id: &str, delta: &str) {
+    if thread_id.is_empty() || delta.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = chat_think_store().lock() {
+        if let Some(entry) = map.get_mut(thread_id) {
+            entry.reasoning.push_str(delta);
+            if entry.reasoning.len() > 14_000 {
+                let trim_from = entry.reasoning.len() - 12_000;
+                let cut = entry
+                    .reasoning
+                    .char_indices()
+                    .find(|(idx, _)| *idx >= trim_from)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0);
+                entry.reasoning = entry.reasoning[cut..].to_string();
+            }
+        }
+    }
+}
+
+fn chat_think_snapshot(thread_id: &str) -> Value {
+    if let Ok(map) = chat_think_store().lock() {
+        let found = if !thread_id.is_empty() {
+            map.get(thread_id)
+        } else {
+            map.values().next()
+        };
+        if let Some(entry) = found {
+            return json!({
+                "active": true,
+                "model": entry.model,
+                "steps": entry.steps,
+                "thinking": entry.reasoning,
+            });
+        }
+    }
+    json!({ "active": false, "model": "", "steps": [], "thinking": "" })
+}
+
+fn chat_think_finish(thread_id: &str) -> String {
+    if thread_id.is_empty() {
+        return String::new();
+    }
+    let entry = chat_think_store()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(thread_id));
+    match entry {
+        Some(e) => {
+            let mut out = String::new();
+            if !e.steps.is_empty() {
+                out.push_str(&e.steps.join("\n"));
+            }
+            if !e.reasoning.trim().is_empty() {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str(e.reasoning.trim());
+            }
+            out.chars().take(12_000).collect()
+        }
+        None => String::new(),
+    }
+}
+
 fn invoke_assistant_model(
     core: &Foreman,
     requested: Option<&str>,
     history: &[Value],
     snapshot: &Value,
     chat_mode: &str,
+    live_thread: Option<&str>,
+    fast_hint: bool,
 ) -> Result<(String, String)> {
     let sys = assistant_system_prompt(snapshot, chat_mode);
-    invoke_text_model(core, requested, &sys, history, 0.2)
+    invoke_text_model(core, requested, &sys, history, 0.2, live_thread, fast_hint)
 }
 
 fn invoke_text_model(
@@ -7494,6 +7691,8 @@ fn invoke_text_model(
     sys: &str,
     history: &[Value],
     temperature: f64,
+    live_thread: Option<&str>,
+    fast_hint: bool,
 ) -> Result<(String, String)> {
     let cfg = MachineConfig::load(&core.home)?;
     let ig_agent = (cfg.image_gen.provider == "api").then(|| {
@@ -7595,11 +7794,18 @@ fn invoke_text_model(
                     msgs.push(json!({ "role": role, "content": t }));
                 }
             }
-            let payload = json!({
+            let mut payload = json!({
                 "model": model_id,
                 "messages": msgs,
-                "temperature": temperature
+                "temperature": temperature,
+                "stream": true
             });
+            if fast_hint {
+                payload["reasoning_effort"] = json!("low");
+            }
+            if let Some(tid) = live_thread {
+                chat_think_step(tid, &format!("Connected to {cand}…"));
+            }
             let ts_ns = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -7610,8 +7816,9 @@ fn invoke_text_model(
             let mut cmd = std::process::Command::new("curl");
             cmd.args([
                 "-sS",
+                "-N",
                 "--max-time",
-                "120",
+                "600",
                 "-X",
                 "POST",
                 &endpoint,
@@ -7632,13 +7839,58 @@ fn invoke_text_model(
                 }
             }
             cmd.args(["--data-binary", &format!("@{}", body_path.display())]);
-            let curl_out = cmd.output();
-            let _ = std::fs::remove_file(&body_path);
-            let _ = std::fs::remove_file(&cfg_path);
-            match curl_out {
-                Ok(out) if out.status.success() => {
-                    let body = String::from_utf8_lossy(&out.stdout);
-                    if let Ok(resp) = serde_json::from_str::<Value>(&body) {
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let spawned = cmd.spawn();
+            match spawned {
+                Ok(mut child) => {
+                    let mut raw_all = String::new();
+                    let mut content_acc = String::new();
+                    let mut saw_sse = false;
+                    if let Some(stdout) = child.stdout.take() {
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            raw_all.push_str(&line);
+                            raw_all.push('\n');
+                            let trimmed_line = line.trim();
+                            if let Some(data) = trimmed_line.strip_prefix("data:") {
+                                let data = data.trim();
+                                if data.is_empty() || data == "[DONE]" {
+                                    continue;
+                                }
+                                saw_sse = true;
+                                if let Ok(ev) = serde_json::from_str::<Value>(data) {
+                                    let delta = &ev["choices"][0]["delta"];
+                                    if let Some(rc) = delta["reasoning_content"]
+                                        .as_str()
+                                        .or_else(|| delta["reasoning"].as_str())
+                                    {
+                                        if let Some(tid) = live_thread {
+                                            chat_think_delta(tid, rc);
+                                        }
+                                    }
+                                    if let Some(c) = delta["content"].as_str() {
+                                        content_acc.push_str(c);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let status_res = child.wait_with_output();
+                    let _ = std::fs::remove_file(&body_path);
+                    let _ = std::fs::remove_file(&cfg_path);
+                    if saw_sse && !content_acc.trim().is_empty() {
+                        return Ok((cand, content_acc));
+                    }
+                    if let Ok(resp) = serde_json::from_str::<Value>(raw_all.trim()) {
+                        if let Some(rc) = resp["choices"][0]["message"]["reasoning_content"]
+                            .as_str()
+                            .or_else(|| resp["choices"][0]["message"]["reasoning"].as_str())
+                        {
+                            if let Some(tid) = live_thread {
+                                chat_think_delta(tid, rc);
+                            }
+                        }
                         if let Some(content) = resp["choices"][0]["message"]["content"].as_str() {
                             return Ok((cand, content.to_string()));
                         }
@@ -7647,12 +7899,19 @@ fn invoke_text_model(
                             continue;
                         }
                     }
-                    last_err = format!("{cand}: unexpected API response");
-                }
-                Ok(out) => {
-                    last_err = format!("{cand}: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    let stderr_msg = status_res
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                        .unwrap_or_default();
+                    last_err = if !stderr_msg.is_empty() {
+                        format!("{cand}: {stderr_msg}")
+                    } else {
+                        format!("{cand}: unexpected API response")
+                    };
                 }
                 Err(e) => {
+                    let _ = std::fs::remove_file(&body_path);
+                    let _ = std::fs::remove_file(&cfg_path);
                     last_err = format!("{cand}: {e}");
                 }
             }
@@ -7753,6 +8012,7 @@ fn generate_design_preview_set(
     user_prompt: &str,
     count: usize,
     base_option: Option<&Value>,
+    live_thread: Option<&str>,
 ) -> Result<(String, Value)> {
     let mut project_context = String::new();
     if let Some(proj) = active_project {
@@ -7800,7 +8060,8 @@ fn generate_design_preview_set(
         "{project_context}{refine_note}\nOwner's design request:\n{user_prompt}\n\nGenerate {count} distinct interactive HTML design preview option(s) now as strict JSON."
     );
     let hist = vec![json!({ "role": "owner", "text": user_msg })];
-    let (used_agent, raw) = invoke_text_model(core, requested_agent, &sys, &hist, 0.55)?;
+    let (used_agent, raw) =
+        invoke_text_model(core, requested_agent, &sys, &hist, 0.55, live_thread, false)?;
     let parsed = parse_assistant_response(&raw);
     let raw_opts = parsed["options"].as_array().cloned().unwrap_or_default();
     let mut cleaned_opts = Vec::new();
@@ -8148,6 +8409,7 @@ fn execute_assistant_action(
                 .filter(|s| !s.is_empty())
                 .map(String::from)
                 .unwrap_or_else(|| format!("~/Documents/{slug}"));
+            let interactive = action["interactive"].as_bool().unwrap_or(true);
             let r = dispatch(
                 core,
                 "bootstrap_new_project",
@@ -8155,15 +8417,17 @@ fn execute_assistant_action(
                     "name": slug,
                     "path": path,
                     "pitch": action["pitch"].as_str().unwrap_or(raw_name),
+                    "ui_style": action["ui_style"].as_str().unwrap_or(""),
+                    "must_haves": action["must_haves"].as_str().unwrap_or(""),
+                    "constraints": action["constraints"].as_str().unwrap_or(""),
                     "kickoff_model": action["kickoff_model"].as_str().unwrap_or(""),
                     "ui_build_model": action["ui_build_model"].as_str().unwrap_or(""),
                     "build_model": action["build_model"].as_str().unwrap_or(""),
+                    "interactive": interactive,
                 }),
             )?;
-            Ok(format!(
-                "created project `{}`",
-                r["name"].as_str().unwrap_or(&slug)
-            ))
+            let created_name = r["name"].as_str().unwrap_or(&slug);
+            Ok(format!("created_project:{created_name}"))
         }
         "remove_project" | "delete_project" => {
             let p = require_proj()?;

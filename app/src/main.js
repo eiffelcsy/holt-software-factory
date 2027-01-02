@@ -3153,23 +3153,70 @@ function renderAssistant() {
     ? (state.runs || []).find(r => r.project === scopedProj && ['queued', 'starting', 'running', 'checking', 'merging'].includes(r.status))
     : null;
 
-  const renderThreadRow = (t, showProj = false) => {
+  const renderThreadRow = (t) => {
     const active = t.id === state.assistantThreadId;
-    return `<div class="cx-chat-row ${active ? 'active' : ''}">
+    return `<div class="cx-chat-row cx-chat-nested ${active ? 'active' : ''}">
       <button type="button" class="cx-chat-btn" data-action="assistant-select-thread" data-thread="${esc(t.id)}" title="${esc(t.title || 'New conversation')}">
-        <span>${esc(t.title || 'New conversation')}${showProj ? `<span class="cx-thread-proj">${esc(t.project || 'All Projects')}</span>` : ''}</span>
+        <span>${esc(t.title || 'New conversation')}</span>
       </button>
       <button type="button" class="cx-chat-del" data-action="assistant-delete-thread" data-thread="${esc(t.id)}" title="Delete conversation" aria-label="Delete conversation">×</button>
     </div>`;
   };
-  const scopedThreads = threads.filter(t => (t.project || '') === scopedProj);
-  const otherThreads = threads.filter(t => (t.project || '') !== scopedProj);
-  const threadListHtml = (scopedThreads.length
-    ? scopedThreads.map(t => renderThreadRow(t, false)).join('')
-    : `<div class="muted mono" style="padding:8px 6px;font-size:10px">No chats in ${esc(scopedProj || 'All Projects')} yet</div>`)
-    + (otherThreads.length
-      ? `<div class="cx-rail-label" style="margin-top:12px;border-top:1px solid var(--rule);padding-top:10px">${scopedProj ? 'Other chats' : 'Project chats'} (${otherThreads.length})</div>${otherThreads.map(t => renderThreadRow(t, true)).join('')}`
-      : '');
+  if (!state.assistantExpandedGroups) state.assistantExpandedGroups = new Set(['all', ...(scopedProj ? [scopedProj] : [])]);
+  const allThreads = threads.filter(t => !(t.project || ''));
+  const allExpanded = state.assistantExpandedGroups.has('all') || scopeVal === 'all';
+  const allGroupHtml = `
+    <div class="cx-proj-group ${scopeVal === 'all' ? 'is-active' : ''}">
+      <div class="cx-proj-head">
+        <button type="button" class="cx-proj-toggle" data-action="assistant-select-project-group" data-project="all">
+          <span class="cx-proj-chev">${allExpanded ? '▾' : '▸'}</span>
+          <span class="cx-proj-name">All Projects</span>
+          <span class="cx-proj-count">${allThreads.length}</span>
+        </button>
+        <button type="button" class="cx-proj-add" data-action="assistant-new-thread" data-project="" title="New All Projects chat">+</button>
+      </div>
+      ${allExpanded ? `<div class="cx-proj-chats">${allThreads.length ? allThreads.map(renderThreadRow).join('') : `<div class="muted mono" style="padding:6px 8px 6px 22px;font-size:10px">No general chats yet</div>`}</div>` : ''}
+    </div>`;
+  const projectGroupsHtml = projects.length
+    ? `<div class="cx-rail-label" style="margin-top:10px">Projects (${projects.length})</div>` + projects.map(pName => {
+        const pThreads = threads.filter(t => (t.project || '') === pName);
+        const isActiveGroup = scopedProj === pName;
+        const isExpanded = state.assistantExpandedGroups.has(pName) || isActiveGroup;
+        const pLive = (state.runs || []).some(r => r.project === pName && ['starting', 'running', 'checking', 'merging'].includes(r.status));
+        return `<div class="cx-proj-group ${isActiveGroup ? 'is-active' : ''}">
+          <div class="cx-proj-head">
+            <button type="button" class="cx-proj-toggle" data-action="assistant-select-project-group" data-project="${esc(pName)}">
+              <span class="cx-proj-chev">${isExpanded ? '▾' : '▸'}</span>
+              ${pLive ? '<span class="dot blue live" style="width:6px;height:6px;flex:none"></span>' : ''}
+              <span class="cx-proj-name">${esc(pName)}</span>
+              <span class="cx-proj-count">${pThreads.length}</span>
+            </button>
+            <button type="button" class="cx-proj-add" data-action="assistant-new-thread" data-project="${esc(pName)}" title="New chat in ${esc(pName)}">+</button>
+          </div>
+          ${isExpanded ? `<div class="cx-proj-chats">${pThreads.length ? pThreads.map(renderThreadRow).join('') : `<div class="muted mono" style="padding:6px 8px 6px 22px;font-size:10px">No chats yet — click +</div>`}</div>` : ''}
+        </div>`;
+      }).join('')
+    : `<div class="cx-rail-label" style="margin-top:10px">Projects (0)</div><div class="muted mono" style="padding:6px 8px;font-size:10px;line-height:1.5">No projects yet — describe an idea in All Projects chat to start one.</div>`;
+  const threadListHtml = allGroupHtml + projectGroupsHtml;
+
+  const renderChatThinkingBox = (thinkingText, key, isLive = false, liveSteps = []) => {
+    const bodyText = String(thinkingText || '').trim();
+    const stepsList = Array.isArray(liveSteps) ? liveSteps.filter(Boolean) : [];
+    const latestStep = stepsList[stepsList.length - 1] || (chatMode === 'preview' ? 'Generating visual design previews…' : 'Thinking…');
+    if (!isLive && !bodyText) return '';
+    const isOpen = Boolean(state.openDetails?.get(`${state.view}:${key}`));
+    const content = [
+      ...(stepsList.length ? [stepsList.map(s => `• ${s}`).join('\n')] : []),
+      ...(bodyText ? [bodyText] : []),
+    ].join('\n\n') || latestStep;
+    return `<details class="thinking-box ${isLive ? 'is-live' : ''}" data-details-key="${esc(key)}" ${isOpen ? 'open' : ''} style="margin-bottom:10px">
+      <summary class="thinking-summary">
+        <span class="thinking-lead">${isLive ? '<span class="dot blue live"></span>' : '<span class="thinking-check">▸</span>'}<strong>${isLive ? esc(latestStep) : 'Thought process'}</strong></span>
+        <span class="mono muted" style="font-size:10px">${isLive ? 'live' : `${Math.max(1, bodyText.split('\n').length)} lines`}</span>
+      </summary>
+      <pre class="thinking-body">${esc(content)}</pre>
+    </details>`;
+  };
 
   const bodyHtml = msgs.length
     ? `<div class="cx-col">${msgs.map((m, msgIdx) => {
@@ -3177,9 +3224,27 @@ function renderAssistant() {
           return `<div class="cx-msg-user">${esc(m.text || '')}</div>`;
         }
         const receipts = Array.isArray(m.actions) ? m.actions : [];
-        const recHtml = receipts.length
-          ? `<div class="cx-receipts">${receipts.map(r => `<div class="cx-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✗'}</span><strong>${esc(r.type || 'action')}</strong><span>${esc(r.summary || r.detail || '')}</span></div>`).join('')}</div>`
+        const createdCards = receipts
+          .filter(r => r.ok && r.type === 'create_project' && String(r.summary || '').startsWith('created_project:'))
+          .map(r => {
+            const pName = String(r.summary).slice('created_project:'.length).trim();
+            return `<div class="panel pad between" style="margin-top:10px;border-left:2px solid var(--accent);gap:12px;flex-wrap:wrap">
+              <div>
+                <div class="eyebrow" style="color:var(--accent)">Project Created</div>
+                <strong style="font-size:13.5px">${esc(pName)}</strong>
+                <div class="muted" style="font-size:11.5px;margin-top:2px">Kickoff is preparing your proposal — open the project to review &amp; build.</div>
+              </div>
+              <div class="flex" style="gap:6px">
+                <button type="button" class="primary small" data-action="open-created-project" data-project="${esc(pName)}" data-target-view="next">Review Kickoff →</button>
+                <button type="button" class="subtle small" data-action="open-created-project" data-project="${esc(pName)}" data-target-view="factory">Open project</button>
+              </div>
+            </div>`;
+          }).join('');
+        const regularReceipts = receipts.filter(r => !(r.ok && r.type === 'create_project' && String(r.summary || '').startsWith('created_project:')));
+        const recHtml = regularReceipts.length
+          ? `<div class="cx-receipts">${regularReceipts.map(r => `<div class="cx-receipt ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✗'}</span><strong>${esc(r.type || 'action')}</strong><span>${esc(r.summary || r.detail || '')}</span></div>`).join('')}</div>`
           : '';
+        const thinkingHtml = renderChatThinkingBox(m.thinking || '', `chat-think-${msgIdx}`, false, []);
         const previews = Array.isArray(m.design_previews) ? m.design_previews : [];
         const previewsHtml = previews.length
           ? `<div class="design-preview-grid">${previews.map((opt, idx) => {
@@ -3213,10 +3278,11 @@ function renderAssistant() {
           : '';
         return `<div class="cx-msg-ai">
           <div class="cx-msg-meta"><span>${esc(modelDisplayName(m.agent || 'holt'))}</span>${m.at ? `<span>${fmtTime(m.at)}</span>` : ''}</div>
+          ${thinkingHtml}
           <div class="cx-msg-body md-body">${renderMarkdown(m.text || '')}</div>
-          ${previewsHtml}${recHtml}${pendingHtml}
+          ${createdCards}${previewsHtml}${recHtml}${pendingHtml}
         </div>`;
-      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantModel || 'holt'))}</span></div><div class="cx-msg-body muted mono" style="font-size:11.5px">● ${chatMode === 'preview' ? 'Generating interactive visual design previews…' : 'Thinking & executing…'}</div></div>` : ''}${scopedActiveRun ? `<div style="margin-top:6px">${renderThinkingTrace(scopedActiveRun, { key: `chat-run-${scopedActiveRun.id}` })}</div>` : ''}</div>`
+      }).join('')}${state.assistantSending ? `<div class="cx-msg-ai"><div class="cx-msg-meta"><span>${esc(modelDisplayName(state.assistantLiveThinking?.model || state.assistantModel || 'holt'))}</span></div>${renderChatThinkingBox(state.assistantLiveThinking?.thinking || '', 'chat-live-think', true, state.assistantLiveThinking?.steps || [])}</div>` : ''}${scopedActiveRun ? `<div style="margin-top:6px">${renderThinkingTrace(scopedActiveRun, { key: `chat-run-${scopedActiveRun.id}` })}</div>` : ''}</div>`
     : `<div class="cx-empty">
         <div class="cx-empty-logo">${mark}</div>
         <h2>${scopedProj ? `Holt Chat · ${esc(scopedProj)}` : 'Holt Chat'}</h2>
@@ -3260,10 +3326,9 @@ function renderAssistant() {
         <span class="cx-brand" data-tauri-drag-region>${mark}<span data-tauri-drag-region>Chat</span></span>
         <button type="button" class="cx-back" data-view="factory" title="Return to Factory">← Factory</button>
       </div>
-      <button type="button" class="cx-new-btn" data-action="assistant-new-thread">
+      <button type="button" class="cx-new-btn" data-action="assistant-new-thread" data-project="${esc(scopedProj)}">
         <span>+ New chat${scopedProj ? ` · ${esc(scopedProj)}` : ''}</span>
       </button>
-      <div class="cx-rail-label">${scopedProj ? `${esc(scopedProj)} chats (${scopedThreads.length})` : `All Projects (${scopedThreads.length})`}</div>
       <div class="cx-rail-list">${threadListHtml}</div>
       <div class="cx-rail-foot">
         <div>${projects.length} project${projects.length === 1 ? '' : 's'} · ${activeWorkers} active</div>
@@ -3274,10 +3339,7 @@ function renderAssistant() {
       <header class="cx-head" data-tauri-drag-region>
         <span class="cx-head-title" data-tauri-drag-region>${esc(activeTitle)}</span>
         <div class="flex" style="gap:8px;align-items:center">
-          <div class="cx-scope-seg" role="group" aria-label="Chat scope">
-            ${state.project ? `<button type="button" class="${scopeVal === state.project ? 'active' : ''}" data-action="assistant-set-scope" data-scope="${esc(state.project)}">${esc(state.project)}</button>` : ''}
-            <button type="button" class="${scopeVal === 'all' ? 'active' : ''}" data-action="assistant-set-scope" data-scope="all">All Projects</button>
-          </div>
+          ${scopedProj ? `<button type="button" class="small ghost" data-action="assistant-set-scope" data-scope="all" title="Switch to All Projects chat">All Projects</button>` : `<span class="mono muted" style="font-size:10.5px;padding:0 6px">All Projects</span>`}
           ${scopedProj || state.activeDesignPreview ? `<button type="button" class="small ${state.assistantSplitOpen ? 'primary' : 'subtle'}" data-action="assistant-toggle-split" title="Toggle Live App &amp; Design Preview split pane">${icon('external')} ${state.assistantSplitOpen ? 'Preview on' : 'Preview'}</button>` : ''}
           ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
         </div>
@@ -3356,10 +3418,22 @@ async function sendAssistantMessage(rawText, overrideMode = '') {
   const baseOption = state.assistantRefiningOption || null;
   state.assistantRefiningOption = null;
   state.assistantSending = true;
+  state.assistantLiveThinking = { active: true, model: state.assistantModel || 'holt', steps: [mode === 'preview' ? 'Generating interactive design previews…' : 'Thinking…'], thinking: '' };
   state.assistantMessages = [...(state.assistantMessages || []), { id: Date.now(), role: 'owner', text, mode, at: new Date().toISOString() }];
   render(true);
   const streamEl = $('#cmd-stream');
   if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+  let thinkTimer = null;
+  if (typeof setInterval !== 'undefined') {
+    thinkTimer = setInterval(() => {
+      if (!state.assistantSending) return;
+      api('assistant_thinking', { thread_id: state.assistantThreadId || '' }).then(res => {
+        if (!state.assistantSending || !res?.active) return;
+        state.assistantLiveThinking = res;
+        if (state.view === 'assistant') render(true);
+      }).catch(() => {});
+    }, 650);
+  }
   try {
     const payload = {
       thread_id: state.assistantThreadId || '',
@@ -3397,7 +3471,9 @@ async function sendAssistantMessage(rawText, overrideMode = '') {
       at: new Date().toISOString(),
     }];
   } finally {
+    if (thinkTimer) clearInterval(thinkTimer);
     state.assistantSending = false;
+    state.assistantLiveThinking = null;
     render(true);
     const s2 = $('#cmd-stream');
     if (s2) s2.scrollTop = s2.scrollHeight;
@@ -4797,13 +4873,51 @@ async function handleAction(el) {
   } else if (a === 'assistant-chip') {
     await sendAssistantMessage(d.prompt || '', d.mode || '');
   } else if (a === 'assistant-new-thread') {
-    const projParam = state.assistantScope && state.assistantScope !== 'all' ? state.assistantScope : '';
+    const projParam = d.project !== undefined ? String(d.project || '') : (state.assistantScope && state.assistantScope !== 'all' ? state.assistantScope : '');
+    state.assistantScope = projParam || 'all';
+    if (projParam && state.project !== projParam) state.project = projParam;
+    if (!state.assistantExpandedGroups) state.assistantExpandedGroups = new Set();
+    state.assistantExpandedGroups.add(projParam || 'all');
     const res = await api('assistant_new_thread', { project: projParam });
     state.assistantThreads = Array.isArray(res?.threads) ? res.threads : state.assistantThreads;
     state.assistantThreadId = res?.active_thread || '';
     state.assistantMessages = [];
     render(true);
     $('#assistant-input')?.focus();
+  } else if (a === 'assistant-select-project-group') {
+    const target = String(d.project || 'all');
+    if (!state.assistantExpandedGroups) state.assistantExpandedGroups = new Set();
+    const alreadyActive = (state.assistantScope || 'all') === target;
+    if (alreadyActive && state.assistantExpandedGroups.has(target)) {
+      state.assistantExpandedGroups.delete(target);
+      render(true);
+      return;
+    }
+    state.assistantExpandedGroups.add(target);
+    state.assistantScope = target;
+    const projParam = target !== 'all' ? target : '';
+    if (projParam && state.project !== projParam) state.project = projParam;
+    const matching = (state.assistantThreads || []).filter(t => (t.project || '') === projParam);
+    if (matching.length) {
+      const res = await api('assistant_history', { project: projParam, thread_id: matching[0].id }).catch(() => null);
+      if (Array.isArray(res?.threads)) state.assistantThreads = res.threads;
+      state.assistantThreadId = res?.active_thread || matching[0].id;
+      state.assistantMessages = Array.isArray(res?.messages) ? res.messages : [];
+    } else {
+      state.assistantThreadId = '';
+      state.assistantMessages = [];
+    }
+    render(true);
+  } else if (a === 'open-created-project') {
+    const pName = String(d.project || '').trim();
+    const targetView = String(d.targetView || 'next');
+    if (pName) {
+      state.project = pName;
+      state.assistantScope = pName;
+      resetProjectScopedState();
+      state.view = VIEW_ORDER.includes(targetView) ? targetView : 'next';
+      await refresh(true, true);
+    }
   } else if (a === 'assistant-select-thread') {
     const picked = (state.assistantThreads || []).find(t => t.id === (d.thread || ''));
     if (picked && typeof picked.project === 'string') {

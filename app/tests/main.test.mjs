@@ -292,7 +292,8 @@ test('Live preview pane, collapsible in-chat Thinking trace, Quick Edit mode, Un
   assert.equal(hooks.state.view, 'assistant');
   assert.equal(hooks.state.assistantScope, 'demo');
   assert.match(node('#main').innerHTML, /All Projects/);
-  assert.match(node('#main').innerHTML, /data-scope="demo"/);
+  assert.match(node('#main').innerHTML, /data-action="assistant-select-project-group" data-project="demo"/);
+  assert.doesNotMatch(node('#main').innerHTML, /data-scope="demo"/);
   assert.match(node('#main').innerHTML, /Direct Edit/);
   assert.match(node('#main').innerHTML, /Preview Design/);
   assert.match(node('#main').innerHTML, /Factory Plan/);
