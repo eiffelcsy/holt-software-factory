@@ -246,6 +246,34 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
     drop(q);
     // Allow Usage, Models, and global memory/skills to load cleanly even with zero projects.
     if project_trimmed.is_empty() {
+        let mut q = store.db.prepare("SELECT r.stage,coalesce(nullif(r.model,''),r.agent),count(*),sum(r.status='merged'),sum(r.status='merged' AND r.tries=0),coalesce(sum(u.input),0),coalesce(sum(u.output),0),sum(u.cost),r.agent FROM run r LEFT JOIN (SELECT run,sum(input) input,sum(output) output,sum(cost_usd) cost FROM usage GROUP BY run) u ON u.run=r.id WHERE r.agent IS NOT NULL AND r.agent NOT IN ('owner','verification') GROUP BY r.stage,coalesce(nullif(r.model,''),r.agent),r.agent ORDER BY r.stage,coalesce(nullif(r.model,''),r.agent)")?;
+        let global_route_stats = q
+            .query_map([], |r| {
+                Ok(json!({
+                    "stage": r.get::<_, String>(0)?,
+                    "agent": r.get::<_, String>(1)?,
+                    "runs": r.get::<_, i64>(2)?,
+                    "merged": r.get::<_, i64>(3)?,
+                    "first_pass": r.get::<_, i64>(4)?,
+                    "input": r.get::<_, i64>(5)?,
+                    "output": r.get::<_, i64>(6)?,
+                    "cost_usd": r.get::<_, Option<f64>>(7)?,
+                    "gateway": r.get::<_, Option<String>>(8)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
+        let mut q = store.db.prepare("SELECT coalesce(u.stage,'build'),coalesce(sum(coalesce(u.input,0)+coalesce(u.output,0)),0),count(distinct u.run) FROM usage u WHERE u.at>=?1 GROUP BY coalesce(u.stage,'build') ORDER BY sum(coalesce(u.input,0)+coalesce(u.output,0)) DESC")?;
+        let global_stages = q
+            .query_map([&cutoff_30d], |r| {
+                Ok(json!({
+                    "stage": r.get::<_, String>(0)?,
+                    "units": r.get::<_, f64>(1)?,
+                    "runs": r.get::<_, i64>(2)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
         drop(store);
         let global_memory =
             std::fs::read_to_string(core.home.join(config::GLOBAL_MEMORY_FILE)).ok();
@@ -267,18 +295,18 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
                 }
             }
         }
-        return Ok(json!({
+        let val = json!({
             "at": now.to_string(),
             "accounts": accounts,
             "samples": samples,
-            "stages": [],
+            "stages": global_stages,
             "projects_usage": projects_usage,
             "events": [],
             "run_details": [],
             "account_sessions": sessions,
             "routing_log": [],
             "reviews": [],
-            "route_stats": [],
+            "route_stats": global_route_stats,
             "limits": machine.limits,
             "sittings": machine.owner,
             "global_memory": global_memory,
@@ -287,7 +315,11 @@ pub fn snapshot(core: &Foreman, project: &str) -> Result<Value> {
             "running_processes_count": 0,
             "sample_limit": 10000,
             "sample_truncated": samples.len() == 10000,
-        }));
+        });
+        if let Ok(mut cache) = snapshot_cache().lock() {
+            cache.insert(cache_key, (rev, db_sig, Instant::now(), val.clone()));
+        }
+        return Ok(val);
     }
     let path = store.project_path(project_trimmed)?;
     let config = ProjectConfig::load(&path)?;

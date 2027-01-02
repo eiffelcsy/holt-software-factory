@@ -4666,7 +4666,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             "version": env!("CARGO_PKG_VERSION"),
             "build_id": crate::BUILD_ID,
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map", "overnight_auto_heal", "blocker_only_review", "chat_live_thinking", "chat_project_tree"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map", "overnight_auto_heal", "blocker_only_review", "chat_live_thinking", "chat_project_tree", "cli_live_thinking", "cli_model_picker"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -5286,6 +5286,23 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             }
             let text = parsed["text"].as_str().unwrap_or("").trim().to_string();
             Ok(json!({ "text": text }))
+        }
+        "discover_cli_models" => {
+            let name = required(p, "name")?.trim().to_string();
+            let cfg = MachineConfig::load(&core.home)?;
+            let agent = cfg
+                .agents
+                .get(&name)
+                .with_context(|| format!("unknown agent `{name}`"))?;
+            let adapter = agent.adapter.as_str();
+            let (models, default_model) = discover_cli_models_for_adapter(adapter);
+            Ok(json!({
+                "name": name,
+                "adapter": adapter,
+                "models": models,
+                "default_model": default_model,
+                "selected": agent.models,
+            }))
         }
         "assistant_history" => {
             let lock = core.repo_lock("@assistant")?;
@@ -7532,7 +7549,7 @@ fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
          - Call `create_project` ONLY once you have their direction/confirmation (or an explicit \"create project X now\" command). Always pass rich `pitch`, `ui_style`, `must_haves`, and their requested `kickoff_model`/`ui_build_model`/`build_model`, with `\"interactive\":true` so Kickoff lets them review features — and NEVER silently start building behind their back without telling them what was created.\n\
          - For simple questions (\"how does X work?\", \"what's running?\", \"give me ideas\"), answer concisely with `\"actions\":[]` — no unnecessary actions.\n\
          CRITICAL — MEMORY, DESIGN PREVIEWS & ACTION HONESTY:\n\
-         - Always read `[Design Previews shown in this message: ...]` and `[Actions executed: ...]` in conversation history so you remember every preview name, palette, and prior action even if the user switched models.\n\
+         - Read the `Recent Thread Memory` section at the bottom of this system prompt to remember every design preview name, palette, and executed action even if the user switched models. NEVER echo `[Design Previews ...]` or `[Actions executed ...]` tags in your reply.\n\
          - When the user asks to regenerate, refine, or tweak ONE specific named preview (e.g. \"regenerate Kite\" or \"make Kite darker\"), emit `{{\"type\":\"preview_design\",\"base_option_name\":\"Kite\",\"count\":1,\"prompt\":\"Exact changes or regeneration instructions for Kite\"}}` — NEVER regenerate 3 unrelated designs unless the user explicitly asks for 3 new ones!\n\
          - NEVER write \"firing now\", \"generating now\", or \"starting now\" unless you include the corresponding action object in `actions` in THIS EXACT JSON response. Actions run synchronously right now — if `actions` is `[]`, NOTHING runs.\n\
          NEVER invent API keys or ask to print secrets.\n\
@@ -7609,11 +7626,23 @@ fn parse_assistant_response(raw: &str) -> Value {
             return v;
         }
     }
-    if let (Some(start), Some(end)) = (stripped.find('{'), stripped.rfind('}')) {
+    if let (Some(start), Some(end)) = (
+        stripped.rfind("{\"reply\"").or_else(|| stripped.find('{')),
+        stripped.rfind('}'),
+    ) {
         if end > start {
-            if let Ok(v) = serde_json::from_str::<Value>(&stripped[start..=end]) {
+            let slice = &stripped[start..=end];
+            if let Ok(v) = serde_json::from_str::<Value>(slice) {
                 if v.is_object() {
                     return v;
+                }
+            }
+            for suffix in ["}", "]}", "\"}]}"] {
+                let candidate = format!("{slice}{suffix}");
+                if let Ok(v) = serde_json::from_str::<Value>(&candidate) {
+                    if v.is_object() {
+                        return v;
+                    }
                 }
             }
         }
@@ -7733,6 +7762,175 @@ fn chat_think_finish(thread_id: &str) -> String {
     }
 }
 
+fn resolve_cli_binary(cli_bin: &str) -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let extra_dirs = [
+        format!("{home}/.local/bin"),
+        "/opt/homebrew/bin".to_string(),
+        "/usr/local/bin".to_string(),
+    ];
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    for dir in path_var.split(':').map(String::from).chain(extra_dirs) {
+        if dir.is_empty() {
+            continue;
+        }
+        let cand_path = std::path::Path::new(&dir).join(cli_bin);
+        if cand_path.is_file() {
+            return cand_path;
+        }
+    }
+    std::path::PathBuf::from(cli_bin)
+}
+
+fn discover_cli_models_for_adapter(adapter: &str) -> (Vec<String>, String) {
+    if adapter.contains("antigravity") {
+        let bin = resolve_cli_binary("agy");
+        let mut models = Vec::new();
+        if let Ok(out) = std::process::Command::new(&bin)
+            .arg("models")
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for raw_line in text.lines() {
+                let line = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
+                let Some(first) = line.split_whitespace().next() else {
+                    continue;
+                };
+                if first.len() >= 4
+                    && first
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+                    && (first.contains('-') || first.contains('_'))
+                    && !first.eq_ignore_ascii_case("fetching")
+                    && !models.iter().any(|m| m == first)
+                {
+                    models.push(first.to_string());
+                }
+            }
+        }
+        return (models, String::new());
+    }
+    if adapter.contains("codex") {
+        let mut default_model = String::new();
+        let mut models: Vec<String> = Vec::new();
+        if let Ok(home) = std::env::var("HOME") {
+            let cfg_path = std::path::Path::new(&home).join(".codex/config.toml");
+            if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
+                for line in raw.lines() {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix("model") {
+                        let rest = rest.trim();
+                        if let Some(val) = rest.strip_prefix('=') {
+                            let v = val.trim().trim_matches('"').trim_matches('\'');
+                            if !v.is_empty() {
+                                default_model = v.to_string();
+                                models.push(v.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for preset in ["gpt-6.1-sol", "gpt-5.4", "gpt-5.3-codex", "o3", "o4-mini"] {
+            if !models.iter().any(|m| m == preset) {
+                models.push(preset.to_string());
+            }
+        }
+        return (models, default_model);
+    }
+    if adapter.contains("claude") {
+        return (
+            vec![
+                "claude-opus-4-6".into(),
+                "claude-sonnet-4-6".into(),
+                "claude-haiku-4-5".into(),
+            ],
+            String::new(),
+        );
+    }
+    if adapter.contains("gemini") {
+        return (
+            vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()],
+            String::new(),
+        );
+    }
+    (Vec::new(), String::new())
+}
+
+fn build_thread_memory_context(history: &[Value]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let recent = if history.len() > 16 {
+        &history[history.len() - 16..]
+    } else {
+        history
+    };
+    for (idx, m) in recent.iter().enumerate() {
+        let turn = idx + 1;
+        if let Some(previews) = m["design_previews"].as_array() {
+            if !previews.is_empty() {
+                let items: Vec<String> = previews
+                    .iter()
+                    .enumerate()
+                    .map(|(i, opt)| {
+                        let name = opt["name"].as_str().unwrap_or("Untitled");
+                        let tag = opt["tagline"].as_str().unwrap_or("");
+                        let fonts = opt["fonts"].as_str().unwrap_or("");
+                        format!(
+                            "{}. \"{name}\"{}{}",
+                            i + 1,
+                            if tag.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {tag}")
+                            },
+                            if fonts.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (fonts: {fonts})")
+                            }
+                        )
+                    })
+                    .collect();
+                lines.push(format!(
+                    "- Turn {turn} generated design previews: {}",
+                    items.join("; ")
+                ));
+            }
+        }
+        if let Some(acts) = m["actions"].as_array() {
+            if !acts.is_empty() {
+                let items: Vec<String> = acts
+                    .iter()
+                    .map(|a| {
+                        let ok = if a["ok"].as_bool().unwrap_or(false) {
+                            "ok"
+                        } else {
+                            "failed"
+                        };
+                        let kind = a["type"].as_str().unwrap_or("action");
+                        let sum = a["summary"].as_str().unwrap_or("");
+                        format!("{kind} ({ok}): {sum}")
+                    })
+                    .collect();
+                lines.push(format!(
+                    "- Turn {turn} executed actions: {}",
+                    items.join("; ")
+                ));
+            }
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nRecent Thread Memory (read-only context — NEVER echo these tags in your reply):\n{}",
+            lines.join("\n")
+        )
+    }
+}
+
 fn invoke_assistant_model(
     core: &Foreman,
     requested: Option<&str>,
@@ -7742,68 +7940,9 @@ fn invoke_assistant_model(
     live_thread: Option<&str>,
     fast_hint: bool,
 ) -> Result<(String, String)> {
-    let sys = assistant_system_prompt(snapshot, chat_mode);
+    let mut sys = assistant_system_prompt(snapshot, chat_mode);
+    sys.push_str(&build_thread_memory_context(history));
     invoke_text_model(core, requested, &sys, history, 0.2, live_thread, fast_hint)
-}
-
-fn format_history_message(m: &Value) -> String {
-    let mut out = m["text"].as_str().unwrap_or("").trim().to_string();
-    if let Some(previews) = m["design_previews"].as_array() {
-        if !previews.is_empty() {
-            let summaries: Vec<String> = previews
-                .iter()
-                .enumerate()
-                .map(|(i, opt)| {
-                    let name = opt["name"].as_str().unwrap_or("Untitled");
-                    let tag = opt["tagline"].as_str().unwrap_or("");
-                    let fonts = opt["fonts"].as_str().unwrap_or("");
-                    format!(
-                        "{}. \"{name}\"{}{}",
-                        i + 1,
-                        if tag.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" — {tag}")
-                        },
-                        if fonts.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" (fonts: {fonts})")
-                        }
-                    )
-                })
-                .collect();
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&format!(
-                "[Design Previews shown in this message: {}]",
-                summaries.join("; ")
-            ));
-        }
-    }
-    if let Some(acts) = m["actions"].as_array() {
-        if !acts.is_empty() {
-            let summaries: Vec<String> = acts
-                .iter()
-                .map(|a| {
-                    let mark = if a["ok"].as_bool().unwrap_or(false) {
-                        "✓"
-                    } else {
-                        "✗"
-                    };
-                    let kind = a["type"].as_str().unwrap_or("action");
-                    let sum = a["summary"].as_str().unwrap_or("");
-                    format!("{mark} {kind}: {sum}")
-                })
-                .collect();
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&format!("[Actions executed: {}]", summaries.join("; ")));
-        }
-    }
-    out
 }
 
 fn invoke_text_model(
@@ -7914,131 +8053,155 @@ fn invoke_text_model(
                 } else {
                     "user"
                 };
-                let content = format_history_message(m);
-                if !content.is_empty() {
-                    msgs.push(json!({ "role": role, "content": content }));
+                if let Some(t) = m["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    msgs.push(json!({ "role": role, "content": t }));
                 }
             }
-            let mut payload = json!({
-                "model": model_id,
-                "messages": msgs,
-                "temperature": temperature,
-                "stream": true
-            });
-            if fast_hint {
-                payload["reasoning_effort"] = json!("low");
-            }
-            if let Some(tid) = live_thread {
-                chat_think_step(tid, &format!("Connected to {cand}…"));
-            }
-            let ts_ns = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let body_path = std::env::temp_dir().join(format!("holt-cmd-body-{ts_ns}.json"));
-            let cfg_path = std::env::temp_dir().join(format!("holt-cmd-cfg-{ts_ns}.curl"));
-            let _ = std::fs::write(&body_path, payload.to_string());
-            let mut cmd = std::process::Command::new("curl");
-            cmd.args([
-                "-sS",
-                "-N",
-                "--max-time",
-                "600",
-                "-X",
-                "POST",
-                &endpoint,
-                "-H",
-                "Content-Type: application/json",
-            ]);
-            if !api_key.trim().is_empty() {
-                if let Ok(mut f) = OpenOptions::new()
-                    .create(true)
-                    .truncate(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&cfg_path)
-                {
-                    let escaped = api_key.trim().replace('\\', "\\\\").replace('"', "\\\"");
-                    let _ = writeln!(f, "header = \"Authorization: Bearer {escaped}\"");
-                    cmd.args(["--config", &cfg_path.to_string_lossy()]);
+            let mut use_json_format = true;
+            let mut api_reply: Option<String> = None;
+            for attempt in 0..2 {
+                let mut payload = json!({
+                    "model": model_id,
+                    "messages": msgs,
+                    "temperature": temperature,
+                    "stream": true
+                });
+                if use_json_format {
+                    payload["response_format"] = json!({ "type": "json_object" });
                 }
-            }
-            cmd.args(["--data-binary", &format!("@{}", body_path.display())]);
-            cmd.stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
-            let spawned = cmd.spawn();
-            match spawned {
-                Ok(mut child) => {
-                    let mut raw_all = String::new();
-                    let mut content_acc = String::new();
-                    let mut saw_sse = false;
-                    if let Some(stdout) = child.stdout.take() {
-                        let reader = BufReader::new(stdout);
-                        for line in reader.lines().map_while(Result::ok) {
-                            raw_all.push_str(&line);
-                            raw_all.push('\n');
-                            let trimmed_line = line.trim();
-                            if let Some(data) = trimmed_line.strip_prefix("data:") {
-                                let data = data.trim();
-                                if data.is_empty() || data == "[DONE]" {
-                                    continue;
-                                }
-                                saw_sse = true;
-                                if let Ok(ev) = serde_json::from_str::<Value>(data) {
-                                    let delta = &ev["choices"][0]["delta"];
-                                    if let Some(rc) = delta["reasoning_content"]
-                                        .as_str()
-                                        .or_else(|| delta["reasoning"].as_str())
-                                    {
-                                        if let Some(tid) = live_thread {
-                                            chat_think_delta(tid, rc);
+                if fast_hint {
+                    payload["reasoning_effort"] = json!("low");
+                }
+                if attempt == 0 {
+                    if let Some(tid) = live_thread {
+                        chat_think_step(tid, &format!("Connected to {cand}…"));
+                    }
+                }
+                let ts_ns = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let body_path =
+                    std::env::temp_dir().join(format!("holt-cmd-body-{ts_ns}-{attempt}.json"));
+                let cfg_path =
+                    std::env::temp_dir().join(format!("holt-cmd-cfg-{ts_ns}-{attempt}.curl"));
+                let _ = std::fs::write(&body_path, payload.to_string());
+                let mut cmd = std::process::Command::new("curl");
+                cmd.args([
+                    "-sS",
+                    "-N",
+                    "--max-time",
+                    "600",
+                    "-X",
+                    "POST",
+                    &endpoint,
+                    "-H",
+                    "Content-Type: application/json",
+                ]);
+                if !api_key.trim().is_empty() {
+                    if let Ok(mut f) = OpenOptions::new()
+                        .create(true)
+                        .truncate(true)
+                        .write(true)
+                        .mode(0o600)
+                        .open(&cfg_path)
+                    {
+                        let escaped = api_key.trim().replace('\\', "\\\\").replace('"', "\\\"");
+                        let _ = writeln!(f, "header = \"Authorization: Bearer {escaped}\"");
+                        cmd.args(["--config", &cfg_path.to_string_lossy()]);
+                    }
+                }
+                cmd.args(["--data-binary", &format!("@{}", body_path.display())]);
+                cmd.stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                let spawned = cmd.spawn();
+                match spawned {
+                    Ok(mut child) => {
+                        let mut raw_all = String::new();
+                        let mut content_acc = String::new();
+                        let mut saw_sse = false;
+                        if let Some(stdout) = child.stdout.take() {
+                            let reader = BufReader::new(stdout);
+                            for line in reader.lines().map_while(Result::ok) {
+                                raw_all.push_str(&line);
+                                raw_all.push('\n');
+                                let trimmed_line = line.trim();
+                                if let Some(data) = trimmed_line.strip_prefix("data:") {
+                                    let data = data.trim();
+                                    if data.is_empty() || data == "[DONE]" {
+                                        continue;
+                                    }
+                                    saw_sse = true;
+                                    if let Ok(ev) = serde_json::from_str::<Value>(data) {
+                                        let delta = &ev["choices"][0]["delta"];
+                                        if let Some(rc) = delta["reasoning_content"]
+                                            .as_str()
+                                            .or_else(|| delta["reasoning"].as_str())
+                                        {
+                                            if let Some(tid) = live_thread {
+                                                chat_think_delta(tid, rc);
+                                            }
+                                        }
+                                        if let Some(c) = delta["content"].as_str() {
+                                            content_acc.push_str(c);
                                         }
                                     }
-                                    if let Some(c) = delta["content"].as_str() {
-                                        content_acc.push_str(c);
-                                    }
                                 }
                             }
                         }
-                    }
-                    let status_res = child.wait_with_output();
-                    let _ = std::fs::remove_file(&body_path);
-                    let _ = std::fs::remove_file(&cfg_path);
-                    if saw_sse && !content_acc.trim().is_empty() {
-                        return Ok((cand, content_acc));
-                    }
-                    if let Ok(resp) = serde_json::from_str::<Value>(raw_all.trim()) {
-                        if let Some(rc) = resp["choices"][0]["message"]["reasoning_content"]
-                            .as_str()
-                            .or_else(|| resp["choices"][0]["message"]["reasoning"].as_str())
-                        {
-                            if let Some(tid) = live_thread {
-                                chat_think_delta(tid, rc);
+                        let status_res = child.wait_with_output();
+                        let _ = std::fs::remove_file(&body_path);
+                        let _ = std::fs::remove_file(&cfg_path);
+                        if saw_sse && !content_acc.trim().is_empty() {
+                            api_reply = Some(content_acc);
+                            break;
+                        }
+                        if let Ok(resp) = serde_json::from_str::<Value>(raw_all.trim()) {
+                            if let Some(rc) = resp["choices"][0]["message"]["reasoning_content"]
+                                .as_str()
+                                .or_else(|| resp["choices"][0]["message"]["reasoning"].as_str())
+                            {
+                                if let Some(tid) = live_thread {
+                                    chat_think_delta(tid, rc);
+                                }
+                            }
+                            if let Some(content) = resp["choices"][0]["message"]["content"].as_str()
+                            {
+                                api_reply = Some(content.to_string());
+                                break;
+                            }
+                            if let Some(msg) = resp["error"]["message"].as_str() {
+                                if use_json_format
+                                    && msg.to_ascii_lowercase().contains("response_format")
+                                {
+                                    use_json_format = false;
+                                    continue;
+                                }
+                                last_err = format!("{cand}: {msg}");
+                                break;
                             }
                         }
-                        if let Some(content) = resp["choices"][0]["message"]["content"].as_str() {
-                            return Ok((cand, content.to_string()));
-                        }
-                        if let Some(msg) = resp["error"]["message"].as_str() {
-                            last_err = format!("{cand}: {msg}");
-                            continue;
-                        }
+                        let stderr_msg = status_res
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                            .unwrap_or_default();
+                        last_err = if !stderr_msg.is_empty() {
+                            format!("{cand}: {stderr_msg}")
+                        } else {
+                            format!("{cand}: unexpected API response")
+                        };
+                        break;
                     }
-                    let stderr_msg = status_res
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-                        .unwrap_or_default();
-                    last_err = if !stderr_msg.is_empty() {
-                        format!("{cand}: {stderr_msg}")
-                    } else {
-                        format!("{cand}: unexpected API response")
-                    };
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&body_path);
+                        let _ = std::fs::remove_file(&cfg_path);
+                        last_err = format!("{cand}: {e}");
+                        break;
+                    }
                 }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&body_path);
-                    let _ = std::fs::remove_file(&cfg_path);
-                    last_err = format!("{cand}: {e}");
-                }
+            }
+            if let Some(reply) = api_reply {
+                return Ok((cand, reply));
             }
         } else {
             let prompt = format!(
@@ -8048,7 +8211,7 @@ fn invoke_text_model(
                     .rev()
                     .take(16)
                     .rev()
-                    .map(|m| format!("{}: {}", m["role"].as_str().unwrap_or("user"), format_history_message(m)))
+                    .map(|m| format!("{}: {}", m["role"].as_str().unwrap_or("user"), m["text"].as_str().unwrap_or("")))
                     .collect::<Vec<_>>()
                     .join("\n")
             );
@@ -8062,27 +8225,7 @@ fn invoke_text_model(
             } else {
                 "agy"
             };
-            let resolved_bin = {
-                let mut found = std::path::PathBuf::from(cli_bin);
-                let home = std::env::var("HOME").unwrap_or_default();
-                let extra_dirs = [
-                    format!("{home}/.local/bin"),
-                    "/opt/homebrew/bin".to_string(),
-                    "/usr/local/bin".to_string(),
-                ];
-                let path_var = std::env::var("PATH").unwrap_or_default();
-                for dir in path_var.split(':').map(String::from).chain(extra_dirs) {
-                    if dir.is_empty() {
-                        continue;
-                    }
-                    let cand_path = std::path::Path::new(&dir).join(cli_bin);
-                    if cand_path.is_file() {
-                        found = cand_path;
-                        break;
-                    }
-                }
-                found
-            };
+            let resolved_bin = resolve_cli_binary(cli_bin);
             if let Some(tid) = live_thread {
                 chat_think_step(tid, &format!("Connected to {cand}…"));
             }
@@ -8099,6 +8242,7 @@ fn invoke_text_model(
                         "exec",
                         "--skip-git-repo-check",
                         "--ephemeral",
+                        "--json",
                         "--output-last-message",
                     ]);
                     cmd.arg(&codex_out_path);
@@ -8109,7 +8253,7 @@ fn invoke_text_model(
                 }
                 "agy" => {
                     pipe_stdin = false;
-                    cmd.args(["-p", &prompt, "--output-format", "text"]);
+                    cmd.args(["-p", &prompt, "--output-format", "stream-json"]);
                     if let Some(m) = sub_model {
                         cmd.args(["--model", m]);
                     }
@@ -8147,6 +8291,129 @@ fn invoke_text_model(
                         let _ = stdin.write_all(prompt.as_bytes());
                     }
                 }
+                let mut streamed_reply = String::new();
+                let mut raw_stdout = String::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines().map_while(Result::ok) {
+                        raw_stdout.push_str(&line);
+                        raw_stdout.push('\n');
+                        let t = line.trim();
+                        if !t.starts_with('{') {
+                            continue;
+                        }
+                        if let Ok(ev) = serde_json::from_str::<Value>(t) {
+                            if cli_bin == "codex" {
+                                match ev["type"].as_str().unwrap_or("") {
+                                    "turn.started" => {
+                                        if let Some(tid) = live_thread {
+                                            chat_think_step(tid, "Codex is reasoning…");
+                                        }
+                                    }
+                                    "item.started" | "item.updated" | "item.completed" => {
+                                        let it = &ev["item"];
+                                        match it["type"].as_str().unwrap_or("") {
+                                            "reasoning" => {
+                                                if let Some(txt) = it["text"]
+                                                    .as_str()
+                                                    .or_else(|| it["summary"].as_str())
+                                                    .filter(|s| !s.trim().is_empty())
+                                                {
+                                                    if let Some(tid) = live_thread {
+                                                        chat_think_delta(tid, &format!("{txt}\n"));
+                                                    }
+                                                }
+                                            }
+                                            "command_execution" => {
+                                                if let Some(c) = it["command"].as_str() {
+                                                    if let Some(tid) = live_thread {
+                                                        chat_think_step(
+                                                            tid,
+                                                            &format!("Running: {c}"),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            "agent_message" => {
+                                                if let Some(txt) = it["text"].as_str() {
+                                                    if !txt.trim().is_empty() {
+                                                        streamed_reply = txt.to_string();
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    "turn.completed" => {
+                                        let inp = ev["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                                        let outp =
+                                            ev["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                        if inp > 0 || outp > 0 {
+                                            if let Some(tid) = live_thread {
+                                                chat_think_step(
+                                                    tid,
+                                                    &format!(
+                                                        "Completed ({inp} in / {outp} out tokens)"
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else if cli_bin == "agy" {
+                                match ev["event"].as_str().unwrap_or("") {
+                                    "init" => {
+                                        if let Some(tid) = live_thread {
+                                            chat_think_step(tid, "Antigravity is thinking…");
+                                        }
+                                    }
+                                    "step_update" => {
+                                        let su = &ev["step_update"];
+                                        let st = su["step_type"].as_str().unwrap_or("");
+                                        if let Some(td) = su["thinking_delta"]
+                                            .as_str()
+                                            .or_else(|| su["thought_delta"].as_str())
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            if let Some(tid) = live_thread {
+                                                chat_think_delta(tid, td);
+                                            }
+                                        } else if (st.contains("think") || st.contains("thought"))
+                                            && su["text_delta"]
+                                                .as_str()
+                                                .is_some_and(|s| !s.is_empty())
+                                        {
+                                            if let Some(tid) = live_thread {
+                                                chat_think_delta(
+                                                    tid,
+                                                    su["text_delta"].as_str().unwrap_or(""),
+                                                );
+                                            }
+                                        } else if st == "agent_response" {
+                                            if let Some(d) = su["text_delta"].as_str() {
+                                                streamed_reply.push_str(d);
+                                            }
+                                        } else if !st.is_empty() && st != "user_input" {
+                                            if let Some(tid) = live_thread {
+                                                chat_think_step(tid, &format!("Step: {st}…"));
+                                            }
+                                        }
+                                    }
+                                    "result" => {
+                                        if let Some(resp) = ev["result"]["response"]
+                                            .as_str()
+                                            .filter(|s| !s.trim().is_empty())
+                                        {
+                                            streamed_reply = resp.to_string();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Ok(out) = child.wait_with_output() {
                     let from_file = if cli_bin == "codex" {
                         std::fs::read_to_string(&codex_out_path)
@@ -8157,10 +8424,14 @@ fn invoke_text_model(
                         None
                     };
                     let _ = std::fs::remove_file(&codex_out_path);
-                    let stdout = from_file
-                        .unwrap_or_else(|| String::from_utf8_lossy(&out.stdout).trim().to_string());
-                    if out.status.success() && !stdout.is_empty() {
-                        return Ok((cand, stdout));
+                    let final_text = from_file
+                        .or_else(|| {
+                            let s = streamed_reply.trim();
+                            (!s.is_empty()).then(|| s.to_string())
+                        })
+                        .unwrap_or_else(|| raw_stdout.trim().to_string());
+                    if out.status.success() && !final_text.is_empty() {
+                        return Ok((cand, final_text));
                     }
                     let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     last_err = format!(

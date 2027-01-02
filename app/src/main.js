@@ -493,17 +493,22 @@ async function refresh(doRender = true, forceRender = false) {
     clearError();
     state.projects = status.projects || [];
     if (!state.projects.some(p => p.name === state.project)) {
-      state.project = state.projects[0]?.name || '';
-      resetProjectScopedState();
+      const nextProj = state.projects[0]?.name || '';
+      if (nextProj !== state.project) {
+        state.project = nextProj;
+        resetProjectScopedState();
+      }
     }
     const rev = typeof status.revision === 'number' ? status.revision : null;
     const hasRunningProcs = (state.telemetry?.running_processes_count || 0) > 0;
+    const missingUsageTelemetry = state.view === 'usage' && !(state.telemetry?.accounts?.length);
     const unchanged = !forceRender
       && wasOnline
       && rev !== null
       && rev === state._lastRevision
       && state.project === state._lastProject
-      && !hasRunningProcs;
+      && !hasRunningProcs
+      && !missingUsageTelemetry;
     if (unchanged) {
       if ($('#updated')) $('#updated').textContent = `UPDATED ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
       return;
@@ -659,6 +664,7 @@ function renderNav() {
         ['main-nav', [
           ['factory', 'Workspace', 'factory', ''],
           ...(needCount > 0 ? [['next', 'Next', 'next', `<span class="navcount amber">${needCount}</span>`]] : []),
+          ['usage', 'Usage', 'usage', ''],
           ['models', 'Models', 'models', ''],
           ['settings', 'Settings', 'settings', state.updateInfo?.update_available ? '<span class="navcount amber">1</span>' : ''],
         ]],
@@ -4275,7 +4281,7 @@ async function openModelSettingsModal(name) {
   if (isCustom) {
     info = await api('endpoint_info', { name }).catch(() => null);
   }
-  const gatewayModels = isCustom && Array.isArray(a.models) ? a.models : [];
+  const gatewayModels = Array.isArray(a.models) ? a.models : [];
   const overrides = a.model_overrides || {};
   const renderOvrSummary = (m) => {
     const o = overrides[m];
@@ -4330,7 +4336,17 @@ async function openModelSettingsModal(name) {
       ${isCustom ? `<div style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
         <div class="between" style="margin-bottom:4px"><span style="font-size:11px;color:var(--quiet)">Detected endpoint models (hide / unhide)</span><button type="button" class="small subtle" id="detect-settings-models">Detect models</button></div>
         <div id="settings-models-results"><p class="muted" style="font-size:11px">Click Detect models to query this endpoint's <code>/models</code> list and hide or unhide models.</p></div>
-      </div>` : ''}
+      </div>` : `<div style="margin-top:14px;border-top:1px solid var(--rule);padding-top:12px">
+        <div class="between" style="margin-bottom:6px">
+          <span style="font-size:11px;color:var(--quiet)">CLI models (select one or more, or leave empty to use CLI default)</span>
+          <button type="button" class="small subtle" id="detect-cli-models">Detect models</button>
+        </div>
+        <label class="field" style="margin-bottom:8px">
+          <span>Active model IDs (comma-separated)</span>
+          <input name="cli_models" id="cli-models-input" value="${esc(gatewayModels.join(', '))}" placeholder="Leave empty for CLI default (or click Detect models)">
+        </label>
+        <div id="cli-models-results"><p class="muted" style="font-size:11px">${gatewayModels.length ? `Active: ${esc(gatewayModels.join(', '))}` : 'Using CLI default model. Click Detect models to pick specific models for Holt Chat &amp; Routing.'}</p></div>
+      </div>`}
       <div class="flex" style="margin-top:14px;justify-content:flex-end">
         <button type="button" class="small ghost" data-action="close-modal">Cancel</button>
         <button type="submit" class="primary small" id="model-settings-submit">Save settings</button>
@@ -4407,6 +4423,36 @@ async function openModelSettingsModal(name) {
       } finally {
         testBtn.disabled = false;
         testBtn.textContent = 'Test connection';
+      }
+    });
+  } else {
+    const detectCliBtn = $('#detect-cli-models');
+    detectCliBtn?.addEventListener('click', async () => {
+      const box = $('#cli-models-results');
+      const input = $('#cli-models-input');
+      detectCliBtn.disabled = true;
+      detectCliBtn.textContent = 'Detecting…';
+      try {
+        const res = await api('discover_cli_models', { name });
+        const found = Array.isArray(res?.models) ? res.models : [];
+        const curSet = new Set(String(input?.value || '').split(',').map(s => s.trim()).filter(Boolean));
+        if (!found.length) {
+          if (box) box.innerHTML = '<p class="muted" style="font-size:11px">No models returned by CLI. You can type a model ID manually above.</p>';
+        } else if (box) {
+          const defNote = res?.default_model ? `<div class="muted" style="font-size:10.5px;margin-bottom:6px">CLI default: <code>${esc(res.default_model)}</code></div>` : '';
+          box.innerHTML = `${defNote}<div class="flex" style="flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;padding:4px 0">${found.map(m => `<label class="flex" style="gap:5px;align-items:center;padding:3px 7px;border:1px solid var(--rule);border-radius:3px;font-size:11px;cursor:pointer;background:rgba(255,255,255,0.02)"><input type="checkbox" class="cli-model-chk" value="${esc(m)}" style="width:auto" ${curSet.has(m) ? 'checked' : ''}><span class="mono">${esc(m)}</span></label>`).join('')}</div>`;
+          box.querySelectorAll('.cli-model-chk').forEach(chk => {
+            chk.addEventListener('change', () => {
+              const picked = Array.from(box.querySelectorAll('.cli-model-chk:checked')).map(c => c.value);
+              if (input) input.value = picked.join(', ');
+            });
+          });
+        }
+      } catch (e) {
+        if (box) box.innerHTML = `<p class="red" style="font-size:11px">${esc(e?.message || e)}</p>`;
+      } finally {
+        detectCliBtn.disabled = false;
+        detectCliBtn.textContent = 'Detect models';
       }
     });
   }
@@ -6466,6 +6512,11 @@ document.addEventListener('submit', async e => {
           payload.price_cached_input = data.price_cached_input !== '' ? Number(data.price_cached_input) : null;
           payload.price_output = data.price_output !== '' ? Number(data.price_output) : null;
         }
+      } else if (data.cli_models !== undefined) {
+        payload.models = String(data.cli_models || '')
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
       }
       await api('update_connection', payload);
       $('#modal')?.close();

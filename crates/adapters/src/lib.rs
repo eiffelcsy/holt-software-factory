@@ -404,7 +404,12 @@ pub fn command(vendor: &str, v: &Value) -> Result<Value> {
     .map(String::from)
     .collect();
     if let Some(m) = model {
-        args.extend(["--model".into(), m.into()]);
+        if vendor == "codex" && args.last().is_some_and(|a| a == "-") {
+            let pos = args.len() - 1;
+            args.splice(pos..pos, ["--model".into(), m.into()]);
+        } else {
+            args.extend(["--model".into(), m.into()]);
+        }
     }
     if vendor == "antigravity" {
         let read_only = v["allow"]["write"].as_array().is_some_and(|a| a.is_empty());
