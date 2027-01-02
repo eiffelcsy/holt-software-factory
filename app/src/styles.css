@@ -3267,6 +3267,80 @@ body.mode-assistant .page {
 .trace-disclosure.is-live {
   border-color: rgba(122, 166, 224, 0.28);
 }
+
+/* Collapsible Thinking box inside Holt Chat messages */
+.thinking-box {
+  margin: 0 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+}
+.thinking-box.is-live {
+  border-color: rgba(122, 166, 224, 0.32);
+}
+.thinking-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: var(--quiet);
+  transition: background 140ms var(--holt-ease), color 140ms var(--holt-ease);
+}
+.thinking-summary::-webkit-details-marker {
+  display: none;
+}
+.thinking-summary:hover {
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink);
+}
+.thinking-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thinking-lead strong {
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.thinking-check {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 160ms var(--holt-ease);
+  flex-shrink: 0;
+}
+.thinking-box[open] > .thinking-summary .thinking-check {
+  transform: rotate(90deg);
+}
+.thinking-body {
+  margin: 0;
+  padding: 9px 12px 11px;
+  border-top: 1px solid var(--rule-faint, rgba(255, 255, 255, 0.06));
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--quiet);
+  background: rgba(0, 0, 0, 0.14);
+}
 .trace-summary {
   list-style: none;
   display: flex;

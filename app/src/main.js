@@ -3214,7 +3214,7 @@ function renderAssistant() {
         <span class="thinking-lead">${isLive ? '<span class="dot blue live"></span>' : '<span class="thinking-check">▸</span>'}<strong>${isLive ? esc(latestStep) : 'Thought process'}</strong></span>
         <span class="mono muted" style="font-size:10px">${isLive ? 'live' : `${Math.max(1, bodyText.split('\n').length)} lines`}</span>
       </summary>
-      <pre class="thinking-body">${esc(content)}</pre>
+      <pre class="thinking-body" data-scroll-key="think-body-${esc(key)}">${esc(content)}</pre>
     </details>`;
   };
 
@@ -3329,7 +3329,7 @@ function renderAssistant() {
       <button type="button" class="cx-new-btn" data-action="assistant-new-thread" data-project="${esc(scopedProj)}">
         <span>+ New chat${scopedProj ? ` · ${esc(scopedProj)}` : ''}</span>
       </button>
-      <div class="cx-rail-list">${threadListHtml}</div>
+      <div class="cx-rail-list" data-scroll-key="cx-rail-list">${threadListHtml}</div>
       <div class="cx-rail-foot">
         <div>${projects.length} project${projects.length === 1 ? '' : 's'} · ${activeWorkers} active</div>
         <div class="truncate">${esc(state.assistantModel ? modelDisplayName(state.assistantModel) : 'auto')}</div>
@@ -3344,7 +3344,7 @@ function renderAssistant() {
           ${msgs.length ? `<button type="button" class="small ghost" data-action="assistant-clear">Clear</button>` : ''}
         </div>
       </header>
-      <div class="cx-stream" id="cmd-stream">${bodyHtml}</div>
+      <div class="cx-stream" id="cmd-stream" data-scroll-key="cmd-stream">${bodyHtml}</div>
       <div class="cx-composer-zone">
         ${state.assistantRefiningOption ? `<div class="cx-refining-chip"><span>✦ Tweaking mockup: <strong>${esc(state.assistantRefiningOption.name || 'Option')}</strong></span><button type="button" class="small ghost" data-action="clear-refining-design">×</button></div>` : ''}
         <form class="cx-composer-box" id="assistant-form">
@@ -3430,7 +3430,27 @@ async function sendAssistantMessage(rawText, overrideMode = '') {
       api('assistant_thinking', { thread_id: state.assistantThreadId || '' }).then(res => {
         if (!state.assistantSending || !res?.active) return;
         state.assistantLiveThinking = res;
-        if (state.view === 'assistant') render(true);
+        if (state.view !== 'assistant') return;
+        const liveBox = document.querySelector?.('details[data-details-key="chat-live-think"]');
+        if (liveBox) {
+          const stepsList = Array.isArray(res.steps) ? res.steps.filter(Boolean) : [];
+          const bodyText = String(res.thinking || '').trim();
+          const latestStep = stepsList[stepsList.length - 1] || (mode === 'preview' ? 'Generating visual design previews…' : 'Thinking…');
+          const content = [
+            ...(stepsList.length ? [stepsList.map(s => `• ${s}`).join('\n')] : []),
+            ...(bodyText ? [bodyText] : []),
+          ].join('\n\n') || latestStep;
+          const leadEl = liveBox.querySelector('.thinking-lead strong');
+          if (leadEl && leadEl.textContent !== latestStep) leadEl.textContent = latestStep;
+          const preEl = liveBox.querySelector('.thinking-body');
+          if (preEl && preEl.textContent !== content) {
+            const preNearBottom = (preEl.scrollHeight - preEl.scrollTop - preEl.clientHeight) < 36;
+            preEl.textContent = content;
+            if (preNearBottom) preEl.scrollTop = preEl.scrollHeight;
+          }
+          return;
+        }
+        render(true);
       }).catch(() => {});
     }, 650);
   }
@@ -3569,6 +3589,11 @@ function render(force = false) {
   const wasNearBottom = prevThread
     ? (prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight) < 40
     : true;
+  const prevCmdStream = sameView ? (main.querySelector?.('#cmd-stream') || null) : null;
+  const prevCmdScrollTop = prevCmdStream ? prevCmdStream.scrollTop : null;
+  const cmdWasNearBottom = prevCmdStream
+    ? (prevCmdStream.scrollHeight - prevCmdStream.scrollTop - prevCmdStream.clientHeight) < 48
+    : false;
   const prevIframe = sameView ? (main.querySelector?.('#live-preview-iframe') || null) : null;
   const prevIframeSrc = prevIframe?.dataset?.previewSrc || '';
   state._lastMainHtml = nextHtml;
@@ -3613,6 +3638,14 @@ function render(force = false) {
       nextThread.scrollTop = nextThread.scrollHeight;
     } else {
       nextThread.scrollTop = prevScrollTop;
+    }
+  }
+  const nextCmdStream = main.querySelector?.('#cmd-stream') || null;
+  if (nextCmdStream && prevCmdScrollTop !== null) {
+    if (cmdWasNearBottom && prevCmdScrollTop > 0) {
+      nextCmdStream.scrollTop = nextCmdStream.scrollHeight;
+    } else {
+      nextCmdStream.scrollTop = prevCmdScrollTop;
     }
   }
   hydrate(main);
