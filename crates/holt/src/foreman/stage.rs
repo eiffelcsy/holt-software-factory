@@ -565,6 +565,9 @@ pub fn execute(
         let _guard = lock.lock().map_err(|_| anyhow::anyhow!("repo lock"))?;
         if !worktree.exists() {
             std::fs::create_dir_all(worktree.parent().context("stage directory")?)?;
+            // Self-heal stale stage branches/worktrees left behind after sleep or crash retries.
+            let _ = git::git(&repo, &["worktree", "prune"]);
+            let _ = git::git(&repo, &["branch", "-D", &branch]);
             git::git(
                 &repo,
                 &[
@@ -1381,6 +1384,60 @@ fn apply(
             let _ = core
                 .store()
                 .and_then(|s| s.event(Some(&r.project), "blueprint_evolved", &note));
+            // Bounded Overnight Auto-Continue Waves: if enabled and under the daily wave cap,
+            // automatically propose the next wave after the living blueprint & direction evolve.
+            if let Ok(machine) = MachineConfig::load(&core.home) {
+                let max_waves = machine.limits.overnight_max_waves;
+                if machine.limits.overnight_auto_heal && max_waves > 0 {
+                    let today = &crate::state::now()[..10];
+                    let key = format!("{}:{today}", r.project);
+                    let tracker_path = core.home.join("overnight-waves.json");
+                    let mut tracker: serde_json::Map<String, Value> =
+                        std::fs::read_to_string(&tracker_path)
+                            .ok()
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default();
+                    let used = tracker.get(&key).and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let already_researching = core
+                        .store()
+                        .and_then(|s| s.runs(true))
+                        .map(|rs| {
+                            rs.iter()
+                                .any(|run| run.project == r.project && run.stage == "research")
+                        })
+                        .unwrap_or(false);
+                    if used < max_waves && !already_researching {
+                        tracker.insert(key, json!(used + 1));
+                        let _ = records::write_atomic(
+                            &tracker_path,
+                            &Value::Object(tracker).to_string(),
+                        );
+                        let _ = enqueue_owner(
+                            core,
+                            &r.project,
+                            "@research",
+                            "research",
+                            &json!({
+                                "goal": "Overnight auto-continue wave: inspect the evolved living blueprint, UI spec, and codebase map, then propose 4 high-impact next-wave improvements across [Feature/UX], [UI Polish], [Security/Reliability], and [Efficiency].",
+                                "count": 4,
+                                "overnight_auto_approve": true,
+                                "wave_num": used + 1
+                            }),
+                        );
+                        let _ = core.store().and_then(|s| {
+                            s.event(
+                                Some(&r.project),
+                                "overnight_wave_proposed",
+                                &format!(
+                                    "Overnight auto-continue wave {}/{} proposed after living blueprint evolution.",
+                                    used + 1,
+                                    max_waves
+                                ),
+                            )
+                        });
+                    }
+                }
+            }
         }
         "workflow" => {
             let wf: WorkflowPrompt = serde_json::from_value(value)?;
@@ -1429,6 +1486,7 @@ fn apply(
             for idea in &research.ideas {
                 ensure!(!idea.title.trim().is_empty(), "empty idea");
             }
+            let mut created_ideas: Vec<(String, records::item::Impact)> = Vec::new();
             for idea in research.ideas {
                 let id = records::item::new(
                     repo,
@@ -1448,6 +1506,7 @@ fn apply(
                         .find(|valid| valid.eq_ignore_ascii_case(&p))
                         .cloned()
                 });
+                created_ideas.push((id, item.impact));
                 records::write_atomic(
                     &path,
                     &format!(
@@ -1462,6 +1521,40 @@ fn apply(
                 &repo.join(format!("docs/research-{}.md", r.id)),
                 &format!("---\nkind: research\n---\n{}\n", research.notes),
             )?;
+            // If this research wave was triggered by Overnight Auto-Continue, promote up to 3 top
+            // ideas (preferring Impact::H) and immediately start planning & building them.
+            if request["overnight_auto_approve"].as_bool() == Some(true)
+                && !created_ideas.is_empty()
+            {
+                let mut picked: Vec<String> = created_ideas
+                    .iter()
+                    .filter(|(_, imp)| matches!(imp, records::item::Impact::H))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for (id, _) in &created_ideas {
+                    if picked.len() >= 3 {
+                        break;
+                    }
+                    if !picked.contains(id) {
+                        picked.push(id.clone());
+                    }
+                }
+                picked.truncate(3);
+                for id in &picked {
+                    let _ = enqueue_owner(core, &r.project, id, "plan", &json!({}));
+                }
+                let _ = core.store().and_then(|s| {
+                    s.event(
+                        Some(&r.project),
+                        "overnight_wave_started",
+                        &format!(
+                            "Overnight auto-continue promoted {} next-wave features: {}",
+                            picked.len(),
+                            picked.join(", ")
+                        ),
+                    )
+                });
+            }
         }
         "prioritise" => {
             let priorities: Vec<Priority> = serde_json::from_value(value["items"].clone())?;

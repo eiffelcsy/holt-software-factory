@@ -4289,7 +4289,11 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                 }
             }
             map.insert(serde_yaml_ng::Value::String("workflow".into()), wf);
-            if p["review_timeout_seconds"].is_u64() || p["fast_track_low_risk"].is_boolean() {
+            if p["review_timeout_seconds"].is_u64()
+                || p["fast_track_low_risk"].is_boolean()
+                || p["review_mode"].is_string()
+                || p["review_max_fix_rounds"].is_u64()
+            {
                 let mut rev = map
                     .get(serde_yaml_ng::Value::String("review".into()))
                     .cloned()
@@ -4305,6 +4309,23 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         rmap.insert(
                             serde_yaml_ng::Value::String("fast_track_low_risk".into()),
                             serde_yaml_ng::Value::Bool(ft),
+                        );
+                    }
+                    if let Some(mode) = p["review_mode"].as_str() {
+                        if matches!(
+                            mode,
+                            "blocker_only" | "phase_end" | "skip_when_e2e_passes" | "strict"
+                        ) {
+                            rmap.insert(
+                                serde_yaml_ng::Value::String("mode".into()),
+                                serde_yaml_ng::Value::String(mode.into()),
+                            );
+                        }
+                    }
+                    if let Some(rounds) = p["review_max_fix_rounds"].as_u64() {
+                        rmap.insert(
+                            serde_yaml_ng::Value::String("max_fix_rounds".into()),
+                            serde_yaml_ng::Value::Number(rounds.clamp(1, 3).into()),
                         );
                     }
                 }
@@ -4634,7 +4655,7 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             "version": env!("CARGO_PKG_VERSION"),
             "build_id": crate::BUILD_ID,
             "protocol": 2,
-            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map"],
+            "features": ["assistant_threads", "voice_api", "image_gen_api", "drop_item", "model_overrides", "doctor", "diagnostics", "settings_backup", "check_update", "appearance", "health_cleanup", "stalled_watchdog", "safety_guardrails", "notifications", "conflict_recovery", "budget_breaker", "assistant_confirm", "fast_lane_quick_edit", "in_chat_thinking", "unified_chat_harness", "design_previews", "living_blueprint", "codebase_map", "overnight_auto_heal", "blocker_only_review"],
         })),
         "check_update" => Ok(check_github_update()),
         "apply_update" => Ok(trigger_self_update(&core.home)?),
@@ -7376,7 +7397,7 @@ fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
          Available `actions` objects (include `\"project\":\"<name>\"` when targeting a specific project; defaults to active_project):\n\
          - {{\"type\":\"quick_edit\",\"project\":\"name\",\"prompt\":\"Detailed exact code/UI edit instructions\"}} — fast-lane direct edit & live preview refresh\n\
          - {{\"type\":\"preview_design\",\"project\":\"name\",\"prompt\":\"What to visually design/redesign\",\"count\":3}} — generate interactive HTML/CSS design mockups inline BEFORE touching repo code\n\
-         - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"daily_spend_cap_usd\":null,\"circuit_breaker_failures\":3,\"auto_escalate\":true,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
+         - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"daily_spend_cap_usd\":null,\"circuit_breaker_failures\":3,\"auto_escalate\":true,\"overnight_auto_heal\":true,\"overnight_max_waves\":2,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
          - {{\"type\":\"unlock_all_limits\"}}\n\
          - {{\"type\":\"set_autonomy\",\"autonomy\":\"split|full\"}}\n\
          - {{\"type\":\"set_safety\",\"block_destructive_commands\":true,\"sandbox_workers\":false,\"extra_blocked_patterns\":[]}}\n\
@@ -7885,6 +7906,17 @@ fn execute_assistant_action(
             if let Some(v) = action["auto_escalate"].as_bool() {
                 cfg.limits.auto_escalate = v;
                 changed.push(format!("auto_escalate={v}"));
+            }
+            if let Some(v) = action["overnight_auto_heal"].as_bool() {
+                cfg.limits.overnight_auto_heal = v;
+                changed.push(format!("overnight_auto_heal={v}"));
+            }
+            if let Some(v) = action["overnight_max_waves"].as_u64() {
+                cfg.limits.overnight_max_waves = (v as u32).min(5);
+                changed.push(format!(
+                    "overnight_max_waves={}",
+                    cfg.limits.overnight_max_waves
+                ));
             }
             if let Some(v) = action["ask_frontier_max_calls"].as_u64() {
                 cfg.limits.ask_frontier_max_calls = (v as u32).clamp(0, 20);

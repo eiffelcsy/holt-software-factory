@@ -834,6 +834,13 @@ pub struct Limits {
     pub daily_spend_cap_usd: Option<f64>,
     #[serde(default = "default_circuit_breaker_failures")]
     pub circuit_breaker_failures: u32,
+    /// Unattended overnight mode: auto-retry API & subscription failures, auto-diagnose & self-heal
+    /// stuck builds, and auto-start escalated / phase-end evolve runs without halting for clicks.
+    #[serde(default)]
+    pub overnight_auto_heal: bool,
+    /// Optional bounded auto-continue next waves (0 = off, 1..=5 = max auto-proposed waves per day).
+    #[serde(default)]
+    pub overnight_max_waves: u32,
 }
 impl Limits {
     /// `0` records the owner's no-cap choice while retaining a large safety bound.
@@ -858,6 +865,8 @@ impl Default for Limits {
             ask_frontier_agent: None,
             daily_spend_cap_usd: None,
             circuit_breaker_failures: 3,
+            overnight_auto_heal: false,
+            overnight_max_waves: 0,
         }
     }
 }
@@ -1051,6 +1060,13 @@ pub fn target_branch(repo: &Path) -> String {
         .unwrap_or_else(|| "main".into())
 }
 
+fn default_review_mode() -> String {
+    "blocker_only".into()
+}
+fn default_review_max_fix_rounds() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Review {
@@ -1059,6 +1075,12 @@ pub struct Review {
     pub timeout_seconds: u64,
     /// When true, low-risk changes with passing checks skip blocking model review (backed by Undo merge).
     pub fast_track_low_risk: bool,
+    /// Review depth mode: "blocker_only" (default), "phase_end", "skip_when_e2e_passes", or "strict".
+    #[serde(default = "default_review_mode")]
+    pub mode: String,
+    /// Maximum review-fix rounds per step before accepting verified-green builds (default 1).
+    #[serde(default = "default_review_max_fix_rounds")]
+    pub max_fix_rounds: u32,
 }
 impl Default for Review {
     fn default() -> Self {
@@ -1066,6 +1088,8 @@ impl Default for Review {
             prune_after: 10,
             timeout_seconds: 120,
             fast_track_low_risk: true,
+            mode: default_review_mode(),
+            max_fix_rounds: default_review_max_fix_rounds(),
         }
     }
 }

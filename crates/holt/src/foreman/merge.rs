@@ -445,16 +445,33 @@ pub(super) fn finish(
                         })
                         .unwrap_or(false);
                     if !already_evolving {
-                        let _ = super::stage::enqueue(
-                            core,
-                            &r.project,
-                            "@evolve",
-                            "evolve",
-                            &serde_json::json!({
-                                "reason": format!("Phase completed ({shipped_count} shipped features)"),
-                                "shipped_count": shipped_count
-                            }),
-                        );
+                        let evolve_payload = serde_json::json!({
+                            "reason": format!("Phase completed ({shipped_count} shipped features)"),
+                            "shipped_count": shipped_count
+                        });
+                        let auto_start_evolve = crate::config::MachineConfig::load(&core.home)
+                            .map(|m| {
+                                m.limits.overnight_auto_heal
+                                    || m.autonomy == crate::config::Autonomy::Full
+                            })
+                            .unwrap_or(false);
+                        if auto_start_evolve {
+                            let _ = super::stage::enqueue_owner(
+                                core,
+                                &r.project,
+                                "@evolve",
+                                "evolve",
+                                &evolve_payload,
+                            );
+                        } else {
+                            let _ = super::stage::enqueue(
+                                core,
+                                &r.project,
+                                "@evolve",
+                                "evolve",
+                                &evolve_payload,
+                            );
+                        }
                     }
                 }
                 // Instant Auto Next Wave: if auto-research is enabled, immediately propose next wave.

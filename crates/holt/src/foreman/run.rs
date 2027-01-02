@@ -770,22 +770,33 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
     ]
     .iter()
     .any(|needle| detail.contains(needle));
+    let overnight = machine.limits.overnight_auto_heal;
+    let allow_retry = !subscription
+        || overnight
+        || machine.autonomy == crate::config::Autonomy::Full
+        || (run.owner_started && transient);
     // A check that fails only in files outside this branch is likely main's bug, not the worker's:
     // diagnose it instead of spending another blind retry.
     let diagnose = check_outside_diff(core, &run, detail);
     if (attempt < tries || (transient && attempt <= tries))
         && !budget_stop
-        && !subscription
+        && allow_retry
         && !diagnose
     {
-        core.store()?.db.execute(
-            "UPDATE run SET force_start=0,owner_at=NULL WHERE id=?1",
-            [id],
-        )?;
+        if subscription
+            && (overnight || machine.autonomy == crate::config::Autonomy::Full || run.owner_started)
+        {
+            let _ = core.store()?.owner_start(id);
+        } else {
+            core.store()?.db.execute(
+                "UPDATE run SET force_start=0,owner_at=NULL WHERE id=?1",
+                [id],
+            )?;
+        }
         core.change(id, "queued", detail)?;
     } else if run.stage == "build"
         && !budget_stop
-        && !subscription
+        && (!subscription || overnight)
         && !diagnose
         && super::schedule::build_route(&core.home, id) == "build"
         && can_auto_escalate(core, &machine, &run)
@@ -800,7 +811,7 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
         req["route"] = serde_json::json!("plan");
         req["auto_escalated"] = serde_json::json!(true);
         let _ = records::write_atomic(&req_path, &req.to_string());
-        if machine.autonomy == crate::config::Autonomy::Full {
+        if overnight || machine.autonomy == crate::config::Autonomy::Full {
             let _ = core.store()?.owner_start(id);
         }
         let msg = format!(
@@ -825,7 +836,21 @@ pub fn fail(core: &Foreman, id: i64, detail: &str, tries: u32) -> Result<()> {
                 params![need, crate::state::now()],
             )?;
         }
-        if diagnose {
+        let req_path = core.home.join("requests").join(format!("{id}.json"));
+        let already_auto_diagnosed = std::fs::read_to_string(&req_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["auto_diagnosed"].as_bool())
+            .unwrap_or(false);
+        if overnight && run.stage == "build" && !budget_stop && !already_auto_diagnosed {
+            let mut req: serde_json::Value = std::fs::read_to_string(&req_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            req["auto_diagnosed"] = serde_json::json!(true);
+            let _ = records::write_atomic(&req_path, &req.to_string());
+            let _ = queue_diagnose_auto_fix(core, &run, need, detail, true);
+        } else if diagnose {
             let _ = queue_diagnose(core, &run, need, detail);
         }
         super::notify_event(
@@ -861,12 +886,28 @@ fn can_auto_escalate(core: &Foreman, machine: &MachineConfig, run: &crate::state
 /// Queue the read-only diagnose stage as auto work; H-15 keeps it off subscriptions, so it either
 /// runs on an api account or waits for the owner's Diagnose button.
 fn queue_diagnose(core: &Foreman, run: &crate::state::Run, need: i64, report: &str) -> Result<()> {
-    let request = {
+    queue_diagnose_auto_fix(core, run, need, report, false)
+}
+/// Queue diagnose; when `auto_fix` is true (Overnight Auto-Heal), starts immediately and applies
+/// the diagnosed root-cause fix automatically to restart the failed run.
+fn queue_diagnose_auto_fix(
+    core: &Foreman,
+    run: &crate::state::Run,
+    need: i64,
+    report: &str,
+    auto_fix: bool,
+) -> Result<()> {
+    let mut request = {
         let store = core.store()?;
         let repo = store.project_path(&run.project)?;
         super::stage::diagnose_request(&repo, &store, need, run, serde_json::json!(report))?
     };
-    super::stage::enqueue(core, &run.project, &run.item, "diagnose", &request)?;
+    if auto_fix {
+        request["auto_fix"] = serde_json::json!(true);
+        super::stage::enqueue_owner(core, &run.project, &run.item, "diagnose", &request)?;
+    } else {
+        super::stage::enqueue(core, &run.project, &run.item, "diagnose", &request)?;
+    }
     Ok(())
 }
 /// Existing repo files named by the output of the first failing check.

@@ -2459,8 +2459,12 @@ function renderDirection() {
 
 function renderWorkflow() {
   const wf = state.telemetry?.workflow || { profile: 'auto', default_recipe: 'fast', keep_code_on_retry: true, preview_before_release: true, merge_low_risk_after_checks: true, review_failure_policy: 'retry_keep_code' };
-  const rev = state.telemetry?.review_config || { timeout_seconds: 120, fast_track_low_risk: true };
+  const rev = state.telemetry?.review_config || { timeout_seconds: 120, fast_track_low_risk: true, mode: 'blocker_only', max_fix_rounds: 1 };
   const maxW = state.config?.limits?.max_parallel_runs || 2;
+  const overnightHeal = Boolean(state.config?.limits?.overnight_auto_heal);
+  const overnightWaves = Number(state.config?.limits?.overnight_max_waves ?? 0);
+  const curReviewMode = rev.mode || 'blocker_only';
+  const curMaxRounds = Number(rev.max_fix_rounds ?? 1);
   const researchOn = Boolean(state.telemetry?.research_config);
   const detected = state.telemetry?.detected_profile || 'web';
   const activeProfile = wf.profile === 'auto' ? detected : wf.profile;
@@ -2490,6 +2494,18 @@ function renderWorkflow() {
             </div>
           </div>
           <div class="setting-row stacked">
+            <div><strong>Review depth</strong><small>Blocker-only skips nitpicks; Phase-end reviews once per wave; Skip w/ E2E trusts green Chrome tests.</small></div>
+            <div class="seg-group" role="group" aria-label="Review depth">
+              ${[['blocker_only', 'Blocker-only'], ['phase_end', 'Phase-end'], ['skip_when_e2e_passes', 'Skip w/ E2E'], ['strict', 'Strict']].map(([v, l]) => `<button type="button" class="seg-btn ${curReviewMode === v ? 'active' : ''}" data-wf-review-mode="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row stacked">
+            <div><strong>Max review fix rounds</strong><small>Cap review → rebuild loops per feature so models never spin on polish.</small></div>
+            <div class="seg-group" role="group" aria-label="Max review fix rounds">
+              ${[[1, '1 round (default)'], [2, '2 rounds']].map(([v, l]) => `<button type="button" class="seg-btn ${curMaxRounds === v ? 'active' : ''}" data-wf-max-rounds="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row stacked">
             <div><strong>Review time budget</strong><small>Escalate stalled reviews instead of waiting forever.</small></div>
             <div class="seg-group" role="group" aria-label="Review time budget">
               ${[[120, '2m'], [300, '5m'], [600, '10m'], [0, 'Off']].map(([v, l]) => `<button type="button" class="seg-btn ${curTimeout === v ? 'active' : ''}" data-wf-timeout="${v}">${l}</button>`).join('')}
@@ -2504,6 +2520,18 @@ function renderWorkflow() {
             <div><strong>Autonomy mode</strong><small>Full runs unattended next-wave discovery; Split waits for your approval.</small></div>
             <div class="seg-group" role="group" aria-label="Autonomy mode">
               ${[['full', 'Full (auto)'], ['split', 'Split (manual)']].map(([v, l]) => `<button type="button" class="seg-btn ${curAutonomy === v ? 'active' : ''}" data-autonomy-set="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row stacked">
+            <div><strong>Overnight Auto-Heal</strong><small>Auto-retry API &amp; subscription failures, auto-diagnose stuck runs, and auto-start escalated/evolve passes.</small></div>
+            <div class="seg-group" role="group" aria-label="Overnight Auto-Heal">
+              ${[['true', 'On (unattended)'], ['false', 'Off']].map(([v, l]) => `<button type="button" class="seg-btn ${String(overnightHeal) === v ? 'active' : ''}" data-overnight-heal="${v}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="setting-row stacked">
+            <div><strong>Overnight auto-continue waves</strong><small>When Overnight Auto-Heal is On, auto-propose &amp; build up to N extra waves after each phase evolves.</small></div>
+            <div class="seg-group" role="group" aria-label="Overnight auto-continue waves">
+              ${[[0, 'Off'], [1, '+1 wave'], [2, '+2 waves'], [3, '+3 waves']].map(([v, l]) => `<button type="button" class="seg-btn ${overnightWaves === v ? 'active' : ''}" data-overnight-waves="${v}">${l}</button>`).join('')}
             </div>
           </div>
           <div class="setting-row"><div><strong>Auto next-wave discovery</strong><small>Automatically propose 4 high-impact upgrades when planned work finishes.</small></div>${toggle('Auto research', researchOn, 'research_enabled')}</div>
@@ -4358,6 +4386,37 @@ async function handleAction(el) {
     await refresh();
     return;
   }
+  if (d.wfReviewMode) {
+    await api('set_project_workflow', { project: state.project, review_mode: d.wfReviewMode });
+    toast(`Review depth set to ${d.wfReviewMode.replace(/_/g, ' ')}.`);
+    await refresh();
+    return;
+  }
+  if (d.wfMaxRounds !== undefined) {
+    await api('set_project_workflow', { project: state.project, review_max_fix_rounds: Number(d.wfMaxRounds) });
+    toast(`Max review fix rounds set to ${d.wfMaxRounds}.`);
+    await refresh();
+    return;
+  }
+  if (d.overnightHeal !== undefined) {
+    const cfg = structuredClone(state.config);
+    cfg.limits = cfg.limits || {};
+    cfg.limits.overnight_auto_heal = d.overnightHeal === 'true';
+    await api('write_machine_config', cfg);
+    toast(cfg.limits.overnight_auto_heal ? 'Overnight Auto-Heal enabled (unattended retries + auto-diagnose).' : 'Overnight Auto-Heal disabled.');
+    await refresh();
+    return;
+  }
+  if (d.overnightWaves !== undefined) {
+    const cfg = structuredClone(state.config);
+    cfg.limits = cfg.limits || {};
+    cfg.limits.overnight_max_waves = Number(d.overnightWaves);
+    if (cfg.limits.overnight_max_waves > 0) cfg.limits.overnight_auto_heal = true;
+    await api('write_machine_config', cfg);
+    toast(cfg.limits.overnight_max_waves ? `Overnight auto-continue set to +${cfg.limits.overnight_max_waves} wave(s) per day.` : 'Overnight auto-continue waves disabled.');
+    await refresh();
+    return;
+  }
   if (d.autonomySet) {
     const cfg = structuredClone(state.config);
     cfg.autonomy = d.autonomySet;
@@ -5816,6 +5875,8 @@ async function handleAction(el) {
     const timeoutS = state.config?.limits?.run_timeout_seconds ?? 3600;
     const tries = state.config?.limits?.verify_tries ?? 4;
     const autoEsc = state.config?.limits?.auto_escalate !== false;
+    const overnightHeal = Boolean(state.config?.limits?.overnight_auto_heal);
+    const overnightWaves = Number(state.config?.limits?.overnight_max_waves ?? 0);
     const askFrontierMax = state.config?.limits?.ask_frontier_max_calls ?? 1;
     const askFrontierCli = state.config?.limits?.ask_frontier_agent || 'auto';
     showModal('Workspace limits & settings', `
@@ -5824,6 +5885,8 @@ async function handleAction(el) {
       <div class="setting-row"><div><strong>Per-run timeout</strong><small>Max wall time before stopping a stuck worker.</small></div><select id="modal-run-timeout">${[[900, '15 min'], [1800, '30 min'], [3600, '1 hour (default)'], [7200, '2 hours'], [14400, '4 hours']].map(([v, l]) => `<option value="${v}" ${timeoutS === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Auto-retry attempts</strong><small>Retries on test/check failure before asking you.</small></div><select id="modal-verify-tries">${[1, 2, 3, 4, 6, 8].map(n => `<option value="${n}" ${tries === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Auto-escalate on failure</strong><small>Escalate a failed build step to the Plan route once before pausing for you.</small></div><select id="modal-auto-escalate"><option value="true" ${autoEsc ? 'selected' : ''}>On (recommended)</option><option value="false" ${!autoEsc ? 'selected' : ''}>Off (stay on chosen model)</option></select></div>
+      <div class="setting-row"><div><strong>Overnight Auto-Heal</strong><small>Auto-retry API &amp; subscription failures, auto-diagnose stuck runs, and auto-start escalated/evolve passes overnight.</small></div><select id="modal-overnight-heal"><option value="false" ${!overnightHeal ? 'selected' : ''}>Off</option><option value="true" ${overnightHeal ? 'selected' : ''}>On (unattended)</option></select></div>
+      <div class="setting-row"><div><strong>Overnight auto-continue waves</strong><small>Bounded auto-proposed waves per day after each phase evolves.</small></div><select id="modal-overnight-waves">${[[0, 'Off (finish current wave)'], [1, '+1 wave'], [2, '+2 waves'], [3, '+3 waves']].map(([v, l]) => `<option value="${v}" ${overnightWaves === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Ask Frontier calls per build</strong><small>Limit how many times API builders can consult a CLI model mid-build (never runs on read-only stages).</small></div><select id="modal-ask-frontier-max">${[[0, 'Off (0)'], [1, '1 per build (default)'], [2, '2 per build'], [3, '3 per build']].map(([v, l]) => `<option value="${v}" ${askFrontierMax === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Ask Frontier preferred CLI</strong><small>Which CLI model Ask Frontier tries first.</small></div><select id="modal-ask-frontier-cli">${[['auto', 'Auto (agy → codex → claude)'], ['agy', 'Antigravity (agy)'], ['codex', 'Codex CLI'], ['claude', 'Claude Code']].map(([v, l]) => `<option value="${v}" ${askFrontierCli === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="setting-row"><div><strong>Autonomy mode</strong><small>Split keeps brain stages on owner clicks; Full allows API-only automation.</small></div><select id="modal-autonomy">${[['split', 'Split (recommended)'], ['full', 'Full (API accounts)']].map(([v, l]) => `<option value="${v}" ${(state.config?.autonomy || 'split') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -5932,6 +5995,25 @@ document.addEventListener('change', async e => {
       cfg.limits.auto_escalate = t.value === 'true';
       await api('write_machine_config', cfg);
       toast(cfg.limits.auto_escalate ? 'Auto-escalation enabled.' : 'Auto-escalation disabled — runs stay on your chosen model.');
+      await refresh();
+      return;
+    }
+    if (t.id === 'modal-overnight-heal') {
+      const cfg = structuredClone(state.config);
+      cfg.limits = cfg.limits || {};
+      cfg.limits.overnight_auto_heal = t.value === 'true';
+      await api('write_machine_config', cfg);
+      toast(cfg.limits.overnight_auto_heal ? 'Overnight Auto-Heal enabled.' : 'Overnight Auto-Heal disabled.');
+      await refresh();
+      return;
+    }
+    if (t.id === 'modal-overnight-waves') {
+      const cfg = structuredClone(state.config);
+      cfg.limits = cfg.limits || {};
+      cfg.limits.overnight_max_waves = Number(t.value);
+      if (cfg.limits.overnight_max_waves > 0) cfg.limits.overnight_auto_heal = true;
+      await api('write_machine_config', cfg);
+      toast(cfg.limits.overnight_max_waves ? `Overnight auto-continue set to +${cfg.limits.overnight_max_waves} wave(s).` : 'Overnight auto-continue disabled.');
       await refresh();
       return;
     }
