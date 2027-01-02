@@ -7847,25 +7847,28 @@ fn invoke_text_model(
         a.hide_from_stages == Some(true)
     };
     let mut candidates: Vec<String> = Vec::new();
-    if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
-        candidates.push(req.trim().to_string());
+    let explicit_request = requested.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(req) = explicit_request {
+        candidates.push(req.to_string());
     }
-    for (name, a) in &cfg.agents {
-        if !a.enabled {
-            continue;
-        }
-        if !a.models.is_empty() {
-            for m in &a.models {
-                if is_hidden_media(name, m, a) {
-                    continue;
-                }
-                let full = format!("{name}:{m}");
-                if !candidates.contains(&full) {
-                    candidates.push(full);
-                }
+    if explicit_request.is_none() {
+        for (name, a) in &cfg.agents {
+            if !a.enabled {
+                continue;
             }
-        } else if a.hide_from_stages != Some(true) && !candidates.contains(name) {
-            candidates.push(name.clone());
+            if !a.models.is_empty() {
+                for m in &a.models {
+                    if is_hidden_media(name, m, a) {
+                        continue;
+                    }
+                    let full = format!("{name}:{m}");
+                    if !candidates.contains(&full) {
+                        candidates.push(full);
+                    }
+                }
+            } else if a.hide_from_stages != Some(true) && !candidates.contains(name) {
+                candidates.push(name.clone());
+            }
         }
     }
     ensure!(
@@ -8059,32 +8062,122 @@ fn invoke_text_model(
             } else {
                 "agy"
             };
-            let mut cmd = std::process::Command::new(cli_bin);
+            let resolved_bin = {
+                let mut found = std::path::PathBuf::from(cli_bin);
+                let home = std::env::var("HOME").unwrap_or_default();
+                let extra_dirs = [
+                    format!("{home}/.local/bin"),
+                    "/opt/homebrew/bin".to_string(),
+                    "/usr/local/bin".to_string(),
+                ];
+                let path_var = std::env::var("PATH").unwrap_or_default();
+                for dir in path_var.split(':').map(String::from).chain(extra_dirs) {
+                    if dir.is_empty() {
+                        continue;
+                    }
+                    let cand_path = std::path::Path::new(&dir).join(cli_bin);
+                    if cand_path.is_file() {
+                        found = cand_path;
+                        break;
+                    }
+                }
+                found
+            };
+            if let Some(tid) = live_thread {
+                chat_think_step(tid, &format!("Connected to {cand}…"));
+            }
+            let ts_ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let codex_out_path = std::env::temp_dir().join(format!("holt-codex-last-{ts_ns}.txt"));
+            let mut cmd = std::process::Command::new(&resolved_bin);
+            let mut pipe_stdin = true;
             match cli_bin {
                 "codex" => {
-                    cmd.args(["exec", "-"]);
+                    cmd.args([
+                        "exec",
+                        "--skip-git-repo-check",
+                        "--ephemeral",
+                        "--output-last-message",
+                    ]);
+                    cmd.arg(&codex_out_path);
+                    if let Some(m) = sub_model {
+                        cmd.args(["-m", m]);
+                    }
+                    cmd.arg("-");
+                }
+                "agy" => {
+                    pipe_stdin = false;
+                    cmd.args(["-p", &prompt, "--output-format", "text"]);
+                    if let Some(m) = sub_model {
+                        cmd.args(["--model", m]);
+                    }
+                    if fast_hint {
+                        cmd.args(["--effort", "low"]);
+                    }
+                }
+                "claude" => {
+                    cmd.args(["-p"]);
+                    if let Some(m) = sub_model {
+                        cmd.args(["--model", m]);
+                    }
+                }
+                "gemini" => {
+                    cmd.args(["-p"]);
+                    if let Some(m) = sub_model {
+                        cmd.args(["-m", m]);
+                    }
                 }
                 _ => {
                     cmd.args(["-p"]);
                 }
             }
-            cmd.stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
+            cmd.stdin(if pipe_stdin {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
             if let Ok(mut child) = cmd.spawn() {
-                if let Some(mut stdin) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = stdin.write_all(prompt.as_bytes());
+                if pipe_stdin {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        use std::io::Write;
+                        let _ = stdin.write_all(prompt.as_bytes());
+                    }
                 }
                 if let Ok(out) = child.wait_with_output() {
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let from_file = if cli_bin == "codex" {
+                        std::fs::read_to_string(&codex_out_path)
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    };
+                    let _ = std::fs::remove_file(&codex_out_path);
+                    let stdout = from_file
+                        .unwrap_or_else(|| String::from_utf8_lossy(&out.stdout).trim().to_string());
                     if out.status.success() && !stdout.is_empty() {
                         return Ok((cand, stdout));
                     }
-                    last_err = format!("{cand}: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    last_err = format!(
+                        "{cand}: {}",
+                        if err_txt.is_empty() {
+                            format!("exited with status {}", out.status)
+                        } else {
+                            err_txt
+                        }
+                    );
+                } else {
+                    let _ = std::fs::remove_file(&codex_out_path);
+                    last_err = format!("{cand}: failed waiting for {cli_bin}");
                 }
             } else {
-                last_err = format!("{cand}: failed to launch {cli_bin}");
+                let _ = std::fs::remove_file(&codex_out_path);
+                last_err = format!("{cand}: failed to launch {}", resolved_bin.display());
             }
         }
     }
