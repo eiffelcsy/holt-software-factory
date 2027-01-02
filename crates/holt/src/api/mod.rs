@@ -5732,10 +5732,6 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
             let mut design_previews: Vec<Value> = Vec::new();
             for act in &actions {
                 if act["type"].as_str() == Some("preview_design") {
-                    chat_think_step(
-                        &thread_id,
-                        "Generating interactive HTML/CSS design mockups…",
-                    );
                     let dp_prompt = act["prompt"]
                         .as_str()
                         .map(str::trim)
@@ -5746,14 +5742,60 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .or(active_project.as_deref());
-                    let dp_count = act["count"].as_u64().unwrap_or(3).clamp(1, 3) as usize;
+                    let requested_base_name = act["base_option_name"]
+                        .as_str()
+                        .or_else(|| act["option_name"].as_str())
+                        .or_else(|| act["name"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let matched_base: Option<Value> = {
+                        let prompt_low = dp_prompt.to_ascii_lowercase();
+                        let q_low = question.to_ascii_lowercase();
+                        messages_for_model.iter().rev().find_map(|m| {
+                            m["design_previews"].as_array()?.iter().find_map(|opt| {
+                                let name = opt["name"].as_str()?.trim();
+                                if name.is_empty() {
+                                    return None;
+                                }
+                                let n_low = name.to_ascii_lowercase();
+                                if let Some(req) = requested_base_name {
+                                    let r_low = req.to_ascii_lowercase();
+                                    if n_low == r_low
+                                        || n_low.contains(&r_low)
+                                        || r_low.contains(&n_low)
+                                    {
+                                        return Some(opt.clone());
+                                    }
+                                } else if n_low.len() >= 3
+                                    && (prompt_low.contains(&n_low) || q_low.contains(&n_low))
+                                {
+                                    return Some(opt.clone());
+                                }
+                                None
+                            })
+                        })
+                    };
+                    let default_count = if matched_base.is_some() { 1 } else { 3 };
+                    let dp_count =
+                        act["count"].as_u64().unwrap_or(default_count).clamp(1, 3) as usize;
+                    chat_think_step(
+                        &thread_id,
+                        &if let Some(ref b) = matched_base {
+                            format!(
+                                "Regenerating \"{}\" design preview ({dp_count})…",
+                                b["name"].as_str().unwrap_or("selected")
+                            )
+                        } else {
+                            format!("Generating {dp_count} interactive HTML/CSS design mockup(s)…")
+                        },
+                    );
                     match generate_design_preview_set(
                         core,
                         dp_proj,
                         requested_agent.as_deref(),
                         dp_prompt,
                         dp_count,
-                        None,
+                        matched_base.as_ref(),
                         Some(&thread_id),
                     ) {
                         Ok((_, res)) => {
@@ -5787,13 +5829,29 @@ pub fn dispatch(core: &Arc<Foreman>, method: &str, p: &Value) -> Result<Value> {
                     ));
                 }
             }
+            let mut final_reply_text = reply_text;
+            if actions.is_empty() && design_previews.is_empty() {
+                let r_low = final_reply_text.to_ascii_lowercase();
+                let false_claim = (r_low.contains("firing")
+                    || r_low.contains("regenerating")
+                    || r_low.contains("generating")
+                    || r_low.contains("spinning up"))
+                    && (r_low.contains("design")
+                        || r_low.contains("preview")
+                        || r_low.contains("mockup"));
+                if false_claim {
+                    final_reply_text.push_str(
+                        "\n\n> **Note:** The model did not emit a `preview_design` action in this turn, so no preview generation was actually triggered.",
+                    );
+                }
+            }
             let thinking_trace = chat_think_finish(&thread_id);
             let (summaries, assistant_msg, messages) = append_assistant_reply(
                 core,
                 &thread_id,
                 json!({
                     "role": "assistant",
-                    "text": reply_text,
+                    "text": final_reply_text,
                     "agent": used_agent,
                     "thinking": thinking_trace,
                     "actions": receipts,
@@ -7473,13 +7531,16 @@ fn assistant_system_prompt(snapshot: &Value, chat_mode: &str) -> String {
          - If they ask for UI inspirations or design mockups first, call `{{\"type\":\"preview_design\",\"prompt\":\"...\",\"count\":3}}` (works even before a project exists!).\n\
          - Call `create_project` ONLY once you have their direction/confirmation (or an explicit \"create project X now\" command). Always pass rich `pitch`, `ui_style`, `must_haves`, and their requested `kickoff_model`/`ui_build_model`/`build_model`, with `\"interactive\":true` so Kickoff lets them review features — and NEVER silently start building behind their back without telling them what was created.\n\
          - For simple questions (\"how does X work?\", \"what's running?\", \"give me ideas\"), answer concisely with `\"actions\":[]` — no unnecessary actions.\n\
-         NEVER claim you started a build or preview without including the corresponding action object in `actions`.\n\
+         CRITICAL — MEMORY, DESIGN PREVIEWS & ACTION HONESTY:\n\
+         - Always read `[Design Previews shown in this message: ...]` and `[Actions executed: ...]` in conversation history so you remember every preview name, palette, and prior action even if the user switched models.\n\
+         - When the user asks to regenerate, refine, or tweak ONE specific named preview (e.g. \"regenerate Kite\" or \"make Kite darker\"), emit `{{\"type\":\"preview_design\",\"base_option_name\":\"Kite\",\"count\":1,\"prompt\":\"Exact changes or regeneration instructions for Kite\"}}` — NEVER regenerate 3 unrelated designs unless the user explicitly asks for 3 new ones!\n\
+         - NEVER write \"firing now\", \"generating now\", or \"starting now\" unless you include the corresponding action object in `actions` in THIS EXACT JSON response. Actions run synchronously right now — if `actions` is `[]`, NOTHING runs.\n\
          NEVER invent API keys or ask to print secrets.\n\
          Respond ONLY with a valid JSON object (no surrounding prose):\n\
          {{\"reply\":\"Concise GitHub-flavored Markdown reply\",\"actions\":[...],\"ui_actions\":[...]}}\n\n\
          Available `actions` objects (include `\"project\":\"<name>\"` when targeting a specific project; defaults to active_project):\n\
          - {{\"type\":\"quick_edit\",\"project\":\"name\",\"prompt\":\"Detailed exact code/UI edit instructions\"}} — fast-lane direct edit & live preview refresh\n\
-         - {{\"type\":\"preview_design\",\"project\":\"name\",\"prompt\":\"What to visually design/redesign\",\"count\":3}} — generate interactive HTML/CSS design mockups inline BEFORE touching repo code\n\
+         - {{\"type\":\"preview_design\",\"project\":\"name\",\"prompt\":\"What to visually design/redesign\",\"count\":3,\"base_option_name\":\"optional existing preview name to regenerate/tweak just that 1 option\"}} — generate interactive HTML/CSS design mockups inline BEFORE touching repo code\n\
          - {{\"type\":\"set_limit\",\"max_parallel_runs\":8,\"run_max_tokens\":0,\"run_timeout_seconds\":3600,\"verify_tries\":4,\"daily_spend_cap_usd\":null,\"circuit_breaker_failures\":3,\"auto_escalate\":true,\"overnight_auto_heal\":true,\"overnight_max_waves\":2,\"ask_frontier_max_calls\":1,\"ask_frontier_agent\":\"auto\"}}\n\
          - {{\"type\":\"unlock_all_limits\"}}\n\
          - {{\"type\":\"set_autonomy\",\"autonomy\":\"split|full\"}}\n\
@@ -7685,6 +7746,66 @@ fn invoke_assistant_model(
     invoke_text_model(core, requested, &sys, history, 0.2, live_thread, fast_hint)
 }
 
+fn format_history_message(m: &Value) -> String {
+    let mut out = m["text"].as_str().unwrap_or("").trim().to_string();
+    if let Some(previews) = m["design_previews"].as_array() {
+        if !previews.is_empty() {
+            let summaries: Vec<String> = previews
+                .iter()
+                .enumerate()
+                .map(|(i, opt)| {
+                    let name = opt["name"].as_str().unwrap_or("Untitled");
+                    let tag = opt["tagline"].as_str().unwrap_or("");
+                    let fonts = opt["fonts"].as_str().unwrap_or("");
+                    format!(
+                        "{}. \"{name}\"{}{}",
+                        i + 1,
+                        if tag.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" — {tag}")
+                        },
+                        if fonts.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (fonts: {fonts})")
+                        }
+                    )
+                })
+                .collect();
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "[Design Previews shown in this message: {}]",
+                summaries.join("; ")
+            ));
+        }
+    }
+    if let Some(acts) = m["actions"].as_array() {
+        if !acts.is_empty() {
+            let summaries: Vec<String> = acts
+                .iter()
+                .map(|a| {
+                    let mark = if a["ok"].as_bool().unwrap_or(false) {
+                        "✓"
+                    } else {
+                        "✗"
+                    };
+                    let kind = a["type"].as_str().unwrap_or("action");
+                    let sum = a["summary"].as_str().unwrap_or("");
+                    format!("{mark} {kind}: {sum}")
+                })
+                .collect();
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("[Actions executed: {}]", summaries.join("; ")));
+        }
+    }
+    out
+}
+
 fn invoke_text_model(
     core: &Foreman,
     requested: Option<&str>,
@@ -7779,8 +7900,8 @@ fn invoke_text_model(
                 format!("{trimmed}/v1/chat/completions")
             };
             let mut msgs = vec![json!({ "role": "system", "content": sys })];
-            let recent = if history.len() > 14 {
-                &history[history.len() - 14..]
+            let recent = if history.len() > 16 {
+                &history[history.len() - 16..]
             } else {
                 history
             };
@@ -7790,8 +7911,9 @@ fn invoke_text_model(
                 } else {
                     "user"
                 };
-                if let Some(t) = m["text"].as_str() {
-                    msgs.push(json!({ "role": role, "content": t }));
+                let content = format_history_message(m);
+                if !content.is_empty() {
+                    msgs.push(json!({ "role": role, "content": content }));
                 }
             }
             let mut payload = json!({
@@ -7921,9 +8043,9 @@ fn invoke_text_model(
                 history
                     .iter()
                     .rev()
-                    .take(8)
+                    .take(16)
                     .rev()
-                    .map(|m| format!("{}: {}", m["role"].as_str().unwrap_or("user"), m["text"].as_str().unwrap_or("")))
+                    .map(|m| format!("{}: {}", m["role"].as_str().unwrap_or("user"), format_history_message(m)))
                     .collect::<Vec<_>>()
                     .join("\n")
             );

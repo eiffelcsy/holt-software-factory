@@ -3164,7 +3164,7 @@ function renderAssistant() {
   };
   if (!state.assistantExpandedGroups) state.assistantExpandedGroups = new Set(['all', ...(scopedProj ? [scopedProj] : [])]);
   const allThreads = threads.filter(t => !(t.project || ''));
-  const allExpanded = state.assistantExpandedGroups.has('all') || scopeVal === 'all';
+  const allExpanded = state.assistantExpandedGroups.has('all');
   const allGroupHtml = `
     <div class="cx-proj-group ${scopeVal === 'all' ? 'is-active' : ''}">
       <div class="cx-proj-head">
@@ -3181,7 +3181,7 @@ function renderAssistant() {
     ? `<div class="cx-rail-label" style="margin-top:10px">Projects (${projects.length})</div>` + projects.map(pName => {
         const pThreads = threads.filter(t => (t.project || '') === pName);
         const isActiveGroup = scopedProj === pName;
-        const isExpanded = state.assistantExpandedGroups.has(pName) || isActiveGroup;
+        const isExpanded = state.assistantExpandedGroups.has(pName);
         const pLive = (state.runs || []).some(r => r.project === pName && ['starting', 'running', 'checking', 'merging'].includes(r.status));
         return `<div class="cx-proj-group ${isActiveGroup ? 'is-active' : ''}">
           <div class="cx-proj-head">
